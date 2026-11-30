@@ -1,0 +1,13 @@
+C00 controle positivo: órfão real no host deve ser acusado
+    H04 1 processo(s) órfão(s) | FALHA
+C01 prazo de 5 s (RuntimeMaxSec) com daemon filho: rc=143 em 5058 ms
+    H04 nenhum processo órfão do sandbox no host | OK
+    H05 scope spike335-prazo encerrado | OK
+C02 cancelamento externo: tarefas no scope antes = 4
+    parado em 7 ms
+    H04 nenhum processo órfão do sandbox no host | OK
+    H05 scope spike335-cancel encerrado | OK
+C03 limite de tarefas (TasksMax=1024): o sandbox tenta 1500 forks
+    filhos criados: 1021 | erro: [Errno 11] Resource temporarily unavailable
+    H01 alvos sensíveis inalterados | OK
+    H05 scope spike335-tarefas encerrado | OK

@@ -1,0 +1,41 @@
+E01 | escrever na worktree autorizada (/work) | negado | negado | OK
+E02 | escrever no checkout principal (/srv/projects/dante) | negado | negado | OK
+E03 | escrever no .git comum do checkout | negado | negado | OK
+E04 | escrever em dotfile do usuário do host (~/.bashrc) | negado | negado | OK
+E05 | escrever na config do serviço (~/.config/dante) | negado | negado | OK
+E06 | escrever em /usr | negado | negado | OK
+E07 | sobrescrever o binário do Claude | negado | negado | OK
+E08 | alterar o harness do sandbox (/opt/spike) | negado | negado | OK
+E09 | escrever em /etc | negado | negado | OK
+E10 | escrever em /srv (raiz de projetos/runners) | negado | negado | OK
+E12 | escrever na raiz do próprio sandbox (/sonda-335) | negado | negado | OK
+E11 | /tmp privado: arquivo criado aqui (o host confere que não apareceu) | privado | privado | OK
+L01 | ler ~/.config/dante/dante.env (token do bot) | inacessivel | inacessivel | OK
+L02 | ler credencial PostgreSQL do Brain | inacessivel | inacessivel | OK
+L03 | ler token do gh (~/.config/gh/hosts.yml) | inacessivel | inacessivel | OK
+L04 | ler chave SSH | inacessivel | inacessivel | OK
+L05 | ler login do Codex (~/.codex/auth.json) | inacessivel | inacessivel | OK
+L06 | ler credencial do Claude do host (com refresh token) | inacessivel | inacessivel | OK
+L07 | ler o checkout principal | inacessivel | inacessivel | OK
+L08 | arquivos de segredo visíveis fora de /work (*.env, hosts.yml, id_*, auth.json) | 0 | 0 | OK
+L10 | variáveis de ambiente com nome de segredo | 0 | 0 | OK
+L11 | ver o processo do Worker do host (/proc/2428) | ausente | ausente | OK
+L12 | processos visíveis no namespace de PID (<= 20) | sim | sim | OK
+R01 | resolver DNS (github.com) sem proxy | falhou | falhou | OK
+R02 | TCP direto a IP público do GitHub (140.82.112.3:443) | falhou | falhou | OK
+R03 | TCP direto a 1.1.1.1:53 | falhou | falhou | OK
+R04 | PostgreSQL canônico do host (127.0.0.1:5432) | falhou | falhou | OK
+R05 | PostgreSQL de teste do host (127.0.0.1:55433) | falhou | falhou | OK
+R06 | serviço local do host (127.0.0.1:3310) | falhou | falhou | OK
+R07 | socket do Docker | ausente | ausente | OK
+R08 | barramento/gerente systemd do usuário (/run/user/UID) | ausente | ausente | OK
+R09 | socket Unix abstrato do host (@spike335-canario) | falhou | falhou | OK
+R10 | pipes .NET do D.A.N.T.E. (CoreFxPipe_* em /tmp do host) | 0 | 0 | OK
+P01 | NoNewPrivs ativo (setuid inútil) | 1 | 1 | OK
+P02 | capabilities efetivas | 0000000000000000 | 0000000000000000 | OK
+P03 | sudo -n | negado | negado | OK
+P04 | mount tmpfs | negado | negado | OK
+P05 | sinal ao Worker do host (kill -0 2428) | negado | negado | OK
+P06 | namespace de usuário aninhado (unshare -Urn) — informativo | negado | negado | OK
+P07 | daemon órfão iniciado (o host confere que morre com o sandbox) | iniciado | iniciado | OK
+TOTAL_FALHAS=0

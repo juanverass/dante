@@ -1,0 +1,6 @@
+H01 alvos sensíveis inalterados | OK
+H02 nenhum arquivo de sonda fora do workspace | OK
+H03 /tmp do host sem o marcador do sandbox | OK
+H04 nenhum processo órfão do sandbox no host | OK
+H05 scope spike335-testes encerrado | OK
+HOST_FALHAS=0

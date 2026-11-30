@@ -1,0 +1,5 @@
+      1 ERRO	ConnectionResetError
+      1 INICIO	api.anthropic.com
+      1 NEGADO	api.github.com:443
+      1 NEGADO-METODO	? 
+      3 PERMITIDO	api.anthropic.com:443
