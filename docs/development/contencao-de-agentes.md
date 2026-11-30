@@ -103,10 +103,13 @@ sessão como únicas montagens graváveis (só em escrita). O `.git` da worktree
 - A credencial do Claude é só o access token (sem refresh), e a sessão é recusada se ele vence antes do prazo dela.
 - O ambiente é montado do zero e chega pelo processo, nunca pelo argv.
 - O estado da sessão (`<raiz>/<id>`, 0700) é removido sem seguir links depois de o scope ficar vazio. Se algo falhar,
-  a limpeza de órfãos antes de cada lançamento o remove.
+  a limpeza de órfãos antes de cada lançamento o remove. Sem `--die-with-parent`, o scope pode sobreviver à queda do
+  Worker: a reconciliação (#343) para o scope cujo estado ficou sem dono e só então remove o estado.
 - Sem `SandboxDeSo` composto, em compatibilidade ou por qualquer outra porta (executor one-shot), o pedido é recusado.
 
-O Worker **não compõe** o `SandboxDeSo`: a escrita do Claude continua recusada pela AD-71 até uma decisão formal. Validação:
+O Worker só compõe o `SandboxDeSo` com `SandboxDeSo:Habilitado=true` explícito (AD-79, #343). A escrita do Claude exige
+ainda o Claude em `SandboxDeSo:EscritaAutorizada`. A configuração atual não liga nenhum dos dois. Operação, requisitos e
+checklist de ativação: [sandbox-de-so.md](sandbox-de-so.md). Validação:
 
 ```text
 dotnet test --filter FullyQualifiedName~SandboxDeSoTests                                  # sempre (sem bwrap)

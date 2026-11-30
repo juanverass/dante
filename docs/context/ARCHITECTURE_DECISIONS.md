@@ -2993,8 +2993,9 @@ e deduplicação concorrente).
 
 ## AD-71 — Worktree por execução de escrita, conjunto fechado de comandos Git e escrita só com sandbox de SO (#307)
 
-Status: vigente, etapa 5 do roadmap da Epic #296. Proposta aprovada na #297 (PR #298); decisões de escopo revisadas na
-#307. Complementa a AD-58 sem substituí-la para os fluxos existentes, a AD-67 (reserva e liberação sob posse) e a
+Status: vigente, etapa 5 do roadmap da Epic #296, **alterada pela AD-79 (#343)** no item "escrita só com sandbox de SO,
+por provider": quem escreve passa a ser decidido pela capacidade conferida pelo host, não por uma lista de providers.
+Proposta aprovada na #297 (PR #298); decisões de escopo revisadas na #307. Complementa a AD-58 sem substituí-la para os fluxos existentes, a AD-67 (reserva e liberação sob posse) e a
 AD-68 (a `/tarefa` passa a ter um pedido explícito de escrita). Altera o limite "worktrees automáticos" do
 PROJECT_CONTEXT. Depende do mesmo banco e da mesma chave `Orquestracao:Habilitada`; migration `ReservasDeWorktree`,
 não aplicada no banco canônico.
@@ -3056,7 +3057,8 @@ Decisão:
   limpeza de contexto são recusadas. O diretório Git comum fica fora das raízes: commit, alteração de refs e o arquivo
   `.git` da worktree são negados pelo sandbox, então o agente entrega alterações não commitadas. Claude: escrita
   recusada na montagem, no `SessionRegistry` e no driver, antes de qualquer processo, até existir sandbox de SO
-  implementado e comprovado; instrução no prompt não é garantia.
+  implementado e comprovado; instrução no prompt não é garantia. *(Alterado pela AD-79: o Claude escreve só quando o host
+  compõe o sandbox de SO da AD-78 e o autoriza explicitamente; sem isso, a recusa é a mesma, nos mesmos pontos.)*
 * **Liberação e limpeza**: toda transição terminal da execução (conclusão, falha, cancelamento com ou sem posse,
   tentativas esgotadas, não iniciada) libera as reservas ativas na mesma transação. A limpeza física, depois de cada
   etapa de escrita e na recuperação da inicialização, só toca reservas liberadas do próprio host: remove (`worktree
@@ -3814,11 +3816,11 @@ Código: `Dante.Application/IntegracaoDeCi/{AcompanhamentoDeCiAppService, IAcomp
 
 ## AD-78 — Sandbox de SO para sessões de agente na Infrastructure, por perfil de provider e sem ativação (#341)
 
-Status: **proposta implementada e não ativada**, Epic #334 (decisões D1/D2), a partir do spike #335 (PR #336). A AD-71
-continua vigente: a escrita via Claude segue recusada na montagem da tarefa, no roteiro, no `SessionRegistry` e no
-driver da operação real. Ligar a escrita do Claude exige revisão de governança e uma decisão formal que altere a AD-71;
-esta AD só registra o mecanismo que essa decisão usaria. Nada muda em `Orquestracao:Habilitada`, serviço, runner ou
-migrations.
+Status: **implementada, não ativada**, Epic #334 (decisões D1/D2), a partir do spike #335 (PR #336). A AD-79 (#343)
+é a decisão formal que alterou a AD-71 e cumpriu os passos 1 e 2 abaixo como composição opt-in. Sem
+`SandboxDeSo:Habilitado=true` e sem o Claude em `SandboxDeSo:EscritaAutorizada`, a escrita via Claude segue recusada
+na montagem da tarefa, no roteiro, no `SessionRegistry` e no driver. A configuração atual do homelab não liga nada.
+Nada muda em `Orquestracao:Habilitada`, serviço, runner ou migrations.
 
 Contexto: o spike #335 provou ao vivo que o processo **inteiro** do Claude Code pode rodar com escrita confinada à
 worktree, sem segredo do host, sem GitHub e com rede só para o provider. O isolamento é aplicado de fora: bubblewrap
@@ -3879,7 +3881,8 @@ Decisão:
   de modo é recusada. Sem sandbox, a recusa da AD-71 é a mesma de antes. `LeituraConfinada` continua recusada no
   Claude: a revisão precisa do `dante_coordenacao`, que roda fora do sandbox.
 
-Para ativar (fora desta AD, com decisão formal):
+Para ativar (passos 1 e 2 cumpridos pela AD-79 como opt-in; o 3 foi a própria AD-79; resta a autorização operacional
+pelo [checklist](../development/sandbox-de-so.md#checklist-de-aprovação-para-ativar)):
 1. compor `SandboxDeSo` no Worker a partir da seção `SandboxDeSo`;
 2. tornar `ConfinamentoDeEscrita` uma capacidade conferida no host (o driver tem sandbox de SO comprovado) em vez de uma
    lista fixa de providers;
@@ -3915,3 +3918,110 @@ Testes:
 * `SandboxDeSoToolchainTests`: mais `DANTE_TEST_SANDBOX_TOOLCHAIN=1`; restore, build e testes offline com PostgreSQL por
   socket.
 * `LiveClaudeSandboxEvidenceTests`: `DANTE_LIVE_CLAUDE_SANDBOX=1`; Claude Code real pelo driver real.
+
+## AD-79 — Escrita como capacidade conferida pelo host e composição opt-in do sandbox de SO no Worker (#343)
+
+Status: **vigente como mecanismo, sem ativação**. Epic #334. Altera a AD-71 no ponto "escrita só com sandbox de SO,
+por provider" (a lista fixa de providers e a recusa do Claude por nome) e conclui os passos 1 e 2 de ativação da
+AD-78. O passo 3, a autorização operacional no homelab, continua fora desta AD: depende do
+[checklist de ativação](../development/sandbox-de-so.md#checklist-de-aprovação-para-ativar) e de decisão humana
+registrada. Mesclar esta AD não liga nada: a configuração atual não compõe o sandbox e o Claude continua sem escrita
+em todos os caminhos. Nada muda em `Orquestracao:Habilitada`, serviço, runner ou migrations.
+
+Contexto: a AD-71 decidia a escrita por uma lista fixa de providers (só o Codex). A AD-78 entregou e comprovou ao vivo
+o sandbox de SO que confina o processo inteiro do Claude Code, mas a lista continuava recusando o Claude. Esse é o
+conflito entre as duas: o que importa para escrever com segurança é o mecanismo de confinamento efetivo no host, não o
+nome do provider. A decisão também precisa separar duas coisas:
+- **implementação**: o código sabe escrever pelo sandbox sob condições conferidas;
+- **autorização operacional**: o host decide, por configuração explícita, se e para quem isso vale.
+
+Decisão:
+
+* **Capacidade, não provider, papel nem prompt.** `ConfinamentoDeEscrita` deixa de ser uma lista estática e vira a
+  capacidade do Worker, uma instância única composta na inicialização. Para cada driver ela diz a origem do
+  confinamento:
+  - `SandboxDaCli`: o Codex, cuja CLI confina e cuja política o driver confere no `thread/start` (AD-71, inalterado);
+  - `SandboxDeSo`: um provider que o host autorizou explicitamente e cujo sandbox de SO foi composto (AD-78).
+
+  Sem composição vale `ConfinamentoDeEscrita.Padrao`, que é exatamente o comportamento anterior: só o Codex escreve. O
+  Codex nunca entra na autorização pelo sandbox de SO, porque o driver dele não roda a CLI nesse sandbox.
+* **Conferida em todos os pontos, pela mesma instância:**
+  - montagem da `/tarefa … escrever` e `PlanoDaTarefa.EscritaValida`;
+  - criação da execução na fila;
+  - executor de tarefas, a cada tentativa;
+  - executor de roteiros, a cada passo de escrita: um roteiro retomado depois da revogação falha o passo sem sessão;
+  - cadastro, ativação e resolução de grupos (`ParticipacaoNoRoteiro`);
+  - `SessionRegistry`;
+  - `ClaudeSessionDriver`, que exige as duas condições: origem `SandboxDeSo` para o Claude **e**
+    `SuportaSandboxDeSo` do lançador. Nenhuma das duas basta sozinha.
+
+  O lançador ainda confere bubblewrap, perfil, credencial e raízes a cada sessão. Qualquer falta recusa antes do
+  processo, sem fallback para a sessão comum. One-shot, compatibilidade e `AgentProcessStartInfo` continuam recusando
+  pedido com sandbox (AD-78). Revogar a autorização (reiniciar sem ela) invalida planos e passos ainda não iniciados.
+* **Revisão independente obrigatória, sempre somente leitura:**
+  - o papel que revisa nunca escreve nem coincide com o que implementa (domínio, qualquer provider);
+  - a revisão confinada é outra capacidade: o sandbox somente leitura da própria CLI, hoje só o do Codex, porque a
+    revisão precisa do `dante_coordenacao`, que roda fora do sandbox de SO;
+  - a autorização de escrita não concede revisão;
+  - a coordenação por papel continua sem escrita até o gateway (#311).
+
+  Nenhum provider fica fixo num papel. Implementa qualquer agente versionado com `implementar`, escrita na versão e a
+  capacidade conferida pelo host.
+* **Composição opt-in** (`ComposicaoDoSandboxDeSo`, `WorkerComposition.AddSandboxDeSo`):
+  - só com `SandboxDeSo:Habilitado=true` explícito. Sem a chave, ou com `false`, nada é composto, mesmo que o resto da
+    seção exista;
+  - habilitado, toda peça é conferida na inicialização: Linux, contenção estrita da AD-63, seção válida (o validador da
+    AD-78), bubblewrap executável e o Python da ponte quando há egress;
+  - `SandboxDeSo:EscritaAutorizada` lista os providers autorizados, e cada um precisa de perfil em
+    `SandboxDeSo:Provedores`. Lista vazia compõe o sandbox sem autorizar ninguém;
+  - valor inválido, provider desconhecido ou sem perfil, Codex autorizado, outro sistema, compatibilidade ou dependência
+    ausente impedem a inicialização com a causa. Um opt-in que não pode ser honrado nunca vira execução sem sandbox.
+* **Scope sobrevivente à queda do Worker** (risco da AD-78, sem `--die-with-parent`). `SandboxDeSo.RecuperarAsync` roda
+  na inicialização, como hosted service antes do ledger e da fila (`RecuperacaoDoSandboxDeSo`), e antes de cada
+  lançamento:
+  - um scope `dante-agent-<id>.scope` carregado cujo estado não tem dono vivo é parado pelo nome exato. A trava do
+    estado é segura desde antes do scope até a remoção, e o kernel a solta quando o processo morre;
+  - depois, numa listagem nova, o estado é removido sem seguir links;
+  - listagem ilegível adia tudo, e falha ao parar mantém o estado para a próxima passada;
+  - scope sem estado não é tocado aqui. A recuperação do ledger (AD-67) para os registrados de um boot anterior, e o
+    `RuntimeMaxSec` do perfil limita o que escapar das duas.
+
+Consequências:
+
+* Com a configuração atual, nada muda. O teste lê o `deploy/systemd/dante.service` e o `appsettings.json` versionados e
+  confere que a composição não acontece e que o Claude é recusado.
+* Ligar a escrita do Claude passa a ser uma decisão operacional explícita. Ela exige configurar o host, passar no
+  checklist e registrar a decisão humana, sem alteração de código.
+* As mensagens de recusa citam a autorização do host (AD-79), não "Claude desabilitado".
+* A revisão continua dependente do sandbox somente leitura do Codex. Revisar com outro provider exige outro mecanismo
+  e outra decisão.
+* A reconciliação para o scope inteiro do agente (o `systemctl stop` mata o grupo). Uma sessão viva nunca é afetada,
+  porque segura a trava.
+
+Código:
+- `Dante.Application/Agentes/{ConfinamentoDeEscrita, MontagemDaTarefa, PlanoDaTarefa}.cs`,
+  `Dante.Application/Grupos/{ParticipacaoNoRoteiro, CadastroDeGruposAppService}.cs`,
+  `Dante.Application/Execucoes/FilaDeExecucoesAppService.cs`, `Composicao/ServicosDeAgentes.cs`;
+- `Dante.Infrastructure/Agentes/Sandbox/{ComposicaoDoSandboxDeSo, SandboxDeSo, EstadoDoSandbox}.cs`;
+- `Dante.Worker/WorkerComposition.cs`;
+- `Dante.Worker/Sessions/{RecuperacaoDoSandboxDeSo, ClaudeSessionDriver, IAgentSessionDriverFactory, SessionRegistry,
+  SolicitacaoDaTarefa}.cs`;
+- `Dante.Worker/Execucoes/{ExecutorDeTarefasDaFila, ExecutorDeRoteirosDaFila}.cs`, `Telegram/TelegramPollingService*.cs`;
+- `Dante.ProcessProbe/SandboxOrfaoDoProbe.cs`.
+
+Testes:
+* `EscritaPorCapacidadeTests`, que roda sempre, cobre:
+  - capacidade e revogação;
+  - montagem;
+  - separação dos papéis;
+  - sessões do Worker com registry, fábrica e driver reais;
+  - cancelamento;
+  - contratos antigos;
+  - opt-in ausente, inválido ou indisponível;
+  - configuração versionada do homelab;
+  - reconciliação dos órfãos.
+* `TarefaPelaFilaEndToEndTests` (PostgreSQL): agente versionado Claude escrevendo com a capacidade, e escrita revogada
+  no executor sem worktree nem sessão.
+* `EscritaPorCapacidadeSandboxRealTests` (`DANTE_TEST_OS_SANDBOX=1`):
+  - composição do Worker com bubblewrap real, em que um Claude simulado escreve só na worktree e oito fugas são negadas;
+  - Worker morto por SIGKILL, com o scope sobrevivente parado e o estado removido pela reconciliação.
