@@ -184,3 +184,21 @@ Condições antes de liberar escrita pelo Claude em produção (Issues de implem
 
 Enquanto isso, a alternativa "Codex implementa e Claude revisa só leitura" é viável: o Claude revisor também foi
 demonstrado aqui. Ela não é necessária se as condições acima forem aprovadas.
+
+## Estado depois da revisão (2026-11-30)
+
+Os números e as evidências acima são da rodada sobre `origin/main@20f62ad` e ficam como estão: nada em `evidencias/`
+foi regerado ou editado. Depois da revisão da PR #336, a branch recebeu `origin/main@72b5549` por merge, sem conflito,
+porque a main só mudou fora deste diretório. Dois achados do spike foram resolvidos em Issues próprias:
+
+- **CI manual vermelho** (run 46436877778): falhava o mesmo teste do achado 5, porque o clone do CI era raso. A
+  #337 (PR #339) passou o checkout do `dante-ci.yml` para histórico completo (`fetch-depth: 0`) e subiu um
+  PostgreSQL 17 descartável no próprio job, sem Docker nem root. O CI também falha quando testes PostgreSQL seriam
+  ignorados. O gatilho continua só `workflow_dispatch` (D5).
+- **`LiveCodexSandboxEvidenceTests` 2/4** (condição 6 da recomendação): a #338 (PR #340) registra o
+  `GatewayDeFerramentas` real nos harnesses de revisão. A evidência opt-in voltou a **4/4** com o codex-cli 0.166.0,
+  com o confinamento preservado.
+
+A recomendação **`ClaudeEscritorSeguro`, condicionado**, foi aprovada como diretriz de arquitetura na revisão do
+spike. Isso não autoriza ativar escrita do Claude em produção e não muda a AD-71. As condições 1 a 5 acima continuam
+pendentes e dependem de implementação, testes vivos opt-in e de uma decisão formal (AD nova).
