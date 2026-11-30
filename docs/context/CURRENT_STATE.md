@@ -197,7 +197,11 @@ Detalhes de uso: [README](../../README.md).
   mensagem progressivamente não está implementado;
 - a validação real foi feita contra as CLIs instaladas com a API do Telegram simulada; o
   dogfooding pelo Telegram real depende do bot do usuário;
-- sem CI no GitHub: validação é local;
+- CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
+  homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
+  (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
+  isolado (Epic #334, D5), então a validação de PR continua local; testes opt-in de CLI real, laboratório e embedding
+  continuam ignorados no CI;
 - planilhas (#224): só Google Sheets; o servidor MCP só entra em sessões iniciadas depois de conectar a conta; one-shot
   (`/claude`, `/codex`) não recebe as ferramentas; o link de `/google connect` só funciona no navegador do próprio
   computador; sem exclusão de linhas/abas, formatação, gráficos ou descoberta pelo Drive; a validação real com a conta e a
