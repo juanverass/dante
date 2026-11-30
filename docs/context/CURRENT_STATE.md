@@ -178,12 +178,16 @@ Detalhes de uso: [README](../../README.md).
   vira "CLI sem suporte") e a CLI pode responder com leitura própria de até 1 min, ou até 1 h quando o serviço falha,
   sem informar a idade; contas por API key ou provedor de nuvem não têm cota de assinatura nas duas CLIs (AD-31);
 - como serviço, o D.A.N.T.E. fica disponível a partir do logon no Windows, não do boot (AD-28);
-- tarefa de escrita (`/tarefa … escrever`, AD-71) só com agente Codex, numa worktree por repositório, uma por vez
-  (limite global 1 até a ativação autorizada da AD-63), deixando alterações não commitadas (sem commit, push ou PR pelo
-  D.A.N.T.E. nem pelo agente); escrita via Claude recusada pela AD-71. O sandbox de SO que a permitiria (AD-78, #341)
-  existe na Infrastructure e tem evidência ao vivo com o Claude Code real, mas não é composto no Worker nem liberado
-  antes de uma decisão formal. Tudo isso, como a fila durável (AD-67), só com `Orquestracao:Habilitada`, que não está
-  ativa no homelab;
+- tarefa de escrita (`/tarefa … escrever`, AD-71):
+  - só com agente cujo confinamento o host confere (AD-79): na configuração atual, só o Codex;
+  - numa worktree por repositório, uma por vez (limite global 1 até a ativação autorizada da AD-63);
+  - deixa alterações não commitadas, sem commit, push ou PR pelo D.A.N.T.E. ou pelo agente.
+
+  A escrita via Claude exige a composição opt-in do sandbox de SO (`SandboxDeSo:Habilitado=true`, AD-78) e o Claude
+  em `SandboxDeSo:EscritaAutorizada`. O mecanismo está pronto e testado com bubblewrap real, mas não está ativado no
+  homelab: ativar depende do [checklist](../development/sandbox-de-so.md#checklist-de-aprovação-para-ativar) e de
+  decisão humana. Tudo isso, como a fila durável (AD-67), só funciona com `Orquestracao:Habilitada`, que não está ativa
+  no homelab;
 - repositórios vinculados (AD-58): o D.A.N.T.E. não executa `git`/`gh` de escrita; branches, PRs e referências
   cruzadas são do agente, guiado pelo contrato multirrepositório, e só o estado local de cada checkout é observado (a
   existência real dos PRs não é rastreada). Sessões e jobs em andamento mantêm o acesso após `unlink`/`remove` até
@@ -288,9 +292,11 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   persistência no PR 1 (#324, integrado), gateway na Application e adaptador do Telegram no PR 2 (#325, integrado), e
   entrega do artefato do roteiro por commit local no PR 3 (em revisão).
 
-- **Epic #334 — Esteira de entrega segura**: spike do sandbox do Claude (#335, PR #336), CI manual confiável (#337) e
-  evidência viva da revisão Codex (#338) integrados. O sandbox de SO na Infrastructure (#341, AD-78) está em revisão,
-  como proposta não ativada: bwrap sobre a AD-63, proxy de egress, credencial mínima e perfis por provider.
+- **Epic #334 — Esteira de entrega segura**: integrados o spike do sandbox do Claude (#335, PR #336), o CI manual
+  confiável (#337), a evidência viva da revisão Codex (#338) e o sandbox de SO na Infrastructure (#341, PR #342, AD-78).
+  A governança da escrita como capacidade conferida pelo host está em revisão (#343, AD-79), com a composição opt-in do
+  sandbox no Worker e a reconciliação de scopes sobreviventes, **sem ativação**. CI de PR automático, token GitHub e
+  merge automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
   somente leitura (#237) em revisão; correlação PR/commit e consulta pelo Telegram (#238) é o próximo.
@@ -334,6 +340,9 @@ Claude Code 2.1.332 (sonnet), pelo `ClaudeSessionDriver` real em escrita confina
 
 `SandboxDeSoIntegracaoTests` (`DANTE_TEST_OS_SANDBOX=1`) cobre o mesmo sandbox com sondas adversariais, prazo,
 cancelamento, `TasksMax`, `MemoryMax` e limpeza de órfãos.
+`EscritaPorCapacidadeSandboxRealTests` (#343, `DANTE_TEST_OS_SANDBOX=1`) passa pela composição opt-in do Worker com
+bubblewrap real. Um Claude simulado escreve só na worktree, e oito tentativas de fuga são negadas. Um Worker morto por
+SIGKILL deixa o scope ativo, que a reconciliação para e cujo estado remove.
 
 `InteractiveSessionEndToEndTests` exercita o caminho interativo completo (Telegram →
 `SessionRegistry` → drivers reais → CLIs simuladas do `Dante.ProcessProbe`).
@@ -1025,12 +1034,13 @@ Limitações:
 
 `/tarefa <handle> @alias escrever <texto>` cria uma execução `Tarefa` com etapa de escrita (retomada só com
 confirmação), no perfil padrão da versão (acima de `plan`, sem escalonamento), para agente com `implementar` e driver
-Codex. Antes da sessão, o executor planeja uma worktree por repositório (principal e vinculados), reserva todas
+com confinamento conferido pelo host (AD-79; na configuração atual, Codex). Antes da sessão, o executor planeja uma
+worktree por repositório (principal e vinculados), reserva todas
 atomicamente sob posse (`reservas_de_worktree`, migration `ReservasDeWorktree`, trava transacional e índices únicos),
 cria ou adota cada uma com o `GerenciadorDeWorktreesGit` (conjunto fechado de comandos, sem `--force`, caminho real,
 diretório Git comum, branch) e só então abre a sessão reservada confinada: Codex com sandbox `workspace-write` só nas
 worktrees, sem `/tmp`, rede, aprovação interativa nem ferramentas, política conferida no `thread/start`. Claude é
-recusado. Limites global (por host) e por repositório no banco, global = 1 (a composição recusa mais); sem
+recusado, salvo com a composição opt-in do sandbox de SO e a autorização do host (AD-79), que não estão ativas. Limites global (por host) e por repositório no banco, global = 1 (a composição recusa mais); sem
 capacidade, o trabalho volta à fila sem contar tentativa. Transições terminais liberam as reservas; a limpeza remove
 a worktree limpa e preserva com motivo a alterada, sem apagar branch; diretórios desconhecidos são só relatados.
 Evidência opt-in com o Codex real (`DANTE_LIVE_CODEX_SANDBOX=1`): escrever fora das worktrees, no checkout, no

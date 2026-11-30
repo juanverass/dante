@@ -452,7 +452,13 @@ public sealed class SandboxDeSoTests : IDisposable
     public async Task DriverDoClaudePedeSandboxDeEscritaSemAprovacaoInterativaNemFerramentas()
     {
         var lancador = new LancadorQueCaptura();
-        await using (var driver = new ClaudeSessionDriver(lancador))
+        // Sem a autorização do host (AD-79), nem um lançador que atende sandbox abre a sessão de escrita.
+        await using (var semAutorizacao = new ClaudeSessionDriver(lancador))
+            Assert.Equal(ConfinamentoDeEscrita.RecusaDoClaude, (await Assert.ThrowsAsync<AgentProtocolException>(() =>
+                semAutorizacao.StartAsync(new AgentSessionStartOptions(raiz, Profile: AgentPermissionProfile.Auto,
+                    EscritaConfinada: true)))).Message);
+        Assert.Empty(lancador.Pedidos);
+        await using (var driver = new ClaudeSessionDriver(lancador, confinamento: ClaudeAutorizado))
         {
             await Assert.ThrowsAsync<AgentProcessStartException>(() => driver.StartAsync(new AgentSessionStartOptions(raiz,
                 Profile: AgentPermissionProfile.Auto, AdditionalDirectories: ["/w/vinculado"], EscritaConfinada: true)));
@@ -473,7 +479,7 @@ public sealed class SandboxDeSoTests : IDisposable
                          ToolServers: [new AgentToolServer("x", "/bin/x", [], new Dictionary<string, string>(), [])])
                  })
         {
-            await using var driver = new ClaudeSessionDriver(lancador);
+            await using var driver = new ClaudeSessionDriver(lancador, confinamento: ClaudeAutorizado);
             await Assert.ThrowsAsync<AgentProtocolException>(() => driver.StartAsync(opcoes));
         }
         Assert.Single(lancador.Pedidos);
@@ -490,11 +496,14 @@ public sealed class SandboxDeSoTests : IDisposable
     public async Task SessaoDeEscritaConfinadaDoClaudeNaoTrocaDeModo()
     {
         var lancador = new LancadorSimulandoSandbox();
-        await using var driver = new ClaudeSessionDriver(lancador);
+        await using var driver = new ClaudeSessionDriver(lancador, confinamento: ClaudeAutorizado);
         await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, Profile: AgentPermissionProfile.Auto, EscritaConfinada: true));
         await Assert.ThrowsAsync<AgentModeRejectedException>(() => driver.ChangeModeAsync(AgentPermissionProfile.Manual));
         Assert.NotNull(Assert.Single(lancador.Pedidos).Sandbox);
     }
+
+    // O host autorizou a escrita do Claude pelo sandbox de SO (AD-79); só o que a composição opt-in do Worker produz.
+    internal static readonly ConfinamentoDeEscrita ClaudeAutorizado = new([AgentKind.Claude]);
 
     private OpcoesSandboxDeSo Opcoes() => new()
     {
@@ -604,7 +613,7 @@ public sealed class SandboxDeSoTests : IDisposable
     }
 
     // Simula o sandbox rodando o FakeClaude (Dante.ProcessProbe) sem ele: só para exercitar o protocolo da sessão confinada.
-    private sealed class LancadorSimulandoSandbox : IInteractiveAgentProcessLauncher
+    internal sealed class LancadorSimulandoSandbox : IInteractiveAgentProcessLauncher
     {
         private static readonly string Probe = typeof(ProbeMarker).Assembly.Location;
         private static readonly string Runtime = Path.Combine(AppContext.BaseDirectory, "Dante.Tests.runtimeconfig.json");

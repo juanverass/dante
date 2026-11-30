@@ -13,8 +13,12 @@ namespace Dante.Worker.Sessions;
 public sealed class ClaudeSessionDriver(
     IInteractiveAgentProcessLauncher launcher,
     TimeSpan? contextTimeout = null,
-    TimeSpan? compactTimeout = null) : IAgentSessionDriver
+    TimeSpan? compactTimeout = null,
+    Dante.Application.Agentes.ConfinamentoDeEscrita? confinamento = null) : IAgentSessionDriver
 {
+    // Autorização de escrita do host (AD-79); sem ela, a padrão, que não inclui o Claude.
+    private readonly Dante.Application.Agentes.ConfinamentoDeEscrita confinamento =
+        confinamento ?? Dante.Application.Agentes.ConfinamentoDeEscrita.Padrao;
     private const int EventCapacity = 256;
     private const string AskUserQuestionTool = "AskUserQuestion";
     private static readonly TimeSpan CloseGracePeriod = TimeSpan.FromSeconds(10);
@@ -55,13 +59,15 @@ public sealed class ClaudeSessionDriver(
             throw new InvalidOperationException("Este driver já iniciou uma sessão.");
         }
 
-        // #307: permission modes are not an OS sandbox. A confined write session only starts when the launcher runs the
-        // whole CLI process in the OS sandbox of #341 (bubblewrap inside the AD-63 scope: the worktrees are the only
-        // writable roots, the Git common dir is read-only, egress only to the provider). Otherwise it is refused before
-        // any process exists. A prompt instruction is never a substitute.
+        // #307: permission modes are not an OS sandbox. A confined write session only starts when the host authorized
+        // Claude writes through the OS sandbox (AD-79) AND the launcher runs the whole CLI process in the OS sandbox of
+        // #341 (bubblewrap inside the AD-63 scope: the worktrees are the only writable roots, the Git common dir is
+        // read-only, egress only to the provider). Otherwise it is refused before any process exists. A prompt
+        // instruction is never a substitute, and neither condition alone is enough.
         if (options.EscritaConfinada)
         {
-            if (!launcher.SuportaSandboxDeSo(AgentKind.Claude))
+            if (confinamento.Origem(AgentKind.Claude) != Dante.Application.Agentes.OrigemDoConfinamento.SandboxDeSo ||
+                !launcher.SuportaSandboxDeSo(AgentKind.Claude))
                 throw new AgentProtocolException(Dante.Application.Agentes.ConfinamentoDeEscrita.RecusaDoClaude);
             if (options.Profile == AgentPermissionProfile.Plan || options.IsGeneral || options.ToolServers is { Count: > 0 })
                 throw new AgentProtocolException(

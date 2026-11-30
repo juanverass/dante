@@ -45,8 +45,12 @@ public sealed partial class TelegramPollingService(
     ExecutorDeTarefasDaFila? filaDeTarefas = null, TelegramExecucoes? execucoes = null,
     TelegramGrupos? grupos = null, ExecutorDeRoteirosDaFila? filaDeRoteiros = null,
     ExecutorDeCoordenacoesDaFila? filaDeCoordenacoes = null, TelegramAprovacoesDeAcao? acoes = null,
-    TelegramCi? ci = null) : BackgroundService
+    TelegramCi? ci = null,
+    Dante.Application.Agentes.ConfinamentoDeEscrita? confinamento = null) : BackgroundService
 {
+    // Capacidade de escrita do host (AD-79) para montar a tarefa de escrita; sem composição, a padrão.
+    private readonly Dante.Application.Agentes.ConfinamentoDeEscrita confinamentoDeEscrita =
+        confinamento ?? Dante.Application.Agentes.ConfinamentoDeEscrita.Padrao;
     private const int MaxMessageLength = 4000;
     private static readonly TimeSpan PollRetryDelay = TimeSpan.FromSeconds(3);
     private const string EffortOption = "effort=";

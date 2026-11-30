@@ -17,6 +17,8 @@ internal static class Program
                 return 0;
             case "fake-claude":
                 return FakeClaude.Run(args);
+            case "sandbox-orfao" when OperatingSystem.IsLinux():
+                return await SandboxOrfaoDoProbe.RunAsync(args);
             case "fake-mcp-aprovacao":
                 return FakeMcpComAprovacao.Run(args);
             case "echo":

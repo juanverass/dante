@@ -93,14 +93,15 @@ public sealed class ApplicationCompositionTests
     }
 
     // Mapping e policy são singletons sem estado de requisição; o canal de cancelamento (#305) é singleton porque é o
-    // atalho em memória do processo entre o caso de uso e quem tem a posse. Autorização, AppServices e casos da
+    // atalho em memória do processo entre o caso de uso e quem tem a posse; a capacidade de escrita do host (AD-79) é
+    // singleton porque é decidida uma vez na composição. Autorização, AppServices e casos da
     // conversa são scoped, porque dependem de repositories/UoW scoped. Nenhum serviço próprio é transient.
     [Fact]
     public void LifetimesDaApplicationSaoCoerentes()
     {
         var services = new ServiceCollection().AddApplication();
         Type[] singletons = [typeof(Dante.Application.Mapeamento.IMapsterTypeAdapter), typeof(PoliticaDeSensibilidade),
-            typeof(Dante.Application.Execucoes.CanalDeCancelamento)];
+            typeof(Dante.Application.Execucoes.CanalDeCancelamento), typeof(Dante.Application.Agentes.ConfinamentoDeEscrita)];
         Assert.All(services, s => Assert.Equal(singletons.Contains(s.ServiceType) ? ServiceLifetime.Singleton : ServiceLifetime.Scoped, s.Lifetime));
 
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });

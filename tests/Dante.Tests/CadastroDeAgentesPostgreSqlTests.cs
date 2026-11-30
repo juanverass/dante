@@ -199,7 +199,7 @@ public sealed class CadastroDeAgentesPostgreSqlTests
         {
             var s = escopo.ServiceProvider;
             numero = await s.GetRequiredService<ILedgerDeExecucoesAppService>().ReservarNumeroDeExecucaoAsync();
-            var (execucao, etapas) = MontagemDaTarefa.CriarExecucao(plano, numero, "telegram", 1001, Agora);
+            var (execucao, etapas) = MontagemDaTarefa.CriarExecucao(plano, numero, "telegram", 1001, Agora, ConfinamentoDeEscrita.Padrao);
             await s.GetRequiredService<IExecucaoRepository>().AdicionarAsync(execucao);
             foreach (var etapa in etapas) await s.GetRequiredService<IEtapaDaExecucaoRepository>().AdicionarAsync(etapa);
             await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();

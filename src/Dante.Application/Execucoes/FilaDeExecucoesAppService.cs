@@ -18,8 +18,12 @@ public sealed class FilaDeExecucoesAppService(
     ISessaoDeAgenteRepository sessoes,
     IReservaDeWorktreeRepository reservas,
     IDelegacaoRepository delegacoes,
-    IPlanoDaCoordenacaoRepository planos) : IFilaDeExecucoesAppService
+    IPlanoDaCoordenacaoRepository planos,
+    ConfinamentoDeEscrita? confinamento = null) : IFilaDeExecucoesAppService
 {
+    // Capacidade de escrita do Worker (AD-79); sem composição, a padrão (só o sandbox da própria CLI).
+    private readonly ConfinamentoDeEscrita confinamento = confinamento ?? ConfinamentoDeEscrita.Padrao;
+
     public const string MotivoDeResultadoIncerto =
         "Resultado incerto: a etapa foi interrompida durante uma ação externa e não é repetida automaticamente. " +
         "Confira o efeito antes de continuar.";
@@ -59,7 +63,8 @@ public sealed class FilaDeExecucoesAppService(
         }
         var agora = fila.Agora;
         // Somente leitura: o domínio e a montagem recusam etapa de escrita antes de qualquer gravação.
-        var (execucao, novas) = MontagemDaTarefa.CriarExecucao(plano, numero, canal, idDoUsuarioNoCanal, agora);
+        var (execucao, novas) = MontagemDaTarefa.CriarExecucao(plano, numero, canal, idDoUsuarioNoCanal, agora,
+            confinamento);
         await execucoes.AdicionarAsync(execucao, cancellationToken);
         foreach (var etapa in novas) await etapas.AdicionarAsync(etapa, cancellationToken);
         await eventos.AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao, TipoDeEventoDeOrquestracao.ExecucaoCriada,

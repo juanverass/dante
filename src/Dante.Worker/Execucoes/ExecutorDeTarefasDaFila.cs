@@ -29,8 +29,12 @@ public sealed class ExecutorDeTarefasDaFila(
     ITelegramBotApi? telegram = null,
     IdentidadeDoProcessador? identidade = null,
     IGerenciadorDeWorktrees? gerenciador = null,
-    Func<SessionRegistry>? registroDeSessoes = null) : IExecutorDeEtapa
+    Func<SessionRegistry>? registroDeSessoes = null,
+    ConfinamentoDeEscrita? confinamento = null) : IExecutorDeEtapa
 {
+    // Capacidade de escrita do host (AD-79), conferida a cada tentativa: revogar no host recusa a etapa de escrita.
+    private readonly ConfinamentoDeEscrita confinamento = confinamento ?? ConfinamentoDeEscrita.Padrao;
+
     public const string FilaIndisponivel =
         "Fila de execuções indisponível (banco de dados). Nada foi enviado ao agente; tente novamente.";
 
@@ -370,7 +374,8 @@ public sealed class ExecutorDeTarefasDaFila(
         if (etapa is null || execucao is null) return "execução ou etapa não registrada no ledger.";
         // O pedido e o ledger concordam sobre escrita; o plano de escrita tem a forma exata (perfil padrão da versão,
         // repositório, driver com confinamento).
-        if (etapa.Escrita != plano.Escrita || (plano.Escrita && !plano.EscritaValida) || (!plano.Escrita && !plano.SomenteLeitura))
+        if (etapa.Escrita != plano.Escrita || (plano.Escrita && !plano.EscritaValida(confinamento)) ||
+            (!plano.Escrita && !plano.SomenteLeitura))
             return new EscritaSemWorktreeException("o pedido de escrita difere da etapa registrada").Message;
         try
         {

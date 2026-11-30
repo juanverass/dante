@@ -10,15 +10,15 @@ namespace Dante.Worker.Sessions;
 // Sessão que executa a etapa de uma Tarefa (AD-68). Leitura: perfil plan, contexto resolvido e aviso de somente leitura.
 // Escrita (#307): perfil padrão da versão, contexto só com as worktrees prontas da execução (principal como diretório
 // de trabalho, vinculados como raízes graváveis), teto no próprio perfil e escrita confinada, que o driver precisa
-// confirmar com sandbox de SO. Nunca recebe checkout principal. O SessionRegistry ainda confere perfil, repositórios e
-// ferramentas contra a versão.
+// confirmar com sandbox de SO; o driver precisa ter confinamento conferido pelo host (AD-79). Nunca recebe checkout
+// principal. O SessionRegistry ainda confere perfil, repositórios e ferramentas contra a versão.
 // Delegação (#309, PR 3): a etapa de leitura cuja versão concede coordenacao e pode consultar alguém recebe o escopo
 // da origem (a posse desta etapa), e com ele o dante_coordenacao para delegar; a de escrita nunca.
 public static class SolicitacaoDaTarefa
 {
     public static SessionStartRequest Para(PlanoDaTarefa plano, long idDoUsuario,
         IReadOnlyDictionary<string, string>? ambiente = null, IReadOnlyList<WorktreeDaExecucaoDto>? worktrees = null,
-        ExecucaoSobPosse? controle = null)
+        ExecucaoSobPosse? controle = null, ConfinamentoDeEscrita? confinamento = null)
     {
         ArgumentNullException.ThrowIfNull(plano);
         var configuracao = plano.Versao.Configuracao;
@@ -37,7 +37,8 @@ public static class SolicitacaoDaTarefa
                     Coordenacao = delega ? new CoordenacaoDaOrigem(controle!) : null
                 });
         }
-        if (!plano.EscritaValida) throw new EscritaSemWorktreeException("plano de escrita inválido");
+        if (!plano.EscritaValida(confinamento ?? ConfinamentoDeEscrita.Padrao))
+            throw new EscritaSemWorktreeException("plano de escrita inválido");
         return new SessionStartRequest(idDoUsuario, configuracao.Driver, ContextoIsolado(plano, worktrees), ambiente,
             plano.Perfil, new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
             RegisteredAgent: new AgenteDaSessao(plano.Handle, plano.Versao, MontagemDaTarefa.AvisoDeEscrita)

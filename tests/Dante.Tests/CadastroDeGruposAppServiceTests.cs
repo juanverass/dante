@@ -171,9 +171,9 @@ public sealed class CadastroDeGruposAppServiceTests : IDisposable
         {
             Driver = AgentKind.Claude, Capacidades = [CapacidadeDoAgente.Revisar]
         }, 1));
-        Assert.Contains("Escrita via Claude está desabilitada", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        Assert.Contains(ConfinamentoDeEscrita.RecusaDoClaude, (await Assert.ThrowsAsync<InvalidOperationException>(() =>
             cadastro.CriarAsync(new NovoGrupoDto("eng", Configuracao(dev: "claude-dev"), 1)))).Message);
-        Assert.Contains("sessão Codex", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        Assert.Contains(ConfinamentoDeEscrita.RecusaDaRevisao, (await Assert.ThrowsAsync<InvalidOperationException>(() =>
             cadastro.CriarAsync(new NovoGrupoDto("eng", Configuracao(rev: "claude-rev"), 1)))).Message);
         await agentes.DesativarAsync("codex-rev");
         Assert.Contains("desativado", (await Assert.ThrowsAsync<InvalidOperationException>(() =>

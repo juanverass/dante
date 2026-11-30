@@ -31,8 +31,13 @@ public sealed class ExecutorDeRoteirosDaFila(
     ILogger<ExecutorDeRoteirosDaFila> logger,
     ITelegramBotApi? telegram = null,
     IdentidadeDoProcessador? identidade = null,
-    IGerenciadorDeWorktrees? gerenciador = null) : IExecutorDeEtapa
+    IGerenciadorDeWorktrees? gerenciador = null,
+    ConfinamentoDeEscrita? confinamento = null) : IExecutorDeEtapa
 {
+    // Capacidade de escrita do host (AD-79), conferida em cada passo de escrita: um roteiro retomado depois de o host
+    // revogar a autorização falha o passo sem sessão. O SessionRegistry e o driver conferem de novo.
+    private readonly ConfinamentoDeEscrita confinamento = confinamento ?? ConfinamentoDeEscrita.Padrao;
+
     // Diff entregue ao revisor no prompt (o hash cobre o diff inteiro; o revisor lê o restante na worktree).
     public const int LimiteDoDiffNoPrompt = 60_000;
     public static readonly TimeSpan PrazoDoTurno = TimeSpan.FromMinutes(60);
@@ -194,6 +199,11 @@ public sealed class ExecutorDeRoteirosDaFila(
         {
             await FalharAsync(alvo, controle, roteiro,
                 $"O agente {participante.Handle} v{versao.Numero} não tem modo padrão de escrita; nada foi iniciado.");
+            return;
+        }
+        if (confinamento.Recusa(configuracao.Driver) is { } recusa)
+        {
+            await FalharAsync(alvo, controle, roteiro, $"{recusa} Nada foi iniciado.");
             return;
         }
         var principal = controle.Worktrees.Single(w => w.Principal);
