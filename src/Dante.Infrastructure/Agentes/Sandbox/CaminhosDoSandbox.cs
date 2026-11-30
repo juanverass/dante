@@ -1,0 +1,100 @@
+namespace Dante.Infrastructure.Agentes.Sandbox;
+
+// Conferências de caminho do host feitas antes de montar qualquer coisa no sandbox. Um link em qualquer componente
+// recusa: o bwrap seguiria o link e montaria outro diretório que não o conferido.
+internal static class CaminhosDoSandbox
+{
+    // Diretórios do host que já são montados pelo próprio sandbox (só leitura ou sintéticos) ou que nunca podem ser
+    // raiz de trabalho.
+    private static readonly string[] Reservados = ["/", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/dev",
+        "/sys", "/run", "/boot", "/var", "/root", "/home", "/opt", "/tmp", "/srv", "/mnt", "/media", "/snap"];
+
+    internal static bool Contem(string pai, string caminho)
+    {
+        var p = pai.TrimEnd('/');
+        var c = caminho.TrimEnd('/');
+        return p.Length == 0 || c == p || c.StartsWith(p + "/", StringComparison.Ordinal);
+    }
+
+    // Diretório existente, absoluto, normalizado e sem link em nenhum componente.
+    internal static string DiretorioReal(string caminho, string papel)
+    {
+        if (string.IsNullOrWhiteSpace(caminho) || !Path.IsPathFullyQualified(caminho))
+            throw new AgentProcessStartException($"{papel}: caminho absoluto obrigatório.");
+        var normalizado = Path.GetFullPath(caminho).TrimEnd('/');
+        if (normalizado.Length == 0) normalizado = "/";
+        if (normalizado != caminho.TrimEnd('/'))
+            throw new AgentProcessStartException($"{papel}: caminho não normalizado.");
+        SemLinks(normalizado, papel);
+        if (!Directory.Exists(normalizado)) throw new AgentProcessStartException($"{papel}: diretório inexistente.");
+        return normalizado;
+    }
+
+    internal static void SemLinks(string caminho, string papel)
+    {
+        var atual = "/";
+        foreach (var parte in caminho.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            atual = Path.Combine(atual, parte);
+            FileSystemInfo info = new FileInfo(atual);
+            if (!info.Exists) info = new DirectoryInfo(atual);
+            if (info.Exists && info.LinkTarget is not null)
+                throw new AgentProcessStartException($"{papel}: link simbólico no caminho; montagem recusada.");
+        }
+    }
+
+    // Raiz de trabalho do agente: nunca um diretório de sistema, nunca a home do host nem um ancestral dela, nunca
+    // algo que contenha o estado do sandbox (credencial, socket do proxy).
+    internal static string RaizDeTrabalho(string caminho, string homeDoHost, string raizDoEstado)
+    {
+        var real = DiretorioReal(caminho, "Raiz de trabalho do sandbox");
+        if (Reservados.Contains(real, StringComparer.Ordinal) || Contem(real, homeDoHost) || Contem(real, raizDoEstado) ||
+            Contem(raizDoEstado, real))
+            throw new AgentProcessStartException("Raiz de trabalho do sandbox abrangente demais (sistema, home do host ou estado do sandbox).");
+        return real;
+    }
+
+    // Diretório Git comum de uma worktree (arquivo .git com "gitdir:" e commondir), montado só leitura. Diretório de
+    // trabalho que é um checkout comum (.git diretório) não recebe o Git: o sandbox não deve montar o repositório
+    // principal. Retorna null sem Git.
+    internal static string? DiretorioGitComum(string raiz)
+    {
+        var marcador = Path.Combine(raiz, ".git");
+        var info = new FileInfo(marcador);
+        if (!info.Exists)
+        {
+            if (Directory.Exists(marcador))
+                throw new AgentProcessStartException("A raiz de trabalho é um checkout principal; o sandbox só aceita worktrees.");
+            return null;
+        }
+        if (info.LinkTarget is not null) throw new AgentProcessStartException("O .git da worktree é um link; montagem recusada.");
+        var linha = File.ReadLines(marcador).FirstOrDefault() ?? "";
+        if (!linha.StartsWith("gitdir: ", StringComparison.Ordinal))
+            throw new AgentProcessStartException("O .git da worktree não aponta para um diretório Git.");
+        var gitdir = DiretorioReal(linha["gitdir: ".Length..].Trim(), "Diretório Git da worktree");
+        var commondir = Path.Combine(gitdir, "commondir");
+        if (!File.Exists(commondir) || new FileInfo(commondir).LinkTarget is not null)
+            throw new AgentProcessStartException("A worktree não declara o diretório Git comum.");
+        var relativo = File.ReadLines(commondir).FirstOrDefault()?.Trim() ?? "";
+        var comum = DiretorioReal(Path.GetFullPath(Path.Combine(gitdir, relativo)).TrimEnd('/'), "Diretório Git comum");
+        if (!Contem(comum, gitdir)) throw new AgentProcessStartException("Diretório Git da worktree fora do diretório comum.");
+        ConfigSemCredencial(Path.Combine(comum, "config"));
+        return comum;
+    }
+
+    // O config do repositório fica legível dentro do sandbox: recusa se ele carrega credencial (cabeçalho HTTP extra,
+    // helper de credencial ou URL com usuário e senha).
+    internal static void ConfigSemCredencial(string config)
+    {
+        if (!File.Exists(config)) return;
+        if (new FileInfo(config).LinkTarget is not null) throw new AgentProcessStartException("Config do Git é um link; montagem recusada.");
+        foreach (var linha in File.ReadLines(config))
+        {
+            var texto = linha.Trim().ToLowerInvariant();
+            if (texto.StartsWith("extraheader", StringComparison.Ordinal) || texto.StartsWith("[credential", StringComparison.Ordinal) ||
+                texto.StartsWith("helper", StringComparison.Ordinal) ||
+                System.Text.RegularExpressions.Regex.IsMatch(texto, "://[^/@\\s]+:[^/@\\s]+@"))
+                throw new AgentProcessStartException("O config do repositório tem credencial; o Git não é montado no sandbox.");
+        }
+    }
+}

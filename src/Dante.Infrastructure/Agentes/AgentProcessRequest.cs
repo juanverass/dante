@@ -8,4 +8,7 @@ public sealed record AgentProcessRequest(
     string WorkingDirectory,
     IReadOnlyList<string> Arguments,
     bool IsGeneral = false,
-    IReadOnlyDictionary<string, string>? EnvironmentVariables = null);
+    IReadOnlyDictionary<string, string>? EnvironmentVariables = null,
+    // Sandbox de SO (#341): só o InteractiveAgentProcessLauncher com SandboxDeSo o atende; qualquer outro caminho recusa,
+    // nunca executa sem ele.
+    Sandbox.PedidoDeSandboxDeSo? Sandbox = null);

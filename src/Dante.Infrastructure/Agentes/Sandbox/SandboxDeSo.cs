@@ -1,0 +1,192 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Dante.Domain.Agentes;
+using Microsoft.Extensions.Logging;
+
+namespace Dante.Infrastructure.Agentes.Sandbox;
+
+// Lançador de sessão de agente em sandbox de SO (#341), aplicado de fora ao processo inteiro da CLI, como comprovado no
+// spike #335: bubblewrap dentro do scope systemd exclusivo da AD-63 (--expand-environment=no, bootstrap fixo, handshake
+// e pidfd), com prazo, memória e tarefas do perfil como propriedades do scope. Por sessão: estado efêmero 0700, HOME
+// novo, /etc sintético, credencial mínima do provider e um proxy de saída no host com a allowlist exata do perfil.
+// Não depende de prompt, de conteúdo da Issue nem da worktree: modo, raízes e destinos vêm do D.A.N.T.E. e do perfil.
+// Falha em qualquer etapa recusa a sessão (nenhum agente sem sandbox) e desfaz o que já existia.
+public sealed class SandboxDeSo
+{
+    private readonly OpcoesSandboxDeSo opcoes;
+    private readonly IAgentExecutableResolver resolvedor;
+    private readonly TimeProvider relogio;
+    private readonly ILogger? logger;
+    private readonly Func<CancellationToken, Task<IReadOnlyCollection<string>>> scopesCarregados;
+
+    public SandboxDeSo(OpcoesSandboxDeSo opcoes, IAgentExecutableResolver resolvedor, TimeProvider? relogio = null,
+        ILogger<SandboxDeSo>? logger = null)
+        : this(opcoes, resolvedor, relogio, logger, null)
+    {
+    }
+
+    internal SandboxDeSo(OpcoesSandboxDeSo opcoes, IAgentExecutableResolver resolvedor, TimeProvider? relogio, ILogger? logger,
+        Func<CancellationToken, Task<IReadOnlyCollection<string>>>? scopesCarregados)
+    {
+        ArgumentNullException.ThrowIfNull(opcoes);
+        ArgumentNullException.ThrowIfNull(resolvedor);
+        opcoes.Validar();
+        this.opcoes = opcoes;
+        this.resolvedor = resolvedor;
+        this.relogio = relogio ?? TimeProvider.System;
+        this.logger = logger;
+        this.scopesCarregados = scopesCarregados ?? (async token =>
+            (await new UnidadesDeContencaoSystemd().ListarAsync(token)).ToHashSet(StringComparer.Ordinal));
+    }
+
+    // Há perfil configurado para o provider. Não garante que o host tenha bwrap e systemd: isso é conferido a cada
+    // lançamento, e a falta recusa a sessão.
+    public bool Suporta(AgentKind agente) => opcoes.Provedores.ContainsKey(agente);
+
+    // Decisões do proxy da última sessão iniciada por este lançador, para evidência e diagnóstico (destino e motivo).
+    internal Func<IReadOnlyList<DecisaoDeEgress>>? DecisoesDaUltimaSessao { get; private set; }
+
+    internal async Task<ProcessoContido> IniciarAsync(AgentProcessRequest request, ProcessStartInfo modelo,
+        CancellationToken cancellationToken)
+    {
+        var pedido = request.Sandbox ?? throw new ArgumentException("Pedido sem sandbox.", nameof(request));
+        if (!Enum.IsDefined(pedido.Modo)) throw new AgentProcessStartException("Modo do sandbox inválido.");
+        if (request.IsGeneral) throw new AgentProcessStartException("O General Mode não roda no sandbox de repositório.");
+        if (!opcoes.Provedores.TryGetValue(request.Agent, out var perfil))
+            throw new AgentProcessStartException($"O provider {request.Agent} não tem perfil de sandbox de SO; sessão recusada.");
+        if (!OperatingSystem.IsLinux()) throw new AgentProcessStartException("Sandbox de SO disponível apenas em Linux.");
+        ExigirExecutavel(opcoes.Bubblewrap, "bubblewrap");
+        var comRede = perfil.Egress.Count > 0;
+        if (comRede) ExigirExecutavel(opcoes.Python, "Python da ponte de rede");
+
+        var executavel = resolvedor.Resolve(request.Agent)
+            ?? throw new AgentProcessStartException($"{request.Agent} executable is unavailable. Install it and add its native binary to PATH.");
+        var real = Path.GetFullPath(executavel);
+        var info = new FileInfo(real);
+        // O link ~/.local/bin/claude aponta para a versão instalada: monta-se o arquivo final, nunca o link.
+        if (info.LinkTarget is not null) real = info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? real;
+        if (!File.Exists(real) || new FileInfo(real).LinkTarget is not null)
+            throw new AgentProcessStartException("Executável do agente inexistente para o sandbox.");
+
+        var trabalho = CaminhosDoSandbox.RaizDeTrabalho(request.WorkingDirectory, opcoes.HomeDoHost, opcoes.RaizDoEstado);
+        var adicionais = (pedido.RaizesAdicionais ?? []).Select(raiz =>
+            CaminhosDoSandbox.RaizDeTrabalho(raiz, opcoes.HomeDoHost, opcoes.RaizDoEstado)).Distinct(StringComparer.Ordinal).ToArray();
+        var raizes = new[] { trabalho }.Concat(adicionais).ToArray();
+        if (raizes.Distinct(StringComparer.Ordinal).Count() != raizes.Length ||
+            raizes.Any(a => raizes.Any(b => a != b && CaminhosDoSandbox.Contem(a, b))))
+            throw new AgentProcessStartException("Raízes do sandbox repetidas ou aninhadas.");
+        var gits = raizes.Select(CaminhosDoSandbox.DiretorioGitComum).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        if (gits.Any(git => raizes.Any(raiz => CaminhosDoSandbox.Contem(git, raiz))))
+            throw new AgentProcessStartException("Uma raiz do sandbox fica dentro de um diretório Git comum.");
+        string? nuget = null;
+        if (pedido.ComCacheNuGet)
+            nuget = CaminhosDoSandbox.DiretorioReal(opcoes.CacheNuGet
+                ?? throw new AgentProcessStartException("Toolchain offline pedida sem cache NuGet configurado."), "Cache NuGet");
+        var postgreSql = pedido.PostgreSqlDeTeste is { } pg ? CaminhosDoSandbox.DiretorioReal(pg.DiretorioDoSocket, "Socket do PostgreSQL de teste") : null;
+
+        await LimparOrfaosAsync(cancellationToken);
+        var estado = EstadoDoSandbox.Criar(opcoes.RaizDoEstado, geteuid(), getegid());
+        ProxyDeEgress? proxy = null;
+        var transferido = false;
+        try
+        {
+            var vencimento = CredencialMinima.Gravar(perfil, estado.Home, relogio.GetUtcNow());
+            if (comRede)
+            {
+                proxy = ProxyDeEgress.Iniciar(estado.Socket, perfil.Egress, logger);
+                var ativo = proxy;
+                DecisoesDaUltimaSessao = () => ativo.Decisoes;
+            }
+            var plano = new PlanoDoSandbox(real, perfil.NomeDoExecutavel, pedido.Modo, trabalho, adicionais, gits, estado.Caminho,
+                comRede, nuget, postgreSql);
+            var inicio = new ProcessStartInfo(opcoes.Bubblewrap)
+            {
+                UseShellExecute = false, WorkingDirectory = trabalho, CreateNoWindow = true,
+                RedirectStandardInput = modelo.RedirectStandardInput, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardInputEncoding = modelo.StandardInputEncoding, StandardOutputEncoding = modelo.StandardOutputEncoding,
+                StandardErrorEncoding = modelo.StandardErrorEncoding
+            };
+            inicio.Environment.Clear();
+            var ambiente = AmbienteDoSandbox.Montar(perfil, request.EnvironmentVariables, comRede, gits.Length > 0, nuget is not null);
+            if (pedido.PostgreSqlDeTeste is { } teste)
+                ambiente["DANTE_TEST_POSTGRES"] = $"Host={AmbienteDoSandbox.DiretorioDoPostgreSql};Username={teste.Usuario};" +
+                    $"Password={teste.Senha};Database={teste.Banco}";
+            foreach (var (nome, valor) in ambiente) inicio.Environment[nome] = valor;
+            foreach (var argumento in MontagemDoBubblewrap.Argumentos(plano, request.Arguments)) inicio.ArgumentList.Add(argumento);
+
+            logger?.LogInformation(
+                "Sandbox de SO {Unidade}: provider {Provider}, modo {Modo}, {Raizes} raiz(es), rede {Rede}, credencial vence {Vencimento:u}",
+                estado.Unidade, request.Agent, pedido.Modo, raizes.Length,
+                comRede ? string.Join(",", perfil.Egress) : "nenhuma", vencimento);
+            var contido = await ContencaoSystemd.IniciarAsync(inicio, cancellationToken, identificador: estado.Id,
+                propriedades: perfil.Limites.PropriedadesDoScope());
+            var resultado = contido with { Contencao = new ContencaoDoSandbox(contido.Contencao, estado, proxy) };
+            transferido = true;
+            return resultado;
+        }
+        catch (Exception falha) when (!transferido)
+        {
+            // A contenção já confirmou o scope vazio (ou nunca o criou) antes de chegar aqui.
+            if (proxy is not null) await proxy.DisposeAsync();
+            try { estado.Remover(); }
+            catch (Exception erroDeLimpeza) when (erroDeLimpeza is IOException or UnauthorizedAccessException)
+            {
+                throw new AgentProcessStartException("Sandbox recusado e estado da sessão não removido; fica para a limpeza de órfãos.",
+                    new AggregateException(falha, erroDeLimpeza));
+            }
+            if (falha is OperationCanceledException or AgentProcessStartException) throw;
+            if (falha is CredencialDoSandboxInsuficienteException) throw new AgentProcessStartException(falha.Message, falha);
+            throw new AgentProcessStartException("Não foi possível montar o sandbox de SO; sessão recusada.", falha);
+        }
+    }
+
+    // Remove estados de sessões que não terminaram pelo caminho normal. Falha de consulta ao systemd mantém tudo.
+    internal async Task<IReadOnlyList<string>> LimparOrfaosAsync(CancellationToken cancellationToken)
+    {
+        IReadOnlyCollection<string> carregados;
+        try { carregados = await scopesCarregados(cancellationToken); }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            logger?.LogWarning("Limpeza de estados de sandbox adiada: scopes do systemd ilegíveis.");
+            return [];
+        }
+        var (removidos, _) = EstadoDoSandbox.LimparOrfaos(opcoes.RaizDoEstado, unidade => carregados.Contains(unidade));
+        if (removidos.Count > 0) logger?.LogWarning("Estados de sandbox órfãos removidos: {Quantidade}.", removidos.Count);
+        return removidos;
+    }
+
+    private static void ExigirExecutavel(string caminho, string nome)
+    {
+        if (!File.Exists(caminho) || access(caminho, 1) != 0)
+            throw new AgentProcessStartException($"Sandbox de SO indisponível: {nome} ausente ({caminho}).");
+    }
+
+    [DllImport("libc")] private static extern uint geteuid();
+    [DllImport("libc")] private static extern uint getegid();
+    [DllImport("libc", SetLastError = true)] private static extern int access(string path, int mode);
+}
+
+// A contenção da AD-63 mais a desmontagem do sandbox. O proxy cai primeiro (o agente perde a saída de rede no mesmo
+// instante); o estado só é removido depois de o scope estar confirmadamente vazio. Se a confirmação falha, o estado fica
+// (nenhum processo pode estar usando um HOME apagado por engano) e a limpeza de órfãos o remove depois.
+internal sealed class ContencaoDoSandbox(IContencaoDeAgente interna, EstadoDoSandbox estado, ProxyDeEgress? proxy)
+    : IContencaoDeAgente
+{
+    private int desmontado;
+
+    public string? Unidade => interna.Unidade;
+
+    public async Task EncerrarEConfirmarVaziaAsync(CancellationToken cancellationToken)
+    {
+        if (proxy is not null) await proxy.DisposeAsync();
+        await interna.EncerrarEConfirmarVaziaAsync(cancellationToken);
+        if (Interlocked.Exchange(ref desmontado, 1) == 0) estado.Remover();
+    }
+
+    public void Dispose()
+    {
+        proxy?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        interna.Dispose();
+        estado.Dispose();
+    }
+}

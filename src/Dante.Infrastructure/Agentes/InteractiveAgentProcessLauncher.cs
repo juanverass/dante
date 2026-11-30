@@ -1,3 +1,4 @@
+using Dante.Domain.Agentes;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
@@ -10,10 +11,15 @@ public sealed class AgentProcessStartException(string message, Exception? innerE
     : Exception(message, innerException);
 
 // Starts long-lived agent processes for interactive sessions; one-shot jobs keep using AgentProcessExecutor.
+// Com SandboxDeSo (#341), um pedido com Sandbox roda o processo inteiro da CLI em bubblewrap dentro do scope estrito da
+// AD-63; sem ele, ou em compatibilidade, o pedido é recusado. O pedido sem Sandbox segue o caminho de sempre.
 public sealed class InteractiveAgentProcessLauncher(IAgentExecutableResolver executableResolver, OpcoesContencaoAgentes? opcoes = null,
-    ILogger<InteractiveAgentProcessLauncher>? logger = null)
+    ILogger<InteractiveAgentProcessLauncher>? logger = null, Sandbox.SandboxDeSo? sandbox = null)
     : IInteractiveAgentProcessLauncher
 {
+    public bool SuportaSandboxDeSo(AgentKind agente) => sandbox?.Suporta(agente) == true &&
+        (opcoes ?? OpcoesContencaoAgentes.DoAmbiente()).Modo == ModoContencaoAgentes.Estrito;
+
     // The structured protocols are UTF-8 JSONL; no BOM may precede the first line written to stdin.
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
@@ -25,6 +31,8 @@ public sealed class InteractiveAgentProcessLauncher(IAgentExecutableResolver exe
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Arguments);
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (request.Sandbox is not null) return await IniciarNoSandboxAsync(request, redactOutput, cancellationToken);
 
         if (!AgentProcessStartInfo.TryCreate(request, executableResolver, out var startInfo, out var error))
         {
@@ -76,6 +84,24 @@ public sealed class InteractiveAgentProcessLauncher(IAgentExecutableResolver exe
 
         return new InteractiveAgentProcess(process, redactOutput);
     }
+    private async Task<InteractiveAgentProcess> IniciarNoSandboxAsync(AgentProcessRequest request, Func<string, string>? redactOutput,
+        CancellationToken cancellationToken)
+    {
+        if (sandbox is null)
+            throw new AgentProcessStartException("Sandbox de SO pedido, mas não configurado neste lançador; sessão recusada.");
+        var modo = (opcoes ?? OpcoesContencaoAgentes.DoAmbiente()).Modo;
+        // O sandbox depende do scope exclusivo da AD-63 (prazo, memória, tarefas e parada da árvore): sem fallback.
+        if (modo != ModoContencaoAgentes.Estrito)
+            throw new AgentProcessStartException("Sandbox de SO exige a contenção estrita; o modo compatibilidade é recusado.");
+        ExigirPlataformaEstrita(OperatingSystem.IsLinux());
+        var modelo = new ProcessStartInfo
+        {
+            RedirectStandardInput = true, StandardInputEncoding = Utf8, StandardOutputEncoding = Utf8, StandardErrorEncoding = Utf8
+        };
+        var contido = await sandbox.IniciarAsync(request, modelo, cancellationToken);
+        return new InteractiveAgentProcess(contido.Processo, redactOutput, contido: contido);
+    }
+
     internal static void ExigirPlataformaEstrita(bool linux)
     {
         if (!linux)

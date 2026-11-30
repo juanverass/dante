@@ -9,4 +9,8 @@ public interface IInteractiveAgentProcessLauncher
         AgentProcessRequest request,
         Func<string, string>? redactOutput = null,
         CancellationToken cancellationToken = default);
+
+    // Atende pedidos com sandbox de SO para o provider (#341): há SandboxDeSo com perfil dele e contenção estrita.
+    // Os drivers usam isto para recusar antes de qualquer processo uma sessão confinada que o lançador não atende.
+    bool SuportaSandboxDeSo(Dante.Domain.Agentes.AgentKind agente) => false;
 }

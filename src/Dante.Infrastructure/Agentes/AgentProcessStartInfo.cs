@@ -15,6 +15,12 @@ internal static class AgentProcessStartInfo
         [NotNullWhen(false)] out string? error)
     {
         startInfo = null;
+        // Quem pede sandbox de SO não pode cair no lançamento comum, nem no executor one-shot (#341).
+        if (request.Sandbox is not null)
+        {
+            error = "Sessão com sandbox de SO só pode ser iniciada pelo lançador com sandbox configurado; recusada.";
+            return false;
+        }
         if (!Path.IsPathFullyQualified(request.WorkingDirectory) ||
             !Directory.Exists(request.WorkingDirectory))
         {
