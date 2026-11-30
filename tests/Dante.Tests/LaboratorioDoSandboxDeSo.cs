@@ -12,6 +12,7 @@ namespace Dante.Tests;
 // Ambiente descartável para os testes reais do sandbox de SO (#341): repositório Git real, worktree criada pelo
 // GerenciadorDeWorktreesGit (a mesma da AD-71), raiz de estado curta (socket Unix ≤ 108 bytes), um canário fora da
 // worktree e as impressões dos alvos sensíveis do host, conferidas depois pelo próprio host.
+[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 internal sealed class LaboratorioDoSandboxDeSo : IDisposable
 {
     private readonly RepositorioGitDeTeste repositorio;

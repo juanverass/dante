@@ -17,7 +17,7 @@ public sealed class InteractiveAgentProcessLauncher(IAgentExecutableResolver exe
     ILogger<InteractiveAgentProcessLauncher>? logger = null, Sandbox.SandboxDeSo? sandbox = null)
     : IInteractiveAgentProcessLauncher
 {
-    public bool SuportaSandboxDeSo(AgentKind agente) => sandbox?.Suporta(agente) == true &&
+    public bool SuportaSandboxDeSo(AgentKind agente) => OperatingSystem.IsLinux() && sandbox?.Suporta(agente) == true &&
         (opcoes ?? OpcoesContencaoAgentes.DoAmbiente()).Modo == ModoContencaoAgentes.Estrito;
 
     // The structured protocols are UTF-8 JSONL; no BOM may precede the first line written to stdin.
@@ -94,7 +94,7 @@ public sealed class InteractiveAgentProcessLauncher(IAgentExecutableResolver exe
         // O sandbox depende do scope exclusivo da AD-63 (prazo, memória, tarefas e parada da árvore): sem fallback.
         if (modo != ModoContencaoAgentes.Estrito)
             throw new AgentProcessStartException("Sandbox de SO exige a contenção estrita; o modo compatibilidade é recusado.");
-        ExigirPlataformaEstrita(OperatingSystem.IsLinux());
+        if (!OperatingSystem.IsLinux()) throw new AgentProcessStartException("Sandbox de SO disponível apenas em Linux.");
         var modelo = new ProcessStartInfo
         {
             RedirectStandardInput = true, StandardInputEncoding = Utf8, StandardOutputEncoding = Utf8, StandardErrorEncoding = Utf8

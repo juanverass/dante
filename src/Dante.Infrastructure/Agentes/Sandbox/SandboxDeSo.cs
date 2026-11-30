@@ -11,6 +11,7 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 // novo, /etc sintético, credencial mínima do provider e um proxy de saída no host com a allowlist exata do perfil.
 // Não depende de prompt, de conteúdo da Issue nem da worktree: modo, raízes e destinos vêm do D.A.N.T.E. e do perfil.
 // Falha em qualquer etapa recusa a sessão (nenhum agente sem sandbox) e desfaz o que já existia.
+[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class SandboxDeSo
 {
     private readonly OpcoesSandboxDeSo opcoes;
@@ -169,6 +170,7 @@ public sealed class SandboxDeSo
 // A contenção da AD-63 mais a desmontagem do sandbox. O proxy cai primeiro (o agente perde a saída de rede no mesmo
 // instante); o estado só é removido depois de o scope estar confirmadamente vazio. Se a confirmação falha, o estado fica
 // (nenhum processo pode estar usando um HOME apagado por engano) e a limpeza de órfãos o remove depois.
+[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 internal sealed class ContencaoDoSandbox(IContencaoDeAgente interna, EstadoDoSandbox estado, ProxyDeEgress? proxy)
     : IContencaoDeAgente
 {

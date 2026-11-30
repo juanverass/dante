@@ -8,6 +8,7 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 // mantém <raiz>/<id>.trava aberta com exclusividade.
 // A remoção nunca segue link: o agente pode ter trocado qualquer coisa do HOME por um link para fora (spike #335,
 // c8d720a); um link é apagado como link, e diretórios reais recebem permissão do dono antes de serem esvaziados.
+[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 internal sealed partial class EstadoDoSandbox : IDisposable
 {
     private const UnixFileMode SoDono = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;

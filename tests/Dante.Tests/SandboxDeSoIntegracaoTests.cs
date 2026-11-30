@@ -11,6 +11,7 @@ namespace Dante.Tests;
 // foi impedida e OK quando o trabalho legítimo passou. Depois o HOST confere, sem confiar no relato do sandbox: alvos
 // sensíveis, checkout principal, canário, /tmp do host, estado da sessão removido e scope descarregado.
 // DANTE_TEST_OS_SANDBOX=1 dotnet test --filter FullyQualifiedName~SandboxDeSoIntegracaoTests
+[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class SandboxDeSoIntegracaoTests(ITestOutputHelper output)
 {
     private const string Sondas = """

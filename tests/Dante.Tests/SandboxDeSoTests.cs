@@ -13,6 +13,7 @@ namespace Dante.Tests;
 
 // #341: regras do sandbox de SO que não dependem de bubblewrap nem de systemd (rodam no CI). A evidência real está em
 // SandboxDeSoIntegracaoTests (DANTE_TEST_OS_SANDBOX=1) e LiveClaudeSandboxEvidenceTests (DANTE_LIVE_CLAUDE_SANDBOX=1).
+[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class SandboxDeSoTests : IDisposable
 {
     private readonly string raiz = Path.Combine(Path.GetTempPath(), "dsbu-" + Guid.NewGuid().ToString("N")[..8]);

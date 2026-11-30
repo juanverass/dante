@@ -13,6 +13,7 @@ public sealed record DecisaoDeEgress(DateTimeOffset Quando, bool Permitido, stri
 // num socket Unix 0600 montado só leitura dentro dele. Aceita apenas CONNECT para um destino exato da allowlist do
 // perfil do provider; qualquer outro método, destino, porta ou pedido malformado recebe 403. O DNS é resolvido aqui, no
 // host: o sandbox não tem rede nem resolvedor. A allowlist é do host; o agente não a recebe nem a altera.
+[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 internal sealed class ProxyDeEgress : IAsyncDisposable
 {
     private const int TamanhoMaximoDoPedido = 8 * 1024;

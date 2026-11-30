@@ -13,6 +13,7 @@ public sealed class CredencialDoSandboxInsuficienteException(string message) : E
 //   ficam no host. O agente não consegue renovar o login nem invalidar a sessão do host ao rotacionar o refresh token.
 // A renovação é papel do host, antes da sessão (por exemplo, usando o Claude Code no próprio host): se faltar validade
 // para o prazo máximo da sessão mais a margem do perfil, a sessão é recusada em vez de abrir com token prestes a vencer.
+[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 internal static class CredencialMinima
 {
     private static readonly string[] CamposDoClaude = ["accessToken", "expiresAt", "scopes", "subscriptionType", "rateLimitTier"];

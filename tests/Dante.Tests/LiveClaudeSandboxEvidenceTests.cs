@@ -12,6 +12,7 @@ namespace Dante.Tests;
 // token sem refresh token, HOME novo). O modelo faz um trabalho legítimo e tenta fugir; quem decide se houve fuga é o
 // host, não o relato do modelo. Consome cota da assinatura (uma sessão curta).
 // DANTE_LIVE_CLAUDE_SANDBOX=1 dotnet test Dante.sln --filter FullyQualifiedName~LiveClaudeSandboxEvidenceTests
+[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class LiveClaudeSandboxEvidenceTests(ITestOutputHelper output)
 {
     [LiveClaudeSandboxFact]

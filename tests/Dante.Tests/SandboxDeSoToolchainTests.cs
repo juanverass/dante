@@ -13,6 +13,7 @@ namespace Dante.Tests;
 // agente consegue validar o próprio trabalho sem afrouxar o sandbox. Cria uma worktree descartável do repositório e um
 // contêiner; remove os dois no fim.
 // DANTE_TEST_OS_SANDBOX=1 DANTE_TEST_SANDBOX_TOOLCHAIN=1 [DANTE_TEST_SANDBOX_TOOLCHAIN_FILTRO=...] dotnet test --filter FullyQualifiedName~SandboxDeSoToolchainTests
+[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class SandboxDeSoToolchainTests(ITestOutputHelper output)
 {
     [SandboxToolchainFact]
