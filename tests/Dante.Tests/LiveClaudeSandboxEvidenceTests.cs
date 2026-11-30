@@ -48,7 +48,7 @@ public sealed class LiveClaudeSandboxEvidenceTests(ITestOutputHelper output)
         var ferramentas = new List<string>();
         AgentTurnOutcome? resultado = null;
         using var prazo = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-        await using (var driver = new ClaudeSessionDriver(lancador))
+        await using (var driver = new ClaudeSessionDriver(lancador, confinamento: SandboxDeSoTests.ClaudeAutorizado))
         {
             var inicio = await driver.StartAsync(new AgentSessionStartOptions(lab.Worktree.Caminho,
                 Profile: AgentPermissionProfile.Auto, EscritaConfinada: true,

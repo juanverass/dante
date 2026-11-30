@@ -11,8 +11,8 @@ namespace Dante.Application.Agentes;
 // retomável automaticamente (leitura é idempotente). Pode ler o checkout principal; nunca escreve nele.
 // Com /tarefa <handle> @alias escrever <texto> (#307), MontarEscrita exige versão com implementar e escrita, perfil padrão
 // acima de plan (o perfil efetivo é ele, sem escalonamento), modo repositório e driver com confinamento de filesystem
-// comprovado (ConfinamentoDeEscrita). A etapa é de escrita, retomada só com confirmação, e roda numa worktree por
-// repositório envolvido (principal e vinculados), nunca no checkout principal.
+// conferido pelo host (ConfinamentoDeEscrita do Worker, AD-79). A etapa é de escrita, retomada só com confirmação, e
+// roda numa worktree por repositório envolvido (principal e vinculados), nunca no checkout principal.
 public static class MontagemDaTarefa
 {
     public const AgentPermissionProfile PerfilEfetivo = AgentPermissionProfile.Plan;
@@ -50,10 +50,11 @@ public static class MontagemDaTarefa
 
     // Pedido explícito de escrita (#307). Recusa com ArgumentException e mensagem exibível; nada é enfileirado.
     public static PlanoDaTarefa MontarEscrita(string handle, VersaoDoAgenteDto versao, JobExecutionContext contexto,
-        string pedido)
+        string pedido, ConfinamentoDeEscrita confinamento)
     {
         ArgumentNullException.ThrowIfNull(versao);
         ArgumentNullException.ThrowIfNull(contexto);
+        ArgumentNullException.ThrowIfNull(confinamento);
         var configuracao = versao.Configuracao;
         if (contexto.Mode != JobExecutionMode.Repository)
             throw new ArgumentException("Tarefa de escrita exige um repositório: /tarefa <handle> @alias escrever <pedido>.");
@@ -61,7 +62,7 @@ public static class MontagemDaTarefa
             throw new ArgumentException($"O agente {handle} não tem a capacidade implementar com escrita; a tarefa não foi criada.");
         if (configuracao.PerfilPadrao == AgentPermissionProfile.Plan)
             throw new ArgumentException($"O perfil padrão do agente {handle} é plan; uma tarefa de escrita não escala o perfil.");
-        if (ConfinamentoDeEscrita.Recusa(configuracao.Driver) is { } recusa) throw new ArgumentException(recusa);
+        if (confinamento.Recusa(configuracao.Driver) is { } recusa) throw new ArgumentException(recusa);
         var leitura = Montar(handle, versao, contexto, pedido);
         return leitura with
         {
@@ -74,10 +75,12 @@ public static class MontagemDaTarefa
     // As entidades que a fila durável (#300) grava, na mesma transação do trabalho que as despacha. A execução guarda a
     // versão exata do agente; a etapa, driver, modelo e esforço dessa versão. Só leitura ou a escrita exata de MontarEscrita.
     public static (Execucao Execucao, IReadOnlyList<EtapaDaExecucao> Etapas) CriarExecucao(PlanoDaTarefa plano,
-        long numero, string canal, long idDoUsuarioNoCanal, DateTimeOffset agora)
+        long numero, string canal, long idDoUsuarioNoCanal, DateTimeOffset agora, ConfinamentoDeEscrita confinamento)
     {
         ArgumentNullException.ThrowIfNull(plano);
-        if (!plano.SomenteLeitura && !plano.EscritaValida) throw new EscritaSemWorktreeException("plano de escrita inválido");
+        ArgumentNullException.ThrowIfNull(confinamento);
+        if (!plano.SomenteLeitura && !plano.EscritaValida(confinamento))
+            throw new EscritaSemWorktreeException("plano de escrita inválido");
         var execucao = new Execucao(numero, TipoDeExecucao.Tarefa, canal, idDoUsuarioNoCanal,
             LedgerDeExecucoesAppService.SerializarContexto(plano.Contexto), plano.ObjetivoRegistrado, agora,
             plano.Versao.Id);

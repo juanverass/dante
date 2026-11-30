@@ -19,9 +19,12 @@ public sealed class CadastroDeGruposAppService(
     IVersaoDoAgenteRepository versoesDeAgente,
     IUnitOfWorkDaOrquestracao unidade,
     IMapsterTypeAdapter mapper,
-    TimeProvider? relogio = null) : ICadastroDeGruposAppService
+    TimeProvider? relogio = null,
+    ConfinamentoDeEscrita? confinamento = null) : ICadastroDeGruposAppService
 {
     private readonly TimeProvider relogio = relogio ?? TimeProvider.System;
+    // Quem pode ocupar papel que escreve depende da capacidade conferida pelo host (AD-79), não do provider.
+    private readonly ConfinamentoDeEscrita confinamento = confinamento ?? ConfinamentoDeEscrita.Padrao;
 
     public async Task<GrupoDeAgentesDto> CriarAsync(NovoGrupoDto novo, CancellationToken cancellationToken = default)
     {
@@ -265,14 +268,14 @@ public sealed class CadastroDeGruposAppService(
     }
 
     // O domínio já normalizou papéis; a conferência usa a configuração normalizada, pelo papel.
-    private static void ConferirParticipantes(ConfiguracaoDoGrupo configuracao, IReadOnlyList<ParticipanteComAgente> lidos)
+    private void ConferirParticipantes(ConfiguracaoDoGrupo configuracao, IReadOnlyList<ParticipanteComAgente> lidos)
     {
         foreach (var participante in configuracao.Participantes)
         {
             var lido = lidos.First(item => item.Participante.IdAgente == participante.IdAgente &&
                 string.Equals(item.Participante.Papel.Trim(), participante.Papel, StringComparison.OrdinalIgnoreCase));
             if (ParticipacaoNoRoteiro.Recusa(participante, lido.Agente.Handle, lido.Versao.Configuracao,
-                    configuracao.Roteiro) is { } recusa)
+                    configuracao.Roteiro, confinamento) is { } recusa)
                 throw new InvalidOperationException(recusa);
         }
         // Coordenador (AD-75): cada unidade do plano é uma consulta.v1 a outro participante; sem ninguém capaz de

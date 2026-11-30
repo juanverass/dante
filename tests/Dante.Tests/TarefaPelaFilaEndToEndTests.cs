@@ -365,6 +365,60 @@ public sealed class TarefaPelaFilaEndToEndTests
         Assert.Contains(MontagemDaTarefa.AvisoDeLeitura, await a.Send("/tarefa dev @first escrevera algo?", 6));
     }
 
+    // #343 (AD-79): com a capacidade conferida pelo host (composição opt-in do sandbox de SO com o Claude autorizado), o
+    // mesmo agente versionado Claude que era recusado escreve pelo mesmo caminho do Codex: worktree reservada, sessão
+    // reservada confinada, checkout principal intacto. O papel não muda nada: a capacidade vem do host.
+    [PostgreSqlFact]
+    public async Task ClaudeComEscritaAutorizadaPeloHostEscreveSoNaWorktreeConfinada()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco, confinamento: SandboxDeSoTests.ClaudeAutorizado);
+        var impressao = RepositorioGitDeTeste.Impressao(a.Primeiro);
+        await a.IniciarAsync();
+        Assert.StartsWith("Agente dev criado (v1)", await a.Send(CriarDev, 1));
+
+        var confirmacao = await a.Send("/tarefa dev @first escrever crie o arquivo", 2);
+        Assert.Matches(@"^Tarefa E\d+ enfileirada: agente dev v1 \(@first\)\. " + Regex.Escape(MontagemDaTarefa.AvisoDeEscrita) + "$",
+            confirmacao);
+        var codigo = Regex.Match(confirmacao, @"E\d+").Value;
+        var principal = Path.Combine(a.RaizDasWorktrees, "first", codigo);
+        var driver = await a.DriverComAsync("turn:crie o arquivo");
+        var opcoes = driver.StartOptions!;
+        // O driver é o do Claude: a sessão de escrita foi aberta para o provider que o host autorizou.
+        Assert.Same(AgentDriverCapabilities.Claude, Assert.Single(a.Drivers.Created).Capabilities);
+        Assert.Equal((true, AgentPermissionProfile.Auto, principal), (opcoes.EscritaConfinada, opcoes.Profile, opcoes.WorkingDirectory));
+        Assert.Empty(opcoes.ToolServers ?? []);
+        Assert.Equal([a.Primeiro], opcoes.ProjetosNaoConfiaveis);
+
+        File.WriteAllText(Path.Combine(principal, "novo.txt"), "feito pelo agente\n");
+        driver.Emit(new MessageCompletedEvent("m1", "Arquivo criado."));
+        driver.Emit(new TurnCompletedEvent(AgentTurnOutcome.Completed));
+        Assert.EndsWith("concluída.\n\nArquivo criado.", await a.ProximaAsync());
+        Assert.False(File.Exists(Path.Combine(a.Primeiro, "novo.txt")));
+        Assert.Equal(impressao, RepositorioGitDeTeste.Impressao(a.Primeiro));
+    }
+
+    // #343: autorização revogada entre o pedido e a execução (o pedido foi montado com o Claude autorizado; o executor e
+    // o SessionRegistry deste Worker não o autorizam). O executor recusa antes de reservar worktree e de abrir sessão.
+    [PostgreSqlFact]
+    public async Task EscritaDoClaudeRevogadaNoHostFalhaSemWorktreeNemSessao()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco, confinamento: SandboxDeSoTests.ClaudeAutorizado,
+            confinamentoDaExecucao: ConfinamentoDeEscrita.Padrao);
+        await a.IniciarAsync();
+        Assert.StartsWith("Agente dev criado (v1)", await a.Send(CriarDev, 1));
+        var codigo = Regex.Match(await a.Send("/tarefa dev @first escrever corrija", 2), @"E\d+").Value;
+        Assert.NotEmpty(codigo);
+
+        Assert.Contains(codigo, await a.ProximaAsync());
+        var execucao = await ExecucaoAsync(a.Provider, long.Parse(codigo[1..]));
+        Assert.Equal(EstadoDaExecucao.Falhou, execucao.Estado);
+        Assert.Empty(a.Drivers.Created);
+        Assert.Empty(await ReservasAsync(a, execucao.Id));
+        Assert.False(Directory.Exists(Path.Combine(a.RaizDasWorktrees, "first", codigo)));
+    }
+
     // Cancelamento pelo dono durante a escrita: a sessão é encerrada, nada é entregue, a etapa não roda de novo, e a
     // limpeza preserva a worktree alterada.
     [PostgreSqlFact]
@@ -463,6 +517,10 @@ public sealed class TarefaPelaFilaEndToEndTests
         private ExecutorDeJobsDaFila? executorDeJobs;
         private ExecutorDeTarefasDaFila? executorDeTarefas;
         private IdentidadeDoProcessador identidade = IdentidadeDoProcessador.DoProcessoAtual();
+        // #343: capacidade de escrita do host. A da montagem (Telegram e fila) e a da execução (executor e
+        // SessionRegistry) podem diferir para simular a revogação entre o pedido e a execução.
+        private ConfinamentoDeEscrita confinamentoDaMontagem = ConfinamentoDeEscrita.Padrao;
+        private ConfinamentoDeEscrita confinamentoDaExecucao = ConfinamentoDeEscrita.Padrao;
 
         public ServiceProvider Provider { get; private set; } = null!;
         public IServiceScopeFactory Escopos => Provider.GetRequiredService<IServiceScopeFactory>();
@@ -480,10 +538,13 @@ public sealed class TarefaPelaFilaEndToEndTests
         public string RaizDasWorktrees => Path.Combine(raiz, "worktrees");
         public OpcoesDeWorktrees OpcoesDeWorktrees => new() { Raiz = RaizDasWorktrees, EsperaPorCapacidade = TimeSpan.FromMilliseconds(300) };
 
-        public static async Task<Ambiente> CriarAsync(Banco banco, IdentidadeDoProcessador? identidade = null)
+        public static async Task<Ambiente> CriarAsync(Banco banco, IdentidadeDoProcessador? identidade = null,
+            ConfinamentoDeEscrita? confinamento = null, ConfinamentoDeEscrita? confinamentoDaExecucao = null)
         {
             var ambiente = new Ambiente();
             if (identidade is not null) ambiente.identidade = identidade;
+            ambiente.confinamentoDaMontagem = confinamento ?? ConfinamentoDeEscrita.Padrao;
+            ambiente.confinamentoDaExecucao = confinamentoDaExecucao ?? ambiente.confinamentoDaMontagem;
             // Repositórios com um commit (a base das worktrees) e o catálogo real deles, também para o gerenciador Git.
             ambiente.Registro = new RepositoryRegistry(Path.Combine(ambiente.raiz, "config", "repositories.json"));
             ambiente.Primeiro = ambiente.Git("first");
@@ -495,11 +556,13 @@ public sealed class TarefaPelaFilaEndToEndTests
                 services.Replace(ServiceDescriptor.Singleton<IAgentModelCatalog>(ambiente.Catalogo));
                 services.Replace(ServiceDescriptor.Singleton<Dante.Application.Contextos.ICatalogoDeRepositorios>(ambiente.Registro));
                 services.AddSingleton(ambiente.OpcoesDeWorktrees);
+                services.Replace(ServiceDescriptor.Singleton(ambiente.confinamentoDaMontagem));
             });
             ambiente.Espelho = new EspelhoDoLedger(ambiente.Escopos, NullLogger<EspelhoDoLedger>.Instance);
             ambiente.Jobs = new JobRegistry(ambiente.Espelho);
             ambiente.Sessoes = new SessionRegistry(ambiente.Drivers, NullLogger<SessionRegistry>.Instance,
-                new TelegramDeliveryService(ambiente.Api, NullLogger<TelegramDeliveryService>.Instance), ledger: ambiente.Espelho);
+                new TelegramDeliveryService(ambiente.Api, NullLogger<TelegramDeliveryService>.Instance), ledger: ambiente.Espelho,
+                confinamento: ambiente.confinamentoDaExecucao);
             await Task.CompletedTask;
             return ambiente;
         }
@@ -514,13 +577,14 @@ public sealed class TarefaPelaFilaEndToEndTests
                 NullLogger<ExecutorDeJobsDaFila>.Instance, Api, identidade);
             executorDeTarefas = new ExecutorDeTarefasDaFila(Escopos, Jobs, Espelho, Sinal,
                 NullLogger<ExecutorDeTarefasDaFila>.Instance, Api, identidade,
-                Provider.GetRequiredService<IGerenciadorDeWorktrees>());
+                Provider.GetRequiredService<IGerenciadorDeWorktrees>(), confinamento: confinamentoDaExecucao);
             var runner = new RunnerDeTeste();
             servico = new TelegramPollingService(Api, options, new TelegramUserAuthorizer(options), runner, runner, Jobs,
                 NullLogger<TelegramPollingService>.Instance, registro, new GeneralWorkspace(Path.Combine(raiz, "general")),
                 new AssistantSettingsStore(Path.Combine(raiz, "settings.json")), Sessoes, delivery, Catalogo,
                 filaDeJobs: executorDeJobs, agentes: new TelegramAgentes(Escopos), filaDeTarefas: executorDeTarefas,
-                execucoes: new TelegramExecucoes(Escopos, NullLogger<TelegramExecucoes>.Instance));
+                execucoes: new TelegramExecucoes(Escopos, NullLogger<TelegramExecucoes>.Instance),
+                confinamento: confinamentoDaMontagem);
             await servico.StartAsync(CancellationToken.None);
             if (processador) await IniciarProcessadorAsync(slots);
         }

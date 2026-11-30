@@ -269,7 +269,7 @@ public sealed class AgentesDominioTests
         Assert.Equal((TipoDeEtapa.TurnoDeAgente, false, PoliticaDeRetomada.Automatica), (etapa.Tipo, etapa.Escrita, etapa.PoliticaDeRetomada));
         Assert.Equal("ajuste o README", plano.Pedido);
 
-        var (execucao, etapas) = MontagemDaTarefa.CriarExecucao(plano, 42, "telegram", 123, Agora);
+        var (execucao, etapas) = MontagemDaTarefa.CriarExecucao(plano, 42, "telegram", 123, Agora, ConfinamentoDeEscrita.Padrao);
         Assert.Equal((TipoDeExecucao.Tarefa, versao.Id, "E42", "ajuste o README"), (execucao.Tipo, execucao.IdVersaoDoAgente,
             execucao.Codigo, execucao.Objetivo));
         var criada = Assert.Single(etapas);
@@ -279,10 +279,10 @@ public sealed class AgentesDominioTests
 
         // Um plano adulterado para escrever não vira execução.
         Assert.Throws<EscritaSemWorktreeException>(() => MontagemDaTarefa.CriarExecucao(
-            plano with { Perfil = AgentPermissionProfile.Auto }, 43, "telegram", 123, Agora));
+            plano with { Perfil = AgentPermissionProfile.Auto }, 43, "telegram", 123, Agora, ConfinamentoDeEscrita.Padrao));
         Assert.Throws<EscritaSemWorktreeException>(() => MontagemDaTarefa.CriarExecucao(
             plano with { Etapas = [new EtapaPlanejada(1, TipoDeEtapa.TurnoDeAgente, true, PoliticaDeRetomada.ComConfirmacao)] },
-            44, "telegram", 123, Agora));
+            44, "telegram", 123, Agora, ConfinamentoDeEscrita.Padrao));
     }
 
     [Fact]

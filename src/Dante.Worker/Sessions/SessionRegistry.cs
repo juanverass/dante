@@ -27,8 +27,11 @@ public sealed class SessionRegistry(
     TimeSpan? requestTimeout = null,
     AttachmentStore? attachments = null,
     IAgentToolServers? toolServers = null,
-    EspelhoDoLedger? ledger = null) : IAsyncDisposable, IDisposable
+    EspelhoDoLedger? ledger = null,
+    ConfinamentoDeEscrita? confinamento = null) : IAsyncDisposable, IDisposable
 {
+    // Capacidade de escrita conferida pelo host (AD-79); sem a composição opt-in, só o sandbox da própria CLI.
+    private readonly ConfinamentoDeEscrita confinamento = confinamento ?? ConfinamentoDeEscrita.Padrao;
     private const int RecentEndedLimit = 20;
     private const string RestartNotice = "Sessões existem só em memória e não sobrevivem ao reinício do Worker.";
     private readonly object gate = new();
@@ -1208,14 +1211,14 @@ public sealed class SessionRegistry(
         if (configuration.Driver != request.Agent)
             return $"O agente {registered.Descricao} usa {configuration.Driver}, não {request.Agent}.";
         if (!registered.PermitePerfil(request.Profile)) return AboveMaximum(registered, request.Profile);
-        // Escrita de execução nova (#307): só sessão reservada, acima de plan, em repositório e com driver que confina o
-        // filesystem. O driver ainda confirma o sandbox efetivo antes do primeiro turno.
+        // Escrita de execução nova (#307): só sessão reservada, acima de plan, em repositório e com driver cujo
+        // confinamento o host confere (AD-79). O driver ainda confirma o sandbox efetivo antes do primeiro turno.
         if (registered.EscritaConfinada)
         {
             if (request.Observer is null) return "Sessão de escrita confinada só existe para a etapa de uma execução.";
             if (request.Profile == AgentPermissionProfile.Plan || request.Context.Mode != JobExecutionMode.Repository)
                 return "Sessão de escrita confinada exige perfil de escrita e repositório.";
-            if (ConfinamentoDeEscrita.Recusa(request.Agent) is { } recusa) return recusa;
+            if (confinamento.Recusa(request.Agent) is { } recusa) return recusa;
         }
         // Revisão confinada de um Roteiro (#308): só sessão reservada, em plan, num repositório, com escopo e com o
         // driver que confirma sandbox somente leitura (Codex). Nunca junto com a escrita.

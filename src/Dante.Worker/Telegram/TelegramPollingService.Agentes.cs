@@ -228,7 +228,8 @@ public sealed partial class TelegramPollingService
         try
         {
             plano = escrita
-                ? MontagemDaTarefa.MontarEscrita(resolucao.Handle, resolucao.Versao, resolved.Context!, pedido)
+                ? MontagemDaTarefa.MontarEscrita(resolucao.Handle, resolucao.Versao, resolved.Context!, pedido,
+                    confinamentoDeEscrita)
                 : MontagemDaTarefa.Montar(resolucao.Handle, resolucao.Versao, resolved.Context!, resolved.Prompt);
         }
         catch (ArgumentException exception)
@@ -312,7 +313,7 @@ public sealed partial class TelegramPollingService
             // Escrita (#307): só as worktrees prontas da execução, nunca o checkout principal.
             // Leitura com a concessão coordenacao (#309): a sessão delega pelo dante_coordenacao, sob esta posse.
             var iniciada = await sessions.StartAsync(SolicitacaoDaTarefa.Para(plano, userId, ambiente?.Values,
-                plano.Escrita ? controle.Worktrees : null, controle) with
+                plano.Escrita ? controle.Worktrees : null, controle, confinamentoDeEscrita) with
             {
                 Observer = observador
             }, cancellationToken);

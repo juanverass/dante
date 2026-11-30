@@ -113,6 +113,64 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Equal(EstadoDaExecucao.Concluida, estado.Estado);
     }
 
+    // #343 (AD-79): papéis por capacidade, sem provider fixo. Com a escrita do Claude autorizada pelo host, um agente
+    // versionado Claude implementa em escrita confinada na worktree e um Codex revisa numa sessão separada, somente
+    // leitura; o revisor nunca recebe escrita. Sem a autorização, o mesmo grupo não é aceito.
+    [PostgreSqlFact]
+    public async Task ClaudeAutorizadoImplementaECodexRevisaSomenteLeituraEmSessoesSeparadas()
+    {
+        await using var banco = await FilaAsync();
+        await using (var semAutorizacao = await Ambiente.CriarAsync(banco))
+        {
+            await semAutorizacao.IniciarAsync();
+            Assert.Contains(ConfinamentoDeEscrita.RecusaDoClaude, await semAutorizacao.GrupoComClaudeAsync(ativar: false));
+        }
+
+        await using var banco2 = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco2, confinamento: SandboxDeSoTests.ClaudeAutorizado);
+        var impressao = RepositorioGitDeTeste.Impressao(a.Primeiro);
+        await a.IniciarAsync();
+        Assert.Contains("Grupo eng criado (v1)", await a.GrupoComClaudeAsync(ativar: true));
+        var codigo = Regex.Match(await a.Send("/grupo eng @first crie o endpoint de saúde", 10), @"E\d+").Value;
+        var worktree = Path.Combine(a.RaizDasWorktrees, "first", codigo);
+
+        var implementador = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng para o papel dev"));
+        Assert.Same(AgentDriverCapabilities.Claude, implementador.Capabilities);
+        Assert.Equal((true, false, AgentPermissionProfile.Auto, worktree), (implementador.StartOptions!.EscritaConfinada,
+            implementador.StartOptions.LeituraConfinada, implementador.StartOptions.Profile, implementador.StartOptions.WorkingDirectory));
+        Assert.Empty(implementador.StartOptions.ToolServers ?? []);
+        File.WriteAllText(Path.Combine(worktree, "saude.txt"), "GET /saude\n");
+        Concluir(implementador, "Endpoint criado.");
+
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão da rodada 0"), implementador);
+        Assert.Same(AgentDriverCapabilities.Codex, revisor.Capabilities);
+        Assert.Equal((true, false, AgentPermissionProfile.Plan), (revisor.StartOptions!.LeituraConfinada,
+            revisor.StartOptions.EscritaConfinada, revisor.StartOptions.Profile));
+        await EntregarAsync(revisor, "aprovado", "pronto", []);
+        Concluir(revisor, "Aprovado.");
+        Assert.Contains("aguarda sua decisão", await a.MensagemAsync(m => m.Contains("aguarda sua decisão")));
+        Assert.Equal(2, a.Drivers.Created.Count);
+        Assert.False(File.Exists(Path.Combine(a.Primeiro, "saude.txt")));
+        Assert.Equal(impressao, RepositorioGitDeTeste.Impressao(a.Primeiro));
+    }
+
+    // #343: o host revogou a escrita do Claude depois de o grupo ser cadastrado e o roteiro pedido. O passo de escrita
+    // falha sem sessão nem processo; nada é escrito.
+    [PostgreSqlFact]
+    public async Task EscritaDoClaudeRevogadaFalhaOPassoSemSessao()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco, confinamento: SandboxDeSoTests.ClaudeAutorizado,
+            confinamentoDaExecucao: ConfinamentoDeEscrita.Padrao);
+        await a.IniciarAsync();
+        Assert.Contains("Grupo eng criado (v1)", await a.GrupoComClaudeAsync(ativar: true));
+        var codigo = Regex.Match(await a.Send("/grupo eng @first crie o endpoint de saúde", 10), @"E\d+").Value;
+
+        Assert.Contains("não está autorizada", await a.MensagemAsync(m => m.Contains(codigo) && m.Contains("autorizada")));
+        Assert.Empty(a.Drivers.Created);
+        Assert.Equal(EstadoDaExecucao.Falhou, (await ExecucaoAsync(a.Provider, long.Parse(codigo[1..]))).Estado);
+    }
+
     // Review do PR #316 de ponta a ponta: o revisor aprovou H e o gate abriu; a worktree muda para H2; aprovar com H não
     // decide nada (gate pendente); /execucao revisar faz uma nova revisão, numa sessão nova, do conteúdo atual (a
     // reserva continua aguardando a decisão); o novo gate é de H2, e só então a aprovação vale.
@@ -351,6 +409,10 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         private ExecutorDeRoteirosDaFila? executorDoTelegram;
         private ExecutorDeRoteirosDaFila? executorDaFila;
         private bool executorSeparado;
+        // #343: capacidade de escrita do host no cadastro e na resolução (DI) e no executor e no SessionRegistry; diferem
+        // para simular a revogação entre o pedido e o passo de escrita.
+        private ConfinamentoDeEscrita confinamentoDoCadastro = ConfinamentoDeEscrita.Padrao;
+        private ConfinamentoDeEscrita confinamentoDaExecucao = ConfinamentoDeEscrita.Padrao;
         private FerramentasDeCoordenacao? coordenacao;
 
         public ServiceProvider Provider { get; private set; } = null!;
@@ -371,9 +433,12 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         // objetivo original em memória, como depois de um reinício).
         // entrega: a identidade Git da entrega do artefato (#311, PR 3); o padrão é um autor válido de teste.
         public static Task<Ambiente> CriarAsync(Banco banco, bool executorSeparado = false, OpcoesDaEntrega? entrega = null,
-            Action<IServiceCollection>? configurar = null)
+            Action<IServiceCollection>? configurar = null, ConfinamentoDeEscrita? confinamento = null,
+            ConfinamentoDeEscrita? confinamentoDaExecucao = null)
         {
             var ambiente = new Ambiente { executorSeparado = executorSeparado };
+            ambiente.confinamentoDoCadastro = confinamento ?? ConfinamentoDeEscrita.Padrao;
+            ambiente.confinamentoDaExecucao = confinamentoDaExecucao ?? ambiente.confinamentoDoCadastro;
             ambiente.Registro = new RepositoryRegistry(Path.Combine(ambiente.raiz, "config", "repositories.json"));
             ambiente.Primeiro = ambiente.Git("first");
             ambiente.Registro.Add("@first", ambiente.Primeiro);
@@ -383,6 +448,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
                 services.Replace(ServiceDescriptor.Singleton<Dante.Application.Contextos.ICatalogoDeRepositorios>(ambiente.Registro));
                 services.AddSingleton(ambiente.OpcoesDeWorktrees);
                 services.AddSingleton(entrega ?? new OpcoesDaEntrega(AutorDeTeste));
+                services.Replace(ServiceDescriptor.Singleton(ambiente.confinamentoDoCadastro));
                 configurar?.Invoke(services);
             });
             ambiente.Espelho = new EspelhoDoLedger(ambiente.Escopos, NullLogger<EspelhoDoLedger>.Instance);
@@ -390,7 +456,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             ambiente.coordenacao = new FerramentasDeCoordenacao(ambiente.Escopos, NullLogger<FerramentasDeCoordenacao>.Instance);
             ambiente.Sessoes = new SessionRegistry(ambiente.Drivers, NullLogger<SessionRegistry>.Instance,
                 new TelegramDeliveryService(ambiente.Api, NullLogger<TelegramDeliveryService>.Instance),
-                toolServers: new CompositorDeFerramentas([ambiente.coordenacao]), ledger: ambiente.Espelho);
+                toolServers: new CompositorDeFerramentas([ambiente.coordenacao]), ledger: ambiente.Espelho,
+                confinamento: ambiente.confinamentoDaExecucao);
             return Task.FromResult(ambiente);
         }
 
@@ -400,7 +467,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             var delivery = new TelegramDeliveryService(Api, NullLogger<TelegramDeliveryService>.Instance);
             var gerenciador = Provider.GetRequiredService<IGerenciadorDeWorktrees>();
             ExecutorDeRoteirosDaFila Novo() => new(Escopos, () => Sessoes, Espelho, Sinal, NullLogger<ExecutorDeRoteirosDaFila>.Instance,
-                Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador);
+                Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador, confinamentoDaExecucao);
             executorDoTelegram = Novo();
             executorDaFila = executorSeparado ? Novo() : executorDoTelegram;
             var runner = new Runner();
@@ -427,6 +494,20 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             if (!ativar) return;
             var comando = criado.Split('\n').Single(l => l.StartsWith("Para usá-la", StringComparison.Ordinal));
             Assert.Contains("v1 ativada", await Send(comando[comando.IndexOf("/grupo ativar", StringComparison.Ordinal)..], 4));
+        }
+
+        // Grupo com um agente versionado Claude implementador e um Codex revisor (#343). Devolve a resposta da criação.
+        public async Task<string> GrupoComClaudeAsync(bool ativar)
+        {
+            Assert.Contains("criado (v1)", await Send("/agente criar claude-dev driver=claude model=opus modo=auto maximo=auto " +
+                "escrita=sim capacidades=implementar repos=@first\nImplemente com testes.", 1));
+            Assert.Contains("criado (v1)", await Send(CriarRev, 2));
+            var criado = await Send("/grupo criar eng roteiro=implementar:dev,revisar:rev,aprovar rodadas=0 repos=@first\n" +
+                "dev=claude-dev escrita: implementa\nrev=codex-rev: revisa", 3);
+            if (!ativar || !criado.Contains("Grupo eng criado (v1)", StringComparison.Ordinal)) return criado;
+            var comando = criado.Split('\n').Single(l => l.StartsWith("Para usá-la", StringComparison.Ordinal));
+            Assert.Contains("v1 ativada", await Send(comando[comando.IndexOf("/grupo ativar", StringComparison.Ordinal)..], 4));
+            return criado;
         }
 
         public async Task<string> Send(string texto, long idDaMensagem)

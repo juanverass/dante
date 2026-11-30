@@ -87,29 +87,29 @@ public sealed class EscritaEmWorktreeTests
             AgentPermissionProfile.Auto, true, "gpt", "high", "implemente", [CapacidadeDoAgente.Implementar], repositorios: ["*"]));
         var contexto = JobExecutionContext.Repository("@dante", "/repos/dante",
             [new RepositorioCadastrado("@back", "/repos/back")]);
-        var plano = MontagemDaTarefa.MontarEscrita("dev", codex, contexto, "  corrija o bug  ");
-        Assert.True(plano.Escrita && plano.EscritaValida && !plano.SomenteLeitura);
+        var plano = MontagemDaTarefa.MontarEscrita("dev", codex, contexto, "  corrija o bug  ", ConfinamentoDeEscrita.Padrao);
+        Assert.True(plano.Escrita && plano.EscritaValida(ConfinamentoDeEscrita.Padrao) && !plano.SomenteLeitura);
         Assert.Equal((AgentPermissionProfile.Auto, "corrija o bug"), (plano.Perfil, plano.Pedido));
         var etapa = Assert.Single(plano.Etapas);
         Assert.Equal((true, PoliticaDeRetomada.ComConfirmacao), (etapa.Escrita, etapa.PoliticaDeRetomada));
-        var (execucao, etapas) = MontagemDaTarefa.CriarExecucao(plano, 5, "telegram", 1, Agora);
+        var (execucao, etapas) = MontagemDaTarefa.CriarExecucao(plano, 5, "telegram", 1, Agora, ConfinamentoDeEscrita.Padrao);
         Assert.True(Assert.Single(etapas).Escrita);
         Assert.Equal("E5", execucao.Codigo);
 
         // Workspace geral, agente sem implementar, perfil padrão plan e Claude: nada é montado.
-        Assert.Throws<ArgumentException>(() => MontagemDaTarefa.MontarEscrita("dev", codex, JobExecutionContext.General("/g"), "x"));
+        Assert.Throws<ArgumentException>(() => MontagemDaTarefa.MontarEscrita("dev", codex, JobExecutionContext.General("/g"), "x", ConfinamentoDeEscrita.Padrao));
         var semImplementar = AgentesDominioTests.Versao(new ConfiguracaoDoAgente(AgentKind.Codex, AgentPermissionProfile.Auto,
             AgentPermissionProfile.Auto, true, capacidades: [CapacidadeDoAgente.Revisar], repositorios: ["*"]));
         Assert.Contains("implementar", Assert.Throws<ArgumentException>(() =>
-            MontagemDaTarefa.MontarEscrita("dev", semImplementar, contexto, "x")).Message);
+            MontagemDaTarefa.MontarEscrita("dev", semImplementar, contexto, "x", ConfinamentoDeEscrita.Padrao)).Message);
         var padraoPlan = AgentesDominioTests.Versao(new ConfiguracaoDoAgente(AgentKind.Codex, AgentPermissionProfile.Plan,
             AgentPermissionProfile.Auto, true, capacidades: [CapacidadeDoAgente.Implementar], repositorios: ["*"]));
         Assert.Contains("não escala", Assert.Throws<ArgumentException>(() =>
-            MontagemDaTarefa.MontarEscrita("dev", padraoPlan, contexto, "x")).Message);
+            MontagemDaTarefa.MontarEscrita("dev", padraoPlan, contexto, "x", ConfinamentoDeEscrita.Padrao)).Message);
         var claude = AgentesDominioTests.Versao(new ConfiguracaoDoAgente(AgentKind.Claude, AgentPermissionProfile.Auto,
             AgentPermissionProfile.Auto, true, capacidades: [CapacidadeDoAgente.Implementar], repositorios: ["*"]));
         Assert.Equal(ConfinamentoDeEscrita.RecusaDoClaude, Assert.Throws<ArgumentException>(() =>
-            MontagemDaTarefa.MontarEscrita("dev", claude, contexto, "x")).Message);
+            MontagemDaTarefa.MontarEscrita("dev", claude, contexto, "x", ConfinamentoDeEscrita.Padrao)).Message);
 
         // Planos adulterados não viram execução: escrita em plan, perfil diferente do padrão, retomada automática.
         foreach (var adulterado in new[]
@@ -120,7 +120,7 @@ public sealed class EscritaEmWorktreeTests
                      plano with { Contexto = JobExecutionContext.General("/g") },
                      plano with { Escrita = false }
                  })
-            Assert.Throws<EscritaSemWorktreeException>(() => MontagemDaTarefa.CriarExecucao(adulterado, 6, "telegram", 1, Agora));
+            Assert.Throws<EscritaSemWorktreeException>(() => MontagemDaTarefa.CriarExecucao(adulterado, 6, "telegram", 1, Agora, ConfinamentoDeEscrita.Padrao));
     }
 
     // A sessão de escrita recebe só worktrees: o principal vira diretório de trabalho e cada vinculado, raiz gravável.
@@ -130,7 +130,7 @@ public sealed class EscritaEmWorktreeTests
         var codex = AgentesDominioTests.Versao(new ConfiguracaoDoAgente(AgentKind.Codex, AgentPermissionProfile.Auto,
             AgentPermissionProfile.Auto, true, "gpt", "high", capacidades: [CapacidadeDoAgente.Implementar], repositorios: ["*"]));
         var plano = MontagemDaTarefa.MontarEscrita("dev", codex, JobExecutionContext.Repository("@dante", "/repos/dante",
-            [new RepositorioCadastrado("@back", "/repos/back")]), "x");
+            [new RepositorioCadastrado("@back", "/repos/back")]), "x", ConfinamentoDeEscrita.Padrao);
         var id = Guid.NewGuid();
         WorktreeDaExecucaoDto[] worktrees =
         [
@@ -202,8 +202,8 @@ public sealed class EscritaEmWorktreeTests
             Path.GetTempPath(), Profile: AgentPermissionProfile.Auto, EscritaConfinada: true)));
         Assert.Equal(ConfinamentoDeEscrita.RecusaDoClaude, recusa.Message);
         Assert.Equal(0, launcher.Chamadas);
-        Assert.False(ConfinamentoDeEscrita.Suporta(AgentKind.Claude));
-        Assert.True(ConfinamentoDeEscrita.Suporta(AgentKind.Codex));
+        Assert.False(ConfinamentoDeEscrita.Padrao.Suporta(AgentKind.Claude));
+        Assert.True(ConfinamentoDeEscrita.Padrao.Suporta(AgentKind.Codex));
     }
 
     // Limite global operacional = 1 até a ativação autorizada da AD-63: a composição recusa qualquer valor maior.

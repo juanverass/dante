@@ -9,6 +9,9 @@ internal static class ServicosDeAgentes
 {
     internal static void Registrar(IServiceCollection services)
     {
+        // Capacidade de escrita do host (AD-79): sem a composição opt-in do sandbox de SO no Worker, só o sandbox da
+        // própria CLI (Codex). O Worker substitui esta instância quando compõe e autoriza o sandbox.
+        services.TryAddSingleton(Dante.Application.Agentes.ConfinamentoDeEscrita.Padrao);
         services.TryAddScoped<Dante.Application.Agentes.ICadastroDeAgentesAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Agentes.CadastroDeAgentesAppService>(provider));
         services.TryAddScoped<Dante.Application.Grupos.ICadastroDeGruposAppService>(provider =>
