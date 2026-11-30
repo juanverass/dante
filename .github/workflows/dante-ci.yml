@@ -1,5 +1,7 @@
 name: DANTE CI
 
+# Só disparo manual (#337, Epic #334 D5): o runner é self-hosted e persistente no homelab; pull_request só depois do
+# isolamento do runner, em etapa operacional própria.
 on:
   workflow_dispatch:
 
@@ -17,8 +19,17 @@ jobs:
     timeout-minutes: 30
 
     steps:
+      # Histórico completo: CenariosDaRetomada147Tests confere commits integrados na main (git cat-file/merge-base).
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify Git history
+        shell: bash
+        run: |
+          test "$(git rev-parse --is-shallow-repository)" = false
+          echo "HEAD $(git rev-parse HEAD), $(git rev-list --count HEAD) commits"
 
       - name: Verify .NET SDK
         shell: bash
@@ -32,5 +43,33 @@ jobs:
       - name: Build solution
         run: dotnet build Dante.sln --configuration Release --no-restore
 
+      # Cluster próprio do job, sem Docker e sem root; exporta DANTE_TEST_POSTGRES com a senha mascarada.
+      - name: Start disposable PostgreSQL 17
+        shell: bash
+        run: .github/scripts/postgres-efemero.sh iniciar "$RUNNER_TEMP/dante-ci-postgres-${{ github.run_id }}-${{ github.run_attempt }}"
+
       - name: Run automated tests
-        run: dotnet test Dante.sln --configuration Release --no-build --no-restore --logger "console;verbosity=normal"
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet test Dante.sln --configuration Release --no-build --no-restore \
+            --blame-hang --blame-hang-timeout 5m --blame-hang-dump-type none \
+            --logger "console;verbosity=normal" 2>&1 | tee "$RUNNER_TEMP/dante-tests.log"
+
+      # O VSTest pode sair 0 com a execução anulada (Total menor); e um skip por falta de banco significaria suíte parcial.
+      - name: Verify complete test run
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/dante-tests.log"
+          if grep -qE 'execução de teste ativa foi anulada|active test run was aborted' "$log"; then
+            echo "::error::execução de testes anulada"; exit 1
+          fi
+          if grep -q 'Defina DANTE_TEST_POSTGRES para PostgreSQL de teste' "$log"; then
+            echo "::error::testes PostgreSQL ignorados por falta de DANTE_TEST_POSTGRES"; exit 1
+          fi
+          grep -E 'Total de testes|Total tests|Aprovados:|Passed:|Com falha:|Failed:|Ignorados:|Skipped:' "$log" | tail -4
+
+      - name: Stop disposable PostgreSQL 17
+        if: always()
+        shell: bash
+        run: .github/scripts/postgres-efemero.sh parar "$RUNNER_TEMP/dante-ci-postgres-${{ github.run_id }}-${{ github.run_attempt }}"
