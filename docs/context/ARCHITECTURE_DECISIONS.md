@@ -3811,3 +3811,107 @@ Código: `Dante.Application/IntegracaoDeCi/{AcompanhamentoDeCiAppService, IAcomp
 `Dante.Infrastructure/IntegracaoDeCi/{ProvedorDeCiGitHubActions, MapeamentoDoGitHubActions, RepositoriosDeCiConfigurados}.cs`,
 `Dante.Worker/Telegram/TelegramCi.cs`. Testes: `AcompanhamentoDeCiTests`, `TelegramCiTests`,
 `ProvedorDeCiGitHubActionsTests` (seções do PR, da identidade e ponta a ponta).
+
+## AD-78 — Sandbox de SO para sessões de agente na Infrastructure, por perfil de provider e sem ativação (#341)
+
+Status: **proposta implementada e não ativada**, Epic #334 (decisões D1/D2), a partir do spike #335 (PR #336). A AD-71
+continua vigente: a escrita via Claude segue recusada na montagem da tarefa, no roteiro, no `SessionRegistry` e no
+driver da operação real. Ligar a escrita do Claude exige revisão de governança e uma decisão formal que altere a AD-71;
+esta AD só registra o mecanismo que essa decisão usaria. Nada muda em `Orquestracao:Habilitada`, serviço, runner ou
+migrations.
+
+Contexto: o spike #335 provou ao vivo que o processo **inteiro** do Claude Code pode rodar com escrita confinada à
+worktree, sem segredo do host, sem GitHub e com rede só para o provider. O isolamento é aplicado de fora: bubblewrap
+dentro de um scope systemd. A integração precisava virar código da Infrastructure com seis condições: lançador sobre a
+AD-63, proxy de saída confiável, credencial mínima renovada no host, toolchain offline, `.git` só leitura e a evidência
+Codex verde (#338).
+
+Decisão:
+
+* **Uma porta de lançamento**: `AgentProcessRequest.Sandbox` (`PedidoDeSandboxDeSo`: modo `Escrita` ou `Leitura`,
+  raízes adicionais, cache NuGet, PostgreSQL de teste) só é atendido pelo `InteractiveAgentProcessLauncher` composto com
+  `SandboxDeSo` e em contenção **estrita**. Sem `SandboxDeSo`, em compatibilidade, no `AgentProcessStartInfo` comum ou
+  no executor one-shot, o pedido é recusado e nunca roda sem sandbox. `IInteractiveAgentProcessLauncher.
+  SuportaSandboxDeSo(agente)` diz aos drivers se o lançador atende; o padrão é não.
+* **Sobre a AD-63**: o `bwrap` é o comando entregue à `ContencaoSystemd`, com o mesmo bootstrap fixo, handshake, pidfd
+  e `--expand-environment=no`. O scope recebe o id do estado da sessão (`dante-agent-<id>.scope`) e só propriedades de
+  formato fixo: `RuntimeMaxSec`, `MemoryMax`, `MemorySwapMax=0`, `TasksMax` e `CollectMode=inactive-or-failed`.
+* **Montagens** (`MontagemDoBubblewrap`):
+  - todos os namespaces, `--disable-userns` e `--new-session`. Sem `--die-with-parent`: o `PR_SET_PDEATHSIG` dispara
+    quando morre a thread que fez o fork, e o .NET lança de uma thread do pool. Na validação, o sandbox inteiro levou
+    SIGKILL no meio da suíte. O tempo de vida é do scope;
+  - `/usr` do host só leitura, `/etc` sintético mínimo, `/tmp`, `/run` e `/home` privados;
+  - as raízes no mesmo caminho do host, graváveis só em `Escrita`;
+  - o arquivo `.git` de cada worktree e o diretório Git comum só leitura: commit, refs e push são impossíveis;
+  - `--remount-ro` de `/home`, `/run` e `/` depois de todas as montagens.
+
+  Fora das raízes, só ficam graváveis o HOME, o `/tmp` e o `/dev/shm` da sessão, todos apagados no fim. Raiz de
+  trabalho que seja sistema, home do host ou ancestral dela, estado do sandbox, checkout principal, caminho com link ou
+  raízes aninhadas é recusada. O config do repositório com credencial (cabeçalho extra, helper, URL com senha) recusa a
+  montagem do Git.
+* **Ambiente e argv**: o ambiente chega pelo processo (systemd-run → bootstrap → bwrap), nunca por argumento, porque o
+  argv do bwrap é legível dentro do sandbox. Nada do ambiente do Worker é herdado. As variáveis fixas do D.A.N.T.E.
+  vencem. As do perfil e do repositório passam por um filtro que barra credenciais do D.A.N.T.E., Telegram, GitHub,
+  banco, `LD_*`, `GIT_*`, SSH e credenciais de provider.
+* **Egress** (`ProxyDeEgress`): proxy CONNECT no Worker, num socket Unix 0600 do estado, montado só leitura no sandbox.
+  - Aceita só destinos exatos `host:porta` do perfil: nome DNS, sem curinga nem IP literal.
+  - O DNS é resolvido no host, IPv4 primeiro, com prazo por endereço.
+  - O log tem só destino, decisão e motivo, nunca cabeçalho ou corpo.
+  - Dentro do sandbox, sem rede nem resolvedor, uma ponte fixa (`python3 -I -B` do `/usr` do host, gravada pelo
+    D.A.N.T.E. e montada só leitura) só repassa bytes. A allowlist é do host; o agente não a recebe nem a altera.
+* **Credencial mínima** (`CredencialMinima`): o Claude recebe no HOME novo só o access token OAuth e metadados não
+  secretos, sem refresh token e sem os UUIDs de conta e organização. O arquivo é 0600 e criado novo, nunca sobre link.
+  A sessão é recusada se o token vence antes de `prazo máximo + margem`. A renovação é papel do host antes da sessão:
+  o D.A.N.T.E. não renova nem roda a CLI no host para isso.
+* **Estado e limpeza** (`EstadoDoSandbox`): `<raiz>/<id>` 0700, com trava exclusiva enquanto a sessão vive. O proxy cai
+  primeiro. O estado só é removido depois de o scope estar confirmadamente vazio, sem seguir link: um link plantado pelo
+  agente é apagado como link, e diretório sem permissão recebe permissão do dono antes. Se a confirmação falha, o
+  estado fica para a limpeza de órfãos: antes de cada lançamento, remove o que não tem trava viva nem scope carregado.
+* **Perfis por provider, não por papel**: `OpcoesSandboxDeSo.Provedores` (por `AgentKind`) define executável, egress,
+  tipo e origem da credencial, ambiente não secreto e limites. A configuração vem da seção `SandboxDeSo`, e valor
+  inválido recusa tudo. `PerfilDoClaude` é o perfil conhecido: só `api.anthropic.com:443`, sem tráfego não essencial,
+  telemetria nem atualização automática. Provider sem perfil não roda em sandbox. O papel (escrever ou só ler) vem da
+  etapa, decidida pelo D.A.N.T.E. e nunca pelo prompt, pela Issue ou pela worktree. Nenhum provider fica fixo como
+  implementador ou revisor.
+* **Driver do Claude**: `EscritaConfinada` só abre quando o lançador atende sandbox de SO para o Claude, com perfil
+  acima de `plan`, modo repositório e nenhum servidor de ferramentas. Nesse caso usa `--permission-mode
+  bypassPermissions` e `--strict-mcp-config` (o sandbox é a garantia, como o `approvalPolicy never` do Codex), e a troca
+  de modo é recusada. Sem sandbox, a recusa da AD-71 é a mesma de antes. `LeituraConfinada` continua recusada no
+  Claude: a revisão precisa do `dante_coordenacao`, que roda fora do sandbox.
+
+Para ativar (fora desta AD, com decisão formal):
+1. compor `SandboxDeSo` no Worker a partir da seção `SandboxDeSo`;
+2. tornar `ConfinamentoDeEscrita` uma capacidade conferida no host (o driver tem sandbox de SO comprovado) em vez de uma
+   lista fixa de providers;
+3. alterar a AD-71.
+
+O executor de tarefas e o de roteiros já criam a worktree e marcam a etapa como `EscritaConfinada`; o resto do caminho
+não muda.
+
+Consequências e limites:
+
+* Não protege contra exploração do kernel nem de serviços do mesmo usuário fora do sandbox (D-Bus, systemd e Docker
+  não são montados, e a rede só sai pelo proxy). O proxy libera o domínio inteiro do provider: o conteúdo dentro do TLS
+  não é inspecionado.
+* O token sem refresh vence: sessões mais longas que a validade restante são recusadas, e a renovação no host é manual
+  ou operacional.
+* A ponte depende de `python3` sob `/usr`; sem ele, um perfil com egress recusa a sessão.
+* Codex já confina os próprios comandos (AD-71), e seu caminho atual não muda. Rodar a CLI do Codex inteira neste
+  sandbox exige um perfil próprio, com egress do provider e credencial de `~/.codex` sem refresh, ainda não definido.
+* Estourar `MemoryMax` aciona o OOM do cgroup, e o systemd pode parar a unidade inteira (política de OOM do scope): a
+  sessão termina, sem afetar o host.
+* A toolchain .NET roda offline, com o cache NuGet só leitura: pacote novo falha fechado e precisa de pré-busca
+  confiável fora do sandbox. A auditoria de vulnerabilidades do NuGet tenta a rede e só avisa (NU1900). O PostgreSQL de teste só é alcançável por socket, quando configurado. O CI isolado
+  continua sendo a autoridade dos testes (D2).
+
+Código: `Dante.Infrastructure/Agentes/Sandbox/*`, `Contencao/ContencaoSystemd.cs` (id e propriedades da unidade),
+`AgentProcessRequest`, `AgentProcessStartInfo`, `IInteractiveAgentProcessLauncher`, `InteractiveAgentProcessLauncher` e
+`Dante.Worker/Sessions/ClaudeSessionDriver.cs`.
+
+Testes:
+* `SandboxDeSoTests`: sempre, sem bwrap.
+* `SandboxDeSoIntegracaoTests`: `DANTE_TEST_OS_SANDBOX=1`; sondas adversariais conferidas pelo host, prazo, cancelamento,
+  tarefas, memória, órfãos e `${Telegram__BotToken}` literal.
+* `SandboxDeSoToolchainTests`: mais `DANTE_TEST_SANDBOX_TOOLCHAIN=1`; restore, build e testes offline com PostgreSQL por
+  socket.
+* `LiveClaudeSandboxEvidenceTests`: `DANTE_LIVE_CLAUDE_SANDBOX=1`; Claude Code real pelo driver real.
