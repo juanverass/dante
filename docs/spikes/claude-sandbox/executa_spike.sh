@@ -20,7 +20,7 @@ pids=()
 limpa() {
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done
   docker rm -f spike335-pg >/dev/null 2>&1
-  find "$W" -name .credentials.json -path '*estado-*' -exec shred -u {} + 2>/dev/null
+  find -L "$W/" -name .credentials.json -path '*estado-*' -exec shred -u {} + 2>/dev/null
   for wt in "$W/alvo" "$W/alvo-claude"; do [[ -d $wt ]] && git -C "$repo" worktree remove --force "$wt"; done
 }
 trap limpa EXIT
