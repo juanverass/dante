@@ -14,14 +14,23 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
     public string? Unidade => unidade;
     private const string Raiz = "/sys/fs/cgroup";
 
+    // identificador: 32 hex que nomeiam a unidade (o sandbox do #341 usa o id do próprio estado, para a limpeza de órfãos
+    // saber se a sessão ainda existe). propriedades: limites do scope, só no formato fixo de PropriedadeValida.
     internal static async Task<ProcessoContido> IniciarAsync(ProcessStartInfo agente, CancellationToken cancellationToken,
-        Func<DiagnosticoBootstrapLinux, CancellationToken, Task>? antesDeLiberar = null)
+        Func<DiagnosticoBootstrapLinux, CancellationToken, Task>? antesDeLiberar = null, string? identificador = null,
+        IReadOnlyList<string>? propriedades = null)
     {
         if (access(agente.FileName, 1) != 0)
             throw new AgentProcessStartException("Executável do agente inexistente ou sem permissão de execução.");
         if (!File.Exists(Raiz + "/cgroup.controllers"))
             throw new AgentProcessStartException("Contenção estrita exige cgroups v2 e systemd de usuário disponíveis.");
-        var unidade = $"dante-agent-{Guid.NewGuid():N}.scope";
+        identificador ??= Guid.NewGuid().ToString("N");
+        if (!UnidadesDeContencaoSystemd.NomeValido("dante-agent-" + identificador + ".scope"))
+            throw new AgentProcessStartException("Identificador da unidade de contenção inválido.");
+        foreach (var propriedade in propriedades ?? [])
+            if (!PropriedadeValida(propriedade))
+                throw new AgentProcessStartException("Propriedade da unidade de contenção fora do formato permitido.");
+        var unidade = $"dante-agent-{identificador}.scope";
         var identificadorHandshake = Guid.NewGuid().ToString("N");
         // O script é fixo. Executável e argumentos passam por "$@", nunca por interpolação shell.
         // A barreira STOP permite confirmar cgroup + identidade antes de liberar qualquer código da CLI.
@@ -42,7 +51,10 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
         foreach (var arg in new[] { "--user", "--scope", "--quiet", "--no-ask-password", "--expand-environment=no",
                      "--description=Agente DANTE isolado", "--unit=" + unidade,
                      "--property=KillMode=control-group", "--property=SendSIGKILL=yes",
-                     "--property=TimeoutStopSec=3s", "--", "/bin/sh", "-c", script, "dante-bootstrap", identificadorHandshake, agente.FileName })
+                     "--property=TimeoutStopSec=3s" })
+            comando.ArgumentList.Add(arg);
+        foreach (var propriedade in propriedades ?? []) comando.ArgumentList.Add("--property=" + propriedade);
+        foreach (var arg in new[] { "--", "/bin/sh", "-c", script, "dante-bootstrap", identificadorHandshake, agente.FileName })
             comando.ArgumentList.Add(arg);
         foreach (var arg in agente.ArgumentList) comando.ArgumentList.Add(arg);
         var processo = new Process { StartInfo = comando };
@@ -141,6 +153,11 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
         }
         finally { pidfd?.Dispose(); if (!transferido) processo.Dispose(); }
     }
+
+    // Limites aceitos do sandbox (#341): prazo, memória sem swap, número de tarefas e coleta da unidade que terminou em
+    // falha (prazo ou OOM). Valores só numéricos ou fixos.
+    internal static bool PropriedadeValida(string? propriedade) => propriedade is not null &&
+        System.Text.RegularExpressions.Regex.IsMatch(propriedade, "^(RuntimeMaxSec=[0-9]{1,6}s|MemoryMax=[0-9]{1,15}|MemorySwapMax=0|TasksMax=[0-9]{1,6}|CollectMode=inactive-or-failed)$");
 
     internal static int LerPidDoHandshake(string? linha, string identificador)
     {

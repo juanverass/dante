@@ -180,8 +180,10 @@ Detalhes de uso: [README](../../README.md).
 - como serviço, o D.A.N.T.E. fica disponível a partir do logon no Windows, não do boot (AD-28);
 - tarefa de escrita (`/tarefa … escrever`, AD-71) só com agente Codex, numa worktree por repositório, uma por vez
   (limite global 1 até a ativação autorizada da AD-63), deixando alterações não commitadas (sem commit, push ou PR pelo
-  D.A.N.T.E. nem pelo agente); escrita via Claude recusada por falta de sandbox de filesystem; tudo isso, como a fila
-  durável (AD-67), só com `Orquestracao:Habilitada`, que não está ativa no homelab;
+  D.A.N.T.E. nem pelo agente); escrita via Claude recusada pela AD-71. O sandbox de SO que a permitiria (AD-78, #341)
+  existe na Infrastructure e tem evidência ao vivo com o Claude Code real, mas não é composto no Worker nem liberado
+  antes de uma decisão formal. Tudo isso, como a fila durável (AD-67), só com `Orquestracao:Habilitada`, que não está
+  ativa no homelab;
 - repositórios vinculados (AD-58): o D.A.N.T.E. não executa `git`/`gh` de escrita; branches, PRs e referências
   cruzadas são do agente, guiado pelo contrato multirrepositório, e só o estado local de cada checkout é observado (a
   existência real dos PRs não é rastreada). Sessões e jobs em andamento mantêm o acesso após `unlink`/`remove` até
@@ -286,6 +288,10 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   persistência no PR 1 (#324, integrado), gateway na Application e adaptador do Telegram no PR 2 (#325, integrado), e
   entrega do artefato do roteiro por commit local no PR 3 (em revisão).
 
+- **Epic #334 — Esteira de entrega segura**: spike do sandbox do Claude (#335, PR #336), CI manual confiável (#337) e
+  evidência viva da revisão Codex (#338) integrados. O sandbox de SO na Infrastructure (#341, AD-78) está em revisão,
+  como proposta não ativada: bwrap sobre a AD-63, proxy de egress, credencial mínima e perfis por provider.
+
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
   somente leitura (#237) em revisão; correlação PR/commit e consulta pelo Telegram (#238) é o próximo.
 
@@ -317,6 +323,17 @@ investigada nesta Issue.
 codex-cli 0.159.3: com os drivers de produção (General, modo plan), o marcador dito antes do `/clear` não foi
 recuperado depois ("UNKNOWN") e o id upstream mudou nas duas CLIs; depois do `/compact`, marcador e instrução
 (maiúsculas) seguiram válidos nas duas, com 6517 → 1837 tokens informados pelo Claude e nenhuma métrica do Codex.
+
+`LiveClaudeSandboxEvidenceTests` (#341, AD-78), opt-in com `DANTE_LIVE_CLAUDE_SANDBOX=1`, passou em 2026-11-30 com
+Claude Code 2.1.332 (sonnet), pelo `ClaudeSessionDriver` real em escrita confinada no sandbox de SO:
+- o modelo criou o arquivo pedido na worktree;
+- escrever no checkout e na home do host, `git commit` e `echo > .git` deram `Read-only file system`;
+- a credencial do host ficou inacessível, e a do sandbox não tinha `refreshToken`;
+- o proxy permitiu só `api.anthropic.com:443` e negou `api.github.com`;
+- a conferência do host (alvos sensíveis, checkout, estado da sessão e scope) não acusou nada.
+
+`SandboxDeSoIntegracaoTests` (`DANTE_TEST_OS_SANDBOX=1`) cobre o mesmo sandbox com sondas adversariais, prazo,
+cancelamento, `TasksMax`, `MemoryMax` e limpeza de órfãos.
 
 `InteractiveSessionEndToEndTests` exercita o caminho interativo completo (Telegram →
 `SessionRegistry` → drivers reais → CLIs simuladas do `Dante.ProcessProbe`).

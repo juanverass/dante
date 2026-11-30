@@ -89,6 +89,36 @@ O usuário do serviço precisa poder criar escopos próprios. O código não ins
 reinicia ou modifica unidade persistente. Testes reais usam apenas suas próprias
 unidades transitórias. Outro manager/namespace requer acesso explícito no laboratório.
 
+## Sandbox de SO sobre a contenção (#341, AD-78)
+
+A contenção acima é ciclo de vida, não sandbox. Uma sessão que pede `AgentProcessRequest.Sandbox` recebe, além dela, um
+sandbox de sistema operacional aplicado de fora ao processo inteiro da CLI: o comando entregue à `ContencaoSystemd` é o
+`bwrap`, com todos os namespaces, `--disable-userns`, `/usr` só leitura, `/etc` sintético, HOME novo e as raízes da
+sessão como únicas montagens graváveis (só em escrita). O `.git` da worktree e o diretório Git comum ficam só leitura, e
+`/`, `/home` e `/run` são remontados só leitura depois das montagens. O scope recebe `RuntimeMaxSec`, `MemoryMax`,
+`MemorySwapMax=0`, `TasksMax` e `CollectMode=inactive-or-failed`, todos de formato fixo e validado.
+
+- A rede sai só pelo proxy CONNECT do Worker, com a allowlist exata do perfil do provider, por um socket Unix 0600
+  montado só leitura. Uma ponte fixa dentro do sandbox apenas repassa bytes.
+- A credencial do Claude é só o access token (sem refresh), e a sessão é recusada se ele vence antes do prazo dela.
+- O ambiente é montado do zero e chega pelo processo, nunca pelo argv.
+- O estado da sessão (`<raiz>/<id>`, 0700) é removido sem seguir links depois de o scope ficar vazio. Se algo falhar,
+  a limpeza de órfãos antes de cada lançamento o remove.
+- Sem `SandboxDeSo` composto, em compatibilidade ou por qualquer outra porta (executor one-shot), o pedido é recusado.
+
+O Worker **não compõe** o `SandboxDeSo`: a escrita do Claude continua recusada pela AD-71 até uma decisão formal. Validação:
+
+```text
+dotnet test --filter FullyQualifiedName~SandboxDeSoTests                                  # sempre (sem bwrap)
+DANTE_TEST_OS_SANDBOX=1 dotnet test --filter FullyQualifiedName~SandboxDeSoIntegracaoTests # bwrap + systemd de usuário
+DANTE_TEST_OS_SANDBOX=1 DANTE_TEST_SANDBOX_TOOLCHAIN=1 dotnet test --filter FullyQualifiedName~SandboxDeSoToolchainTests
+DANTE_LIVE_CLAUDE_SANDBOX=1 dotnet test --filter FullyQualifiedName~LiveClaudeSandboxEvidenceTests  # Claude real, consome cota
+```
+
+Requisitos: os da contenção mais `bubblewrap` com `--disable-userns` (0.8 ou mais recente; validado com 0.11.1), user
+namespaces liberados para o `bwrap` (no Ubuntu, perfil AppArmor `bwrap-userns-restrict`), `python3` sob `/usr` quando
+o perfil tem egress, e a delegação dos controladores `memory` e `pids` ao `user@.service`.
+
 ## Escopo Linux; Windows retirado
 
 Por decisão do mantenedor, o backend Windows/Job Objects e seu teste nativo foram

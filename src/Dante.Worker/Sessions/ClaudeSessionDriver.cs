@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Dante.Application.Anexos;
 using Dante.Infrastructure.Agentes;
+using Dante.Infrastructure.Agentes.Sandbox;
 
 namespace Dante.Worker.Sessions;
 
@@ -36,6 +37,7 @@ public sealed class ClaudeSessionDriver(
     private ContextOperation? operation;
     private string? currentMessageId;
     private bool interruptRequested;
+    private bool confined;
     private bool closing;
     private bool ended;
     private long nextControlId;
@@ -53,10 +55,18 @@ public sealed class ClaudeSessionDriver(
             throw new InvalidOperationException("Este driver já iniciou uma sessão.");
         }
 
-        // #307: this flow has no filesystem confinement (permission modes are not an OS sandbox), so a confined write
-        // session is refused before any process exists. A prompt instruction is not a substitute.
+        // #307: permission modes are not an OS sandbox. A confined write session only starts when the launcher runs the
+        // whole CLI process in the OS sandbox of #341 (bubblewrap inside the AD-63 scope: the worktrees are the only
+        // writable roots, the Git common dir is read-only, egress only to the provider). Otherwise it is refused before
+        // any process exists. A prompt instruction is never a substitute.
         if (options.EscritaConfinada)
-            throw new AgentProtocolException(Dante.Application.Agentes.ConfinamentoDeEscrita.RecusaDoClaude);
+        {
+            if (!launcher.SuportaSandboxDeSo(AgentKind.Claude))
+                throw new AgentProtocolException(Dante.Application.Agentes.ConfinamentoDeEscrita.RecusaDoClaude);
+            if (options.Profile == AgentPermissionProfile.Plan || options.IsGeneral || options.ToolServers is { Count: > 0 })
+                throw new AgentProtocolException(
+                    "Escrita confinada via Claude exige perfil acima de plan, modo repositório e nenhum servidor de ferramentas.");
+        }
         // #308: the same holds for the confined review of a Roteiro: no OS read-only sandbox here.
         if (options.LeituraConfinada)
             throw new AgentProtocolException(
@@ -67,11 +77,15 @@ public sealed class ClaudeSessionDriver(
             options.WorkingDirectory,
             BuildArguments(sessionId, options),
             options.IsGeneral,
-            options.EnvironmentVariables);
+            options.EnvironmentVariables,
+            options.EscritaConfinada
+                ? new PedidoDeSandboxDeSo(ModoDoSandbox.Escrita, options.AdditionalDirectories ?? [])
+                : null);
         var agent = await launcher.StartAsync(request, cancellationToken: cancellationToken);
         lock (gate)
         {
             process = agent;
+            confined = options.EscritaConfinada;
         }
 
         _ = ReadOutputAsync(agent);
@@ -90,6 +104,11 @@ public sealed class ClaudeSessionDriver(
 
     public async Task ChangeModeAsync(AgentPermissionProfile profile, CancellationToken cancellationToken = default)
     {
+        // The confined write session has no interactive approval; its mode is fixed for the whole session (#341).
+        lock (gate)
+        {
+            if (confined) throw new AgentModeRejectedException("A sessão de escrita confinada não troca de modo.");
+        }
         var result = await SendControlAsync(new JsonObject
         {
             ["subtype"] = "set_permission_mode", ["mode"] = PermissionMode(profile)
@@ -363,12 +382,23 @@ public sealed class ClaudeSessionDriver(
         List<string> arguments =
         [
             "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--include-partial-messages", "--session-id", sessionId,
-            "--permission-mode", PermissionMode(options.Profile),
-            // Without it Claude denies escalations itself instead of asking the host.
-            "--permission-prompt-tool", "stdio",
-            "--append-system-prompt", ContratoDaConversaParaAgentes.ParaSessao(options.ToolServers, options.ContextInstructions)
+            "--include-partial-messages", "--session-id", sessionId
         ];
+        if (options.EscritaConfinada)
+        {
+            // Only reachable through the OS sandbox (the request carries it and the launcher refuses otherwise): the
+            // sandbox is the guarantee, so there is no interactive approval, like Codex approvalPolicy never (AD-71), and
+            // no MCP server at all (strict config without any).
+            arguments.AddRange(["--permission-mode", "bypassPermissions", "--strict-mcp-config"]);
+        }
+        else
+        {
+            arguments.AddRange(["--permission-mode", PermissionMode(options.Profile),
+                // Without it Claude denies escalations itself instead of asking the host.
+                "--permission-prompt-tool", "stdio"]);
+        }
+        arguments.AddRange(["--append-system-prompt",
+            ContratoDaConversaParaAgentes.ParaSessao(options.ToolServers, options.ContextInstructions)]);
         if (options.IsGeneral)
         {
             // Same restrictions as the one-shot General Mode, plus AskUserQuestion so the agent can ask the user.
