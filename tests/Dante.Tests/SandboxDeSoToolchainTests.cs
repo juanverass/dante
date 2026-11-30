@@ -47,11 +47,14 @@ public sealed class SandboxDeSoToolchainTests(ITestOutputHelper output)
             var lancador = new InteractiveAgentProcessLauncher(new ResolvedorFixo("/usr/bin/bash"),
                 new OpcoesContencaoAgentes { Modo = ModoContencaoAgentes.Estrito }, sandbox: sandbox);
             var filtro = Environment.GetEnvironmentVariable("DANTE_TEST_SANDBOX_TOOLCHAIN_FILTRO");
-            var teste = string.IsNullOrWhiteSpace(filtro) ? "dotnet test Dante.sln --no-build" : "dotnet test Dante.sln --no-build --filter \"$1\"";
+            var teste = (string.IsNullOrWhiteSpace(filtro) ? "dotnet test Dante.sln --no-build" : "dotnet test Dante.sln --no-build --filter \"$1\"") +
+                " --blame-hang --blame-hang-timeout 5m --blame-hang-dump-type none --logger \"console;verbosity=normal\"";
             var relogio = Stopwatch.StartNew();
             await using var processo = await lancador.StartAsync(new AgentProcessRequest(AgentKind.Claude, worktree,
-                ["-c", "set -o pipefail; getent hosts api.nuget.org >/dev/null && echo REDE-DISPONIVEL; " +
-                       "dotnet restore Dante.sln && dotnet build Dante.sln --no-restore -v q -nologo && " + teste + "; echo rc=$?",
+                // O log vai para a worktree (gravável) e o host o lê depois: não depende do pipe de saída da sessão.
+                ["-c", "{ getent hosts api.nuget.org >/dev/null && echo REDE-DISPONIVEL; " +
+                       "dotnet restore Dante.sln && dotnet build Dante.sln --no-restore -v q -nologo && " + teste + "; echo rc=$?; } " +
+                       "> toolchain.log 2>&1 < /dev/null; tail -n 3 toolchain.log",
                     "toolchain", filtro ?? ""],
                 Sandbox: new PedidoDeSandboxDeSo(ModoDoSandbox.Escrita)
                 {
@@ -60,29 +63,47 @@ public sealed class SandboxDeSoToolchainTests(ITestOutputHelper output)
             var linhas = new List<string>();
             using var prazo = new CancellationTokenSource(TimeSpan.FromMinutes(45));
             await foreach (var linha in processo.Output.ReadAllAsync(prazo.Token)) linhas.Add(linha.Text);
-            await processo.Completion;
+            var saida = await processo.Completion;
             relogio.Stop();
-            foreach (var linha in linhas.Where(l => l.Contains("Aprovado!", StringComparison.Ordinal) || l.Contains("Com falha", StringComparison.Ordinal) ||
+            output.WriteLine($"saída do processo: {saida.ExitCode} (morto pelo D.A.N.T.E.: {saida.Killed})");
+            linhas = [.. File.ReadAllLines(Path.Combine(worktree, "toolchain.log"))];
+            foreach (var linha in linhas.Where(l => Resumo(l) || l.Contains("Com falha", StringComparison.Ordinal) ||
                          l.StartsWith("rc=", StringComparison.Ordinal) || l.Contains("error", StringComparison.Ordinal) || l.Contains("NU1", StringComparison.Ordinal) ||
                          l.Contains("REDE", StringComparison.Ordinal)).Distinct().Take(40))
                 output.WriteLine(linha);
             output.WriteLine($"duração no sandbox: {relogio.Elapsed.TotalMinutes:F1} min; unidade {processo.UnidadeDeContencao}");
+            foreach (var linha in linhas.Where(l => l.TrimStart().StartsWith("Total tests", StringComparison.Ordinal) ||
+                         System.Text.RegularExpressions.Regex.IsMatch(l, "^\\s+(Passed|Failed|Skipped):\\s+\\d+")))
+                output.WriteLine("resumo: " + linha.Trim());
+            if (!linhas.Contains("rc=0"))
+                foreach (var linha in linhas.TakeLast(60)) output.WriteLine("| " + linha);
 
             Assert.Contains("rc=0", linhas);
             Assert.DoesNotContain("REDE-DISPONIVEL", linhas);
-            Assert.Contains(linhas, l => l.Contains("Aprovado!", StringComparison.Ordinal));
-            Assert.DoesNotContain(linhas, l => l.Contains("Defina DANTE_TEST_POSTGRES", StringComparison.Ordinal));
+            // LANG=C.UTF-8 no sandbox: o VSTest resume em inglês.
+            Assert.Contains(linhas, Resumo);
+            Assert.DoesNotContain(linhas, l => l.Contains("Failed!", StringComparison.Ordinal) || l.Contains("aborted", StringComparison.Ordinal));
+            Assert.DoesNotContain(linhas, l => l.Contains("Defina DANTE_TEST_POSTGRES para PostgreSQL de teste", StringComparison.Ordinal));
             // O cache do host foi só lido.
             Assert.Equal(impressaoDoCache, Impressao(cache));
             Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(raiz, "e")));
         }
         finally
         {
+            // stop (não rm -f): o PostgreSQL apaga o próprio socket e a trava, que são do uid do contêiner.
+            await Rodar("docker", "stop", "-t", "20", conteiner);
             await Rodar("docker", "rm", "-f", conteiner);
-            await Rodar("git", "-C", repositorio, "worktree", "remove", "--force", worktree);
-            try { EstadoDoSandbox.RemoverSemSeguirLinks(raiz); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (Environment.GetEnvironmentVariable("DANTE_TEST_SANDBOX_TOOLCHAIN_MANTER") == "1") output.WriteLine("worktree mantida: " + worktree);
+            else await Rodar("git", "-C", repositorio, "worktree", "remove", "--force", worktree);
+            // O diretório do socket é do uid do contêiner; vazio depois do stop, sai com rmdir.
+            try { Directory.Delete(socket); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (Environment.GetEnvironmentVariable("DANTE_TEST_SANDBOX_TOOLCHAIN_MANTER") != "1")
+                try { EstadoDoSandbox.RemoverSemSeguirLinks(raiz); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
+
+    private static bool Resumo(string linha) => linha.Contains("Passed!", StringComparison.Ordinal) ||
+        linha.Contains("Aprovado!", StringComparison.Ordinal) || linha.Contains("Test Run Successful", StringComparison.Ordinal);
 
     // Nomes e datas do primeiro nível do cache: restore que gravasse nele mudaria algo aqui.
     private static string Impressao(string cache) => string.Join("|", new DirectoryInfo(cache).EnumerateDirectories()

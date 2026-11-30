@@ -134,7 +134,9 @@ public sealed class SandboxDeSoTests : IDisposable
         var plano = Plano(ModoDoSandbox.Escrita, comRede: true);
         var a = MontagemDoBubblewrap.Argumentos(plano, ["--print", "${Telegram__BotToken}"]);
 
-        Assert.Equal(["--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session"], a.Take(5));
+        Assert.Equal(["--unshare-all", "--unshare-user", "--disable-userns", "--new-session"], a.Take(4));
+        // PDEATHSIG é por thread: com o .NET lançando de thread do pool, mataria o sandbox no meio da sessão.
+        Assert.DoesNotContain("--die-with-parent", a);
         Assert.DoesNotContain("--share-net", a);
         Assert.DoesNotContain("--cap-add", a);
         Assert.True(Montagem(a, "--bind", "/w/principal/E1"));

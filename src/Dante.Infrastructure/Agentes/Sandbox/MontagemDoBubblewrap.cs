@@ -16,7 +16,7 @@ internal sealed record PlanoDoSandbox(
 
 // Argumentos do bubblewrap (#341), na forma comprovada no spike #335:
 // - todos os namespaces (usuário, PID, rede, IPC, UTS, cgroup), sem namespace de usuário aninhado; sem rede além de lo;
-//   morre com o pai; nova sessão;
+//   nova sessão; o tempo de vida é do scope, não do processo pai;
 // - /usr do host só leitura; /etc sintético mínimo; /tmp, /run e /home privados; HOME próprio da sessão;
 // - raízes de trabalho no mesmo caminho do host, graváveis só em Escrita; diretório Git comum sempre só leitura;
 // - --remount-ro de /, /home e /run depois de todas as montagens: pontos de montagem criados pelo bwrap não viram área
@@ -44,7 +44,10 @@ internal static class MontagemDoBubblewrap
         var a = new List<string>
         {
             // --disable-userns: nenhum namespace de usuário aninhado (não depende do AppArmor do host).
-            "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
+            // Sem --die-with-parent: PR_SET_PDEATHSIG dispara quando morre a THREAD que fez o fork, e o .NET lança de uma
+            // thread do pool, que é aposentada quando fica ociosa; o sandbox inteiro levaria SIGKILL no meio da sessão.
+            // O fim do sandbox junto com o Worker é do scope da AD-63 (RuntimeMaxSec, stop e recuperação de órfãos).
+            "--unshare-all", "--unshare-user", "--disable-userns", "--new-session",
             "--ro-bind", "/usr", "/usr",
             "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin",
             "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",

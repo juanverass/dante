@@ -265,10 +265,12 @@ public sealed class SandboxDeSoIntegracaoTests(ITestOutputHelper output)
             Sandbox: new PedidoDeSandboxDeSo(ModoDoSandbox.Escrita)));
         var unidadeMemoria = memoria.UnidadeDeContencao;
         var saidaMemoria = await LerSaidaAsync(memoria);
-        await memoria.Completion;
-        output.WriteLine("MemoryMax=128MiB: " + string.Join(" | ", saidaMemoria));
+        var fimMemoria = await memoria.Completion;
+        output.WriteLine($"MemoryMax=128MiB: {string.Join(" | ", saidaMemoria)} (saída do sandbox {fimMemoria.ExitCode})");
         Assert.DoesNotContain("536870912", saidaMemoria);
-        Assert.Contains(saidaMemoria, l => l is "saida=137" or "saida=1");
+        // O OOM do cgroup mata o python; às vezes o systemd para a unidade inteira (OOMPolicy) antes de o bash relatar.
+        Assert.True(saidaMemoria.Any(l => l is "saida=137" or "saida=1") || fimMemoria.ExitCode != 0,
+            "o processo que pediu memória além do limite não foi morto");
         Assert.Empty(await lab.ConferirHostAsync(unidadeMemoria));
     }
 

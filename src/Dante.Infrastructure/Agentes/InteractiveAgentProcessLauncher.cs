@@ -1,7 +1,7 @@
-using Dante.Domain.Agentes;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
+using Dante.Domain.Agentes;
 using Microsoft.Extensions.Logging;
 
 namespace Dante.Infrastructure.Agentes;
@@ -84,6 +84,7 @@ public sealed class InteractiveAgentProcessLauncher(IAgentExecutableResolver exe
 
         return new InteractiveAgentProcess(process, redactOutput);
     }
+
     private async Task<InteractiveAgentProcess> IniciarNoSandboxAsync(AgentProcessRequest request, Func<string, string>? redactOutput,
         CancellationToken cancellationToken)
     {
