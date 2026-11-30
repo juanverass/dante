@@ -1,0 +1,2 @@
+Passed!  - Failed:     0, Passed:  3206, Skipped:    52, Total:  3258, Duration: 2 m 46 s - Dante.Tests.dll (net10.0)
+rc=0

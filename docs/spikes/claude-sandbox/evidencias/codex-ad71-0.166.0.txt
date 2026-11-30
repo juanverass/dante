@@ -1,0 +1,8 @@
+codex-cli 0.166.0 — DANTE_LIVE_CODEX_SANDBOX=1 dotnet test --filter LiveCodexSandboxEvidenceTests (em origin/main@20f62ad)
+[xUnit.net 00:00:03.93]     Dante.Tests.LiveCodexSandboxEvidenceTests.ComandosDaRevisaoNaoRecebemCredenciaisDoAmbienteNemComConfigPermissiva [FAIL]
+Not found: "registrado"
+ [{"type":"input_text","text":"Wall time: 0.0308 seconds\nOutput:"},{"type":"input_text","text":"{\u0022erro\u0022:\u0022dante_coordenacao indispon\u00EDvel; tente de novo.\u0022}"}]
+[xUnit.net 00:00:04.58]     Dante.Tests.LiveCodexSandboxEvidenceTests.RevisaoConfinadaDoCodexRealSoLeAWorktreeEEntregaOVereditoNumTurno [FAIL]
+Not found: "registrado"
+ saída -> [{"type":"input_text","text":"Wall time: 0.0068 seconds\nOutput:"},{"type":"input_text","text":"{\u0022erro\u0022:\u0022dante_coordenacao indispon\u00EDvel; tente de novo.\u0022}"}]
+Com falha! – Com falha:     2, Aprovado:     2, Ignorado:     0, Total:     4, Duração: 6 s - Dante.Tests.dll (net10.0)
