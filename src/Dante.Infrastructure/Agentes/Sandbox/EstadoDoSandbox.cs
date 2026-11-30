@@ -116,6 +116,30 @@ internal sealed partial class EstadoDoSandbox : IDisposable
         Directory.Delete(caminho, recursive: false);
     }
 
+    // Ids de sessões sem dono vivo: a trava existe e ninguém a segura (o processo que a segurava morreu, ou desistiu da
+    // sessão). Enquanto a sessão vive, o Worker segura a trava desde antes de criar o scope até remover o estado; por
+    // isso um scope carregado de um id sem dono é de um Worker morto (ou de uma sessão abandonada) e pode ser parado.
+    // Trava que é link nunca é aberta; diretório sem trava não tem dono a provar e fica para LimparOrfaos.
+    internal static IReadOnlyList<string> SemDono(string raiz)
+    {
+        if (!Directory.Exists(raiz)) return [];
+        if (new DirectoryInfo(raiz).LinkTarget is not null) throw new IOException("Raiz do estado do sandbox é um link.");
+        var semDono = new List<string>();
+        foreach (var entrada in new DirectoryInfo(raiz).EnumerateFiles("*.trava"))
+        {
+            var id = entrada.Name[..^6];
+            if (!FormatoDoId().IsMatch(id) || entrada.LinkTarget is not null) continue;
+            try
+            {
+                using var trava = new FileStream(entrada.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) { continue; } // segura por uma sessão viva, ou removida no meio
+            catch (UnauthorizedAccessException) { continue; }
+            semDono.Add(id);
+        }
+        return semDono;
+    }
+
     // Sessões que não terminaram pelo caminho normal (Worker morto, reinício, limpeza que falhou): o diretório cuja
     // trava ninguém segura e cujo scope não está ativo é removido. Retorna os ids removidos e os que ficaram.
     internal static (IReadOnlyList<string> Removidos, IReadOnlyList<string> Mantidos) LimparOrfaos(string raiz,

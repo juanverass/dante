@@ -8,6 +8,7 @@ using Dante.Worker.Planilhas;
 using Dante.Worker.Sessions;
 using Dante.Worker.Telegram;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Dante.Worker;
 
@@ -16,6 +17,10 @@ internal static class WorkerComposition
 {
     public static IServiceCollection AddWorker(this IServiceCollection services, IConfiguration configuration)
     {
+        // Sandbox de SO (AD-78/AD-79): só com SandboxDeSo:Habilitado=true explícito. Sem ele, nada muda: o lançador não
+        // atende sandbox e a escrita é só a do sandbox da própria CLI (Codex). Antes da fila: a reconciliação dos scopes
+        // órfãos do sandbox roda antes de qualquer trabalho ser reivindicado.
+        services.AddSandboxDeSo(configuration);
         // Ledger de execuções (AD-66): exige banco e a chave própria; a connection string sozinha não o liga. Sem o
         // espelho, JobRegistry e SessionRegistry seguem só em memória, como antes.
         if (OrquestracaoHabilitada(configuration)) services.AddLedgerDeExecucoes().AddFilaDuravel(configuration);
@@ -75,6 +80,35 @@ internal static class WorkerComposition
         services.AddHostedService<Worker>();
         services.AddHostedService<TelegramPollingService>();
         return services;
+    }
+
+    // Composição opt-in do sandbox de SO (#343). Habilitado, registra o SandboxDeSo (o InteractiveAgentProcessLauncher o
+    // recebe e passa a atender pedidos com sandbox em contenção estrita), troca o ConfinamentoDeEscrita padrão pelo que
+    // o host autorizou em SandboxDeSo:EscritaAutorizada e reconcilia scopes órfãos na inicialização. Qualquer peça
+    // inválida ou indisponível impede a inicialização com a causa; nunca há fallback sem sandbox.
+    internal static IServiceCollection AddSandboxDeSo(this IServiceCollection services, IConfiguration configuration,
+        string? homeDoHost = null)
+    {
+        var composicao = Dante.Infrastructure.Agentes.Sandbox.ComposicaoDoSandboxDeSo.DaConfiguracao(configuration,
+            homeDoHost ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        if (composicao is null) return services;
+        // O Codex na lista é recusado aqui (ele confina pela própria CLI, AD-71).
+        var confinamento = new Dante.Application.Agentes.ConfinamentoDeEscrita(composicao.EscritaAutorizada);
+        if (!OperatingSystem.IsLinux()) throw new ArgumentException("SandboxDeSo:Habilitado exige Linux.");
+        RegistrarSandboxDeSo(services, composicao, confinamento);
+        return services;
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    private static void RegistrarSandboxDeSo(IServiceCollection services,
+        Dante.Infrastructure.Agentes.Sandbox.ComposicaoDoSandboxDeSo composicao,
+        Dante.Application.Agentes.ConfinamentoDeEscrita confinamento)
+    {
+        services.AddSingleton(provider => new Dante.Infrastructure.Agentes.Sandbox.SandboxDeSo(composicao.Opcoes,
+            provider.GetRequiredService<Dante.Infrastructure.Agentes.IAgentExecutableResolver>(), null,
+            provider.GetService<ILogger<Dante.Infrastructure.Agentes.Sandbox.SandboxDeSo>>()));
+        services.Replace(ServiceDescriptor.Singleton(confinamento));
+        services.AddHostedService<Dante.Worker.Sessions.RecuperacaoDoSandboxDeSo>();
     }
 
     // Antes dos demais hosted services: o encerramento do ledger para por último (ordem inversa).

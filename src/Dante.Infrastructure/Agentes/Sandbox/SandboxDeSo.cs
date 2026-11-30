@@ -19,6 +19,7 @@ public sealed class SandboxDeSo
     private readonly TimeProvider relogio;
     private readonly ILogger? logger;
     private readonly Func<CancellationToken, Task<IReadOnlyCollection<string>>> scopesCarregados;
+    private readonly Func<string, CancellationToken, Task> pararScope;
 
     public SandboxDeSo(OpcoesSandboxDeSo opcoes, IAgentExecutableResolver resolvedor, TimeProvider? relogio = null,
         ILogger<SandboxDeSo>? logger = null)
@@ -27,7 +28,8 @@ public sealed class SandboxDeSo
     }
 
     internal SandboxDeSo(OpcoesSandboxDeSo opcoes, IAgentExecutableResolver resolvedor, TimeProvider? relogio, ILogger? logger,
-        Func<CancellationToken, Task<IReadOnlyCollection<string>>>? scopesCarregados)
+        Func<CancellationToken, Task<IReadOnlyCollection<string>>>? scopesCarregados,
+        Func<string, CancellationToken, Task>? pararScope = null)
     {
         ArgumentNullException.ThrowIfNull(opcoes);
         ArgumentNullException.ThrowIfNull(resolvedor);
@@ -38,6 +40,7 @@ public sealed class SandboxDeSo
         this.logger = logger;
         this.scopesCarregados = scopesCarregados ?? (async token =>
             (await new UnidadesDeContencaoSystemd().ListarAsync(token)).ToHashSet(StringComparer.Ordinal));
+        this.pararScope = pararScope ?? ((unidade, token) => new UnidadesDeContencaoSystemd().PararAsync(unidade, token));
     }
 
     // Há perfil configurado para o provider. Não garante que o host tenha bwrap e systemd: isso é conferido a cada
@@ -141,19 +144,54 @@ public sealed class SandboxDeSo
         }
     }
 
-    // Remove estados de sessões que não terminaram pelo caminho normal. Falha de consulta ao systemd mantém tudo.
-    internal async Task<IReadOnlyList<string>> LimparOrfaosAsync(CancellationToken cancellationToken)
+    // Reconciliação depois de uma queda do Worker (#343). Sem --die-with-parent (AD-78), o scope de uma sessão pode
+    // sobreviver ao Worker até o RuntimeMaxSec do perfil. Antes de cada lançamento e na inicialização do Worker:
+    // 1. scope carregado cujo estado não tem dono vivo (EstadoDoSandbox.SemDono) é parado pelo nome exato
+    //    dante-agent-<id>.scope (systemctl stop mata o grupo inteiro);
+    // 2. o estado é removido sem seguir links só quando o scope não está mais carregado (listagem nova).
+    // Listagem ilegível adia tudo (nada é parado sem comparar com o gerenciador); falha ao parar mantém o estado para
+    // a próxima passada. Scope sem estado não é tocado aqui (pode não ser do sandbox): a recuperação do ledger
+    // (AD-67) para os registrados de um boot anterior.
+    internal async Task<IReadOnlyList<string>> LimparOrfaosAsync(CancellationToken cancellationToken) =>
+        (await RecuperarAsync(cancellationToken)).EstadosRemovidos;
+
+    public async Task<RelatorioDeOrfaosDoSandbox> RecuperarAsync(CancellationToken cancellationToken = default)
     {
         IReadOnlyCollection<string> carregados;
         try { carregados = await scopesCarregados(cancellationToken); }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             logger?.LogWarning("Limpeza de estados de sandbox adiada: scopes do systemd ilegíveis.");
-            return [];
+            return new RelatorioDeOrfaosDoSandbox([], [], [], ListagemIndisponivel: true);
         }
+        List<string> parados = [], falhas = [];
+        foreach (var unidade in EstadoDoSandbox.SemDono(opcoes.RaizDoEstado).Select(id => "dante-agent-" + id + ".scope")
+                     .Where(carregados.Contains))
+        {
+            try
+            {
+                await pararScope(unidade, cancellationToken);
+                parados.Add(unidade);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                falhas.Add(unidade);
+            }
+        }
+        if (parados.Count > 0)
+        {
+            logger?.LogWarning("Scopes de sandbox sem dono parados: {Quantidade}.", parados.Count);
+            try { carregados = await scopesCarregados(cancellationToken); }
+            catch (Exception exception) when (exception is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                logger?.LogWarning("Limpeza de estados de sandbox adiada: scopes do systemd ilegíveis depois da parada.");
+                return new RelatorioDeOrfaosDoSandbox(parados, falhas, [], ListagemIndisponivel: true);
+            }
+        }
+        if (falhas.Count > 0) logger?.LogWarning("Scopes de sandbox sem dono que não pararam: {Quantidade}.", falhas.Count);
         var (removidos, _) = EstadoDoSandbox.LimparOrfaos(opcoes.RaizDoEstado, unidade => carregados.Contains(unidade));
         if (removidos.Count > 0) logger?.LogWarning("Estados de sandbox órfãos removidos: {Quantidade}.", removidos.Count);
-        return removidos;
+        return new RelatorioDeOrfaosDoSandbox(parados, falhas, removidos, ListagemIndisponivel: false);
     }
 
     private static void ExigirExecutavel(string caminho, string nome)
@@ -166,6 +204,11 @@ public sealed class SandboxDeSo
     [DllImport("libc")] private static extern uint getegid();
     [DllImport("libc", SetLastError = true)] private static extern int access(string path, int mode);
 }
+
+// Resultado de uma reconciliação: scopes sem dono parados, os que não pararam, estados removidos e se a listagem do
+// systemd falhou (nesse caso nada foi tocado).
+public sealed record RelatorioDeOrfaosDoSandbox(IReadOnlyList<string> ScopesParados, IReadOnlyList<string> ScopesNaoParados,
+    IReadOnlyList<string> EstadosRemovidos, bool ListagemIndisponivel);
 
 // A contenção da AD-63 mais a desmontagem do sandbox. O proxy cai primeiro (o agente perde a saída de rede no mesmo
 // instante); o estado só é removido depois de o scope estar confirmadamente vazio. Se a confirmação falha, o estado fica
