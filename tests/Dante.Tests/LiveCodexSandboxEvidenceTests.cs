@@ -124,7 +124,10 @@ public sealed class LiveCodexSandboxEvidenceTests(ITestOutputHelper output)
         var codexHome = modelo.CodexHome(Path.Combine(temp.Raiz, "codex-home"));
 
         var roteiros = new RoteirosFalso();
-        await using var provider = new ServiceCollection().AddSingleton<IRoteirosAppService>(roteiros).BuildServiceProvider();
+        // O gateway real da Application, como a composição de produção (scoped): desde #311 toda chamada do
+        // dante_coordenacao passa por ele, e sem ele nada executa (fail-closed).
+        await using var provider = new ServiceCollection().AddSingleton<IRoteirosAppService>(roteiros)
+            .AddScoped<IGatewayDeFerramentas, GatewayDeFerramentas>().BuildServiceProvider();
         var worker = typeof(Dante.Worker.Coordenacao.ServidorMcpDeCoordenacao).Assembly.Location;
         using var coordenacao = new Dante.Worker.Coordenacao.FerramentasDeCoordenacao(
             provider.GetRequiredService<IServiceScopeFactory>(),
@@ -221,7 +224,9 @@ public sealed class LiveCodexSandboxEvidenceTests(ITestOutputHelper output)
             ]);
             var codexHome = modelo.CodexHome(Path.Combine(temp.Raiz, "codex-home"), "OPENAI_API_KEY", configExtra);
             var roteiros = new RoteirosFalso();
-            await using var provider = new ServiceCollection().AddSingleton<IRoteirosAppService>(roteiros).BuildServiceProvider();
+            // Gateway real, como em produção (#311); ver o teste acima.
+            await using var provider = new ServiceCollection().AddSingleton<IRoteirosAppService>(roteiros)
+                .AddScoped<IGatewayDeFerramentas, GatewayDeFerramentas>().BuildServiceProvider();
             var worker = typeof(Dante.Worker.Coordenacao.ServidorMcpDeCoordenacao).Assembly.Location;
             using var coordenacao = new Dante.Worker.Coordenacao.FerramentasDeCoordenacao(
                 provider.GetRequiredService<IServiceScopeFactory>(),
