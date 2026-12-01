@@ -349,6 +349,49 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         Assert.Empty(github.Escritas);
     }
 
+    // ---- encaminhamento para revisão (#352) ----
+
+    [Fact]
+    public async Task EncaminhamentoReleAPrETrocaOStatusUmaVez()
+    {
+        var issue = Issue(7, "status:in-progress");
+        github.Prs.Add(new GitHubSimulado.PrSimulado(500, 5000, "dante/codex/e1", Head, "main", "open"));
+
+        var desfecho = Assert.IsType<DesfechoDaMutacaoDeCodigo.Aplicada>(await Adapter().ExecutarAsync(Encaminhamento()));
+        Assert.Equal("Issue #7: status:in-progress → status:review; comentário publicado.", desfecho.Detalhe);
+        Assert.Equal(["esteira:autorizada", "status:review"], issue.Labels.Order());
+        Assert.EndsWith(autorizacao.Marcador, Assert.Single(issue.Comentarios).Corpo);
+        Assert.Equal("""{"issues":"write","metadata":"read","pull_requests":"read"}""",
+            Assert.Single(github.Emissoes)["permissions"]!.ToJsonString());
+        Assert.Single(github.Revogados);
+
+        // A mesma aprovação de novo: o comentário da App prova o efeito, nada é escrito.
+        Assert.IsType<DesfechoDaMutacaoDeCodigo.JaAplicada>(await Adapter().ExecutarAsync(Encaminhamento()));
+        Assert.Equal(3, github.Escritas.Count());
+    }
+
+    [Theory]
+    [InlineData("id")]
+    [InlineData("fechada")]
+    [InlineData("head")]
+    [InlineData("outra_via")]
+    [InlineData("pronta")]
+    public async Task EncaminhamentoSemAPrOuOStatusDoPedidoNaoEscreve(string mudanca)
+    {
+        var status = mudanca switch { "outra_via" => "status:review", "pronta" => "status:ready", _ => "status:in-progress" };
+        var issue = Issue(7, status);
+        github.Prs.Add(new GitHubSimulado.PrSimulado(500, mudanca == "id" ? 999 : 5000, "dante/codex/e1",
+            mudanca == "head" ? "4444444444444444444444444444444444444444" : Head, "main", mudanca == "fechada" ? "closed" : "open"));
+        var recusa = Recusa(await Adapter().ExecutarAsync(Encaminhamento()));
+        Assert.Contains(mudanca switch
+        {
+            "id" => "ID", "fechada" => "não está aberta", "head" => "head da PR mudou", "outra_via" => "em revisão por outra via",
+            _ => "mudaram"
+        }, recusa);
+        Assert.Empty(github.Escritas);
+        Assert.Equal(["esteira:autorizada", status], issue.Labels.Order());
+    }
+
     // ---- rotas e contratos fechados ----
 
     [Fact]
@@ -357,12 +400,19 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         Assert.Empty(typeof(RotaDeEscrita).GetConstructors());
         Assert.All(typeof(IMutacoesDeCodigo).GetMethods(), m =>
             Assert.Equal([typeof(ComandoDeMutacaoDeCodigo), typeof(CancellationToken)], m.GetParameters().Select(p => p.ParameterType)));
-        // Comando abstrato com construtor fechado: só os quatro tipos do conjunto.
+        // Comando abstrato com construtor fechado: só os cinco tipos do conjunto (o encaminhamento para revisão, #352).
         Assert.All(typeof(ComandoDeMutacaoDeCodigo).GetConstructors(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance),
             _ => Assert.Fail("Construtor público no comando base."));
-        Assert.Equal(4, typeof(ComandoDeMutacaoDeCodigo).Assembly.GetTypes().Count(t => t.BaseType == typeof(ComandoDeMutacaoDeCodigo)));
+        Assert.Equal(5, typeof(ComandoDeMutacaoDeCodigo).Assembly.GetTypes().Count(t => t.BaseType == typeof(ComandoDeMutacaoDeCodigo)));
         Assert.Throws<ArgumentException>(() => new ReivindicacaoDeIssue(Repo, autorizacao, 7, 7007, "status:in-progress",
             "status:done", "x", "main", GitHubSimulado.Base, 1, Politica));
+        // Cada transição só pela própria ação: o claim não encaminha para revisão, e o encaminhamento não reivindica.
+        Assert.Throws<ArgumentException>(() => new ReivindicacaoDeIssue(Repo, autorizacao, 7, 7007, "status:in-progress",
+            "status:review", "x", "main", GitHubSimulado.Base, 1, Politica));
+        Assert.Throws<ArgumentException>(() => new EncaminhamentoParaRevisao(Repo, autorizacao, 7, 7007, 500, 5000, Head,
+            "status:ready", "status:in-progress", "x"));
+        Assert.Throws<ArgumentException>(() => new EncaminhamentoParaRevisao(Repo, autorizacao, 7, 7007, 500, 5000, Head,
+            "status:in-progress", "status:done", "x"));
         Assert.Throws<ArgumentException>(() => new PublicacaoDeBranch(Repo, autorizacao, 7, "main", Head, GitHubSimulado.Base,
             "main", 1, 1));
         Assert.Throws<ArgumentException>(() => new PublicacaoDeBranch(Repo, autorizacao, 7, "feat/x", Head, GitHubSimulado.Base,
@@ -376,7 +426,7 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         var vazio = JsonSerializer.SerializeToElement(new { });
         foreach (var (servidor, ferramenta) in new[]
                  {
-                     ("github", "publicar_branch"), ("github", "reivindicar_issue"),
+                     ("github", "publicar_branch"), ("github", "reivindicar_issue"), ("github", "encaminhar_para_revisao"),
                      (ServidorMcpDeCoordenacao.Nome, "github.abrir_pull_request")
                  })
             await Assert.ThrowsAsync<ChamadaRecusadaException>(() => gateway.ChamarAsync(
@@ -606,6 +656,9 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
 
     private AberturaDePullRequest Pr(string branch = "dante/codex/e1") =>
         new(Repo, autorizacao, 7, 7007, branch, Head, "main", "Tarefa 7", "Closes #7\n\nPR do D.A.N.T.E.");
+
+    private EncaminhamentoParaRevisao Encaminhamento() => new(Repo, autorizacao, 7, 7007, 500, 5000, Head,
+        "status:in-progress", "status:review", "Issue encaminhada para revisão.");
 
     private ComentarioDeRevisao Revisao(int numero = 12, long id = 120) =>
         new(Repo, autorizacao, numero, id, Head, "Revisão: aprovado com ressalvas.");

@@ -46,6 +46,14 @@ internal static class ServicosDeExecucoes
         // (ICommitDeWorktree) composto com a fila e da identidade configurada pelo host (OpcoesDaEntrega).
         services.TryAddScoped<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.EntregaDoArtefatoAppService>(provider));
+        // Consumidor confiável das ações aprovadas (#352): despacha a aprovada do dono ao consumidor da ação dela (a
+        // entrega ou as mutações de código), que remonta, confere e executa pelo gateway. Cada consumidor só é resolvido
+        // quando a ação é dele.
+        services.TryAddScoped<Dante.Application.Execucoes.IConsumidorDeAcoesAprovadas>(provider =>
+            new Dante.Application.Execucoes.ConsumidorDeAcoesAprovadas(
+                provider.GetRequiredService<Dante.Application.Execucoes.IAprovacaoDeAcaoRepository>(),
+                () => provider.GetService<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>(),
+                () => provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>()));
         // O estado real de uma ação que ficou Incerta, para o gateway: a entrega (sem o Git fechado, não observa nada) e
         // as mutações do provedor de código (#350; sem as portas de código, nada), num único observador composto.
         if (!services.Any(s => s.ServiceType == typeof(Dante.Application.Execucoes.IObservadorDeAcaoProtegida)))

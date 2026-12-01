@@ -10,7 +10,8 @@ public enum OperacaoDeEscritaDeCodigo
     ReivindicarIssue,
     PublicarBranch,
     AbrirPullRequest,
-    ComentarRevisao
+    ComentarRevisao,
+    EncaminharParaRevisao
 }
 
 // A aprovação que autoriza um comando: o ID do pedido no ledger e o hash do payload aprovado. O adapter confere, antes de
@@ -69,7 +70,8 @@ public sealed record ReivindicacaoDeIssue : ComandoDeMutacaoDeCodigo
         IdDaIssue = CodigoValidator.ExigirPositivo(idDaIssue, nameof(idDaIssue));
         Remover = CodigoValidator.ExigirLabels([remover], nameof(remover))[0];
         Adicionar = CodigoValidator.ExigirLabels([adicionar], nameof(adicionar))[0];
-        if (!TransicoesDeStatus.Permitida(Remover, Adicionar))
+        // Só a transição do claim: a de revisão é de outra ação (#352).
+        if (!TransicoesDeStatus.Permitida(Remover, Adicionar) || Remover != PoliticaDaEsteira.LabelPronta)
             throw new ArgumentException("Transição de status fora das definidas.", nameof(adicionar));
         Comentario = CodigoValidator.ExigirTextoLongo(comentario, 2000, nameof(comentario));
         BranchDaBase = CodigoValidator.ExigirBranch(branchDaBase, nameof(branchDaBase));
@@ -208,6 +210,50 @@ public sealed record ComentarioDeRevisao : ComandoDeMutacaoDeCodigo
     };
 }
 
+// Encaminhamento para revisão (#352): a Issue (número + ID) passa de Remover (status:in-progress) para Adicionar
+// (status:review), presa à PR (número + ID) e ao head lidos no pedido, e o D.A.N.T.E. comenta uma vez. O adapter relê a
+// PR (aberta, mesmo ID, mesmo head) e as labels antes de escrever.
+public sealed record EncaminhamentoParaRevisao : ComandoDeMutacaoDeCodigo
+{
+    public EncaminhamentoParaRevisao(RepositorioDeCodigo repositorio, AutorizacaoDeMutacao autorizacao, int issue,
+        long idDaIssue, int pullRequest, long idDoPullRequest, string head, string remover, string adicionar,
+        string comentario) : base(OperacaoDeEscritaDeCodigo.EncaminharParaRevisao, repositorio, autorizacao)
+    {
+        Issue = CodigoValidator.ExigirNumero(issue, nameof(issue));
+        IdDaIssue = CodigoValidator.ExigirPositivo(idDaIssue, nameof(idDaIssue));
+        PullRequest = CodigoValidator.ExigirNumero(pullRequest, nameof(pullRequest));
+        IdDoPullRequest = CodigoValidator.ExigirPositivo(idDoPullRequest, nameof(idDoPullRequest));
+        Head = CodigoValidator.ExigirSha(head);
+        Remover = CodigoValidator.ExigirLabels([remover], nameof(remover))[0];
+        Adicionar = CodigoValidator.ExigirLabels([adicionar], nameof(adicionar))[0];
+        if (!TransicoesDeStatus.Permitida(Remover, Adicionar) || Remover != TransicoesDeStatus.EmAndamento)
+            throw new ArgumentException("Transição de status fora das definidas.", nameof(adicionar));
+        Comentario = CodigoValidator.ExigirTextoLongo(comentario, 2000, nameof(comentario));
+    }
+
+    public int Issue { get; }
+    public long IdDaIssue { get; }
+    public int PullRequest { get; }
+    public long IdDoPullRequest { get; }
+    public string Head { get; }
+    public string Remover { get; }
+    public string Adicionar { get; }
+    public string Comentario { get; }
+
+    public override IReadOnlyDictionary<string, string> Parametros() => new Dictionary<string, string>
+    {
+        ["adicionar"] = Adicionar,
+        ["comentario"] = Comentario,
+        ["head"] = Head,
+        ["issue"] = Texto(Issue),
+        ["issue_id"] = Texto(IdDaIssue),
+        ["pull_request"] = Texto(PullRequest),
+        ["pull_request_id"] = Texto(IdDoPullRequest),
+        ["remover"] = Remover,
+        ["repositorio_id"] = IdDoRepositorio
+    };
+}
+
 // O que a mutação de fato fez, conferido no provedor depois da escrita (ou da falha):
 //   Aplicada     a escrita foi feita agora e o estado relido é o pedido
 //   JaAplicada   o estado pedido já existia (efeito desta mesma aprovação ou equivalente); nada foi escrito
@@ -228,13 +274,15 @@ public abstract record DesfechoDaMutacaoDeCodigo
     public sealed record Incerta(string Mensagem, string? EstadoObservado) : DesfechoDaMutacaoDeCodigo;
 }
 
-// Transições de status que uma mutação pode fazer (backlog.md). Só o claim, nesta etapa: qualquer outra é recusada.
+// Transições de status que uma mutação pode fazer (backlog.md): o claim (ready → in-progress, #350) e o encaminhamento
+// para revisão (in-progress → review, #352), cada uma só pela própria ação. Qualquer outra é recusada.
 public static class TransicoesDeStatus
 {
     public const string EmAndamento = "status:in-progress";
+    public const string EmRevisao = "status:review";
 
     public static bool Permitida(string de, string para) =>
-        de == PoliticaDaEsteira.LabelPronta && para == EmAndamento;
+        (de == PoliticaDaEsteira.LabelPronta && para == EmAndamento) || (de == EmAndamento && para == EmRevisao);
 }
 
 // O que o D.A.N.T.E. encontrou ao inspecionar localmente uma branch para publicação (#350): o commit dela, quantos

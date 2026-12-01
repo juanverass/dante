@@ -27,6 +27,15 @@ public interface IMutacoesDeCodigoAppService
     Task<PedidoDeAcaoDto> SolicitarComentarioDeRevisaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias,
         int pullRequest, string corpo, CancellationToken cancellationToken = default);
 
+    // Transição status:in-progress → status:review da Issue (#352), presa à PR que o D.A.N.T.E. abriu para ela nesta
+    // execução (abertura executada no ledger) e ao head lido agora. É a única via do D.A.N.T.E. para status:review.
+    Task<PedidoDeAcaoDto> SolicitarEncaminhamentoParaRevisaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias,
+        int issue, int pullRequest, CancellationToken cancellationToken = default);
+
+    // A execução do dono pelo código (E…), para quem pede por comando. Nulo se não existe ou é de outro dono.
+    Task<Guid?> LocalizarExecucaoAsync(ProprietarioDaExecucao dono, string codigo,
+        CancellationToken cancellationToken = default);
+
     // Execução única de uma mutação aprovada, pelo gateway. Nulo se o pedido não existe, é de outro dono ou não é uma
     // mutação de código.
     Task<ExecucaoDeAcaoDto?> ExecutarAprovadaAsync(ProprietarioDaExecucao dono, Guid idAprovacao,

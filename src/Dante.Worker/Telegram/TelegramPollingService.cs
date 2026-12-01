@@ -46,7 +46,8 @@ public sealed partial class TelegramPollingService(
     TelegramGrupos? grupos = null, ExecutorDeRoteirosDaFila? filaDeRoteiros = null,
     ExecutorDeCoordenacoesDaFila? filaDeCoordenacoes = null, TelegramAprovacoesDeAcao? acoes = null,
     TelegramCi? ci = null,
-    Dante.Application.Agentes.ConfinamentoDeEscrita? confinamento = null) : BackgroundService
+    Dante.Application.Agentes.ConfinamentoDeEscrita? confinamento = null,
+    TelegramGitHub? github = null) : BackgroundService
 {
     // Capacidade de escrita do host (AD-79) para montar a tarefa de escrita; sem composição, a padrão.
     private readonly Dante.Application.Agentes.ConfinamentoDeEscrita confinamentoDeEscrita =
@@ -377,6 +378,15 @@ public sealed partial class TelegramPollingService(
             var reply = acoes is null ? TelegramAprovacoesDeAcao.Desabilitado
                 : await acoes.AtenderAsync(message.Chat.Id, message.From!.Id, prompt, cancellationToken);
             if (reply is not null) await SendLongMessageAsync(message.Chat.Id, reply, cancellationToken);
+            return;
+        }
+
+        // GitHub mutations (#352, AD-82): /github only asks for a protected action; approval and execution stay in /acoes.
+        if (string.Equals(command, "/github", StringComparison.OrdinalIgnoreCase))
+        {
+            var reply = github is null ? TelegramGitHub.Desabilitado
+                : await github.AtenderAsync(message.From!.Id, prompt, cancellationToken);
+            await SendLongMessageAsync(message.Chat.Id, reply, cancellationToken);
             return;
         }
 

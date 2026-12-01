@@ -102,6 +102,18 @@ public sealed class AprovacoesDeAcaoAppService(
         return dtos;
     }
 
+    public async Task<IReadOnlyList<AprovacaoDeAcaoDto>> ListarRecentesAsync(ProprietarioDaExecucao dono, int limite,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dono);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limite, 1);
+        var lista = await aprovacoes.ListarRecentesDoDonoAsync(dono.Canal, dono.IdDoUsuario, Math.Min(limite, 200),
+            cancellationToken);
+        var dtos = new List<AprovacaoDeAcaoDto>(lista.Count);
+        foreach (var aprovacao in lista) dtos.Add(await DtoAsync(aprovacao, cancellationToken));
+        return dtos;
+    }
+
     public async Task<AprovacaoDeAcaoDto?> ObterAsync(ProprietarioDaExecucao dono, Guid id,
         CancellationToken cancellationToken = default)
     {

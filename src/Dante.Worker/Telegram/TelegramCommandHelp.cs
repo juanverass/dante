@@ -126,11 +126,24 @@ internal static class TelegramCommandHelp
         new("/aguardando", "ACOMPANHAMENTO", "Veja quais execuções suas estão esperando e por quê.", "/aguardando",
             "Na fila, aguardando nova tentativa, interrompida ou bloqueada. Não há posição numérica: a fila não garante ordem estável."),
         new("/acoes", "ACOMPANHAMENTO", "Veja e decida os pedidos de ação protegida que aguardam você.",
-            "/acoes\n/acoes aprovar 1a2b3c4d <hash>\n/acoes recusar 1a2b3c4d não agora",
+            "/acoes\n/acoes aprovar 1a2b3c4d <hash>\n/acoes recusar 1a2b3c4d não agora\n/acoes executar 1a2b3c4d\n" +
+            "/acoes estado 1a2b3c4d",
             "Cada pedido mostra a ação, o alvo, os parâmetros com proteção de segredos, o hash curto e o prazo (24 h por " +
             "padrão), com botões Aprovar e Recusar. Aprovar exige o hash exibido e autoriza uma única execução daquele " +
-            "conteúdo exato; qualquer mudança invalida a aprovação. Pedido vencido expira sem executar. Exige o ledger de " +
-            "execuções habilitado no Worker."),
+            "conteúdo exato, feita logo em seguida; qualquer mudança invalida a aprovação. Pedido vencido expira sem " +
+            "executar. executar roda um pedido seu já aprovado que ainda não executou (por exemplo, depois de um reinício); " +
+            "estado mostra o desfecho gravado, inclusive o estado observado de uma ação incerta, que nunca é repetida. Exige " +
+            "o ledger de execuções habilitado no Worker."),
+        new("/github", "ACOMPANHAMENTO", "Peça uma operação no GitHub, que só acontece depois de você aprovar o hash.",
+            "/github claim E42 @exemplo 7\n/github publicar E42 @exemplo 7 dante/codex/e42\n" +
+            "/github pr E42 @exemplo 7 dante/codex/e42 Corrige o caso vazio\n/github revisao E42 @exemplo 512 Aprovado.\n" +
+            "/github concluir E42 @exemplo 7 512",
+            "claim reivindica a Issue (status:ready → status:in-progress) se ela for agora a candidata da esteira; publicar " +
+            "envia a branch dante/… local, sem --force; pr abre a PR da branch publicada; revisao comenta a PR presa ao " +
+            "head atual; concluir passa a Issue para status:review, presa à PR que o D.A.N.T.E. abriu para ela. Cada " +
+            "pedido lê os fatos no GitHub (IDs, SHAs, política) e vai para /acoes: nada é escrito até você aprovar o hash, " +
+            "e a execução relê tudo e cancela se algo mudou. Só o dono da execução pede; agentes não pedem nem executam. " +
+            "Exige o ledger de execuções e uma conexão de código com escrita no host."),
 
         new("/ci", "ACOMPANHAMENTO", "Veja como está o CI de um PR, no commit atual dele.",
             "/ci 12\n/ci @exemplo 12",
