@@ -4389,3 +4389,90 @@ TelegramAprovacoesDeAcao, TelegramPollingService, TelegramCommandHelp}.cs`, `Dan
 simulado e PostgreSQL 17: pedido sem efeito, hash, aprovação, execução única, duplo clique, cliques simultâneos,
 reinício antes e durante a execução, outras identidades, fatos e SHA alterados, 429/401/5xx/rede, comentário no
 GitHub, encaminhamento para revisão), `MutacoesDeCodigoGitHubTests` (encaminhamento no adapter, conjunto fechado).
+
+## AD-84 — Continuidade por cota bidirecional nos passos de escrita do roteiro, decidida na fronteira e gravada sob posse (#344)
+
+Status: **vigente como mecanismo, sem ativação** (Epic #334). Reutiliza a leitura de cotas da AD-31, o ledger e a fila
+durável das AD-66/67, os agentes versionados e o roteiro das AD-68/69, a escrita por capacidade das AD-71/78/79 e o
+acompanhamento da AD-74. Migration `ContinuidadePorCota`, não aplicada no banco canônico; nada muda em
+`Orquestracao:Habilitada`, serviço, runner, workflows ou migrations existentes.
+
+Contexto: um roteiro que escreve para quando o implementador ativo esgota a cota da assinatura. Trocar de agente à mão
+perde tempo; trocar de forma ingênua arrisca dois escritores na mesma worktree, escrita por quem não tem sandbox ou
+autorização, ou alternância sem fim perto do limite.
+
+Decisão:
+
+* **Política versionada no grupo, sem provider fixo.** `PoliticaDeContinuidade` é parte opcional da versão de um grupo
+  Roteiro (`versoes_de_grupo.continuidade`, forma canônica; com ela, o JSON canônico passa ao formato 3, e versões sem
+  ela mantêm o hash do formato 1): implementadores como **papéis** em ordem de preferência (2 a 4, todos com escrita;
+  os papéis de implementar e corrigir do roteiro entre eles; o revisor nunca, porque revisar exige papel sem escrita),
+  limiar (98% por padrão, o mesmo para qualquer provider), histerese, reconsulta, máximo de trocas e intervalo de
+  monitoramento. Claude primeiro é só a ordem que a pessoa escolhe (`continuidade=impl-claude,impl-codex`). Cadastro:
+  o alternativo precisa de `implementar` e modo padrão de escrita; o confinamento autorizado pelo host continua exigido
+  de quem o roteiro põe em implementar/corrigir (AD-79) e é conferido para todos a cada fronteira.
+* **Leitura classificada, fail-closed** (`LeituraDeCota`): por agente, a cota é lida na hora pelo leitor da AD-31 (uma
+  leitura por driver em cada fronteira). Sessão, semana e janelas adicionais são todas relevantes; qualquer uma no
+  limiar satura, e o agente só volta quando todas as saturadas reiniciam. Janela de sessão ou semana indisponível,
+  falha da consulta, leitura com mais de 5 min, percentual fora de 0–100 e reset vencido sem leitura nova são
+  **indeterminados**: nunca valem zero nem autorizam escrita.
+* **Decisão pura e determinística** (`DecisaoDeContinuidade.Decidir`): o ativo elegível continua (nunca volta ao
+  preferido só porque ele se recuperou); senão, o primeiro elegível na ordem assume, e havendo ativo é uma troca contada;
+  quem saiu por cota só volta abaixo de limiar − histerese; trocas esgotadas bloqueiam; ninguém elegível por cota
+  aguarda o reset mais próximo informado (ou a reconsulta), entre 1 min e 6 h; ninguém capaz de escrever falha o passo
+  como sem a política. Elegível = capaz (participante com escrita no snapshot, versão íntegra e igual à congelada,
+  escrita, `implementar`, modo de escrita e `ConfinamentoDeEscrita.Recusa` nula para o driver) **e** leitura disponível
+  **e** sem saturação registrada vigente.
+* **Erro real de limite vence a leitura.** Um turno que termina com erro classificado como limite
+  (`ErroDeLimiteDoProvedor`: 429, usage/rate limit, quota excedida; conservador, sem correspondência é falha comum)
+  registra a saturação do papel até o reset lido (se a leitura confirmar) ou até a reconsulta, e a continuidade troca ou
+  pausa sem esperar outra leitura (cota divergente).
+* **Fronteira segura e um escritor só.** A decisão acontece antes de qualquer worktree ou processo do passo de escrita
+  (implementar/corrigir) e, no erro real de limite, depois de a sessão ser encerrada. Durante o passo, a cota do ativo
+  é lida a cada intervalo da política, em processo efêmero: no limiar, só marca `troca pendente` (e avisa), nunca
+  interrompe o turno. `AvaliarAsync` lê cotas e worktree sem transação, com o heartbeat vivo; `AplicarAsync` grava sob
+  a posse do trabalho (AD-67), numa transação: estado, checkpoint, eventos, a etapa que continua e o trabalho dela. Se o
+  passo não segue com o mesmo papel, o trabalho atual termina na mesma transação; a etapa não iniciada vira `Ignorada`
+  e a interrompida `Falhou` (a execução, não), e a continuação é outra etapa do mesmo passo e rodada, com o papel que
+  assume e as mesmas dependências. Com fencing e um trabalho ativo por roteiro, dois implementadores nunca escrevem ao
+  mesmo tempo.
+* **Pausa durável sem consumir tentativas.** `AguardandoCota` é estado da continuidade (`continuidades_da_execucao`),
+  não da execução: a execução fica `Pendente` e o passo ganha um trabalho novo disponível no instante da reconsulta
+  (tentativas zeradas), então pausas longas nunca esgotam o limite da fila. As reservas `Pronta` saem da capacidade
+  (`AguardandoDecisao`, como no gate) e a continuação as readquire. A retomada é automática quando o trabalho volta a
+  ficar disponível; reconsulta sem recuperação não repete checkpoint nem aviso.
+* **Checkpoint de handoff imutável** (`checkpoints_de_continuidade`, trigger recusa UPDATE/DELETE): motivo, passo e
+  rodada, papéis de origem e destino, reserva, repositório, branch e SHA base, hash canônico e lista das alterações não
+  commitadas (relativas, sem conteúdo; até 200), leituras resumidas e a próxima ação. Sem transcript, saída do agente,
+  credencial nem diretório. Os agentes não commitam (AD-71), então o HEAD da branch é o SHA base e o hash das alterações
+  é o estado do trabalho. Quem continua recebe só esse resumo, com nomes de arquivo como literais JSON, e a mesma
+  worktree e branch (a do primeiro implementador).
+* **Revisão independente intacta.** A troca só alcança passos de escrita. O revisor continua o papel do roteiro, Codex
+  em revisão confinada somente leitura (AD-69/79); a política não o aceita como implementador e a troca não lhe dá
+  escrita.
+* **Reinício**: tudo está no ledger e na fila; outro boot reivindica o trabalho em espera e decide de novo com cotas
+  frescas. O objetivo segue a regra do roteiro (decisão B da AD-69).
+* **Consulta e avisos**: `/execucao E…` mostra política, ativo, trocas, troca pendente, pausa com o instante da
+  reconsulta e o último checkpoint; o dono recebe aviso de troca pendente, troca, pausa, retomada e bloqueio.
+
+Consequências:
+
+* com a política, cada passo de escrita lê a cota dos implementadores capazes (processos efêmeros sem custo de modelo,
+  AD-31) e, durante o passo, a do ativo a cada intervalo;
+* a leitura do Claude é experimental na CLI (AD-31): enquanto falhar, o Claude fica indeterminado e não recebe escrita;
+* uma troca no meio da implementação entrega trabalho parcial a outro agente: o prompt manda partir da worktree e a
+  revisão independente continua obrigatória antes de qualquer gate;
+* a branch da execução leva o handle do primeiro implementador;
+* sem ativação: aplicar a migration, compor o sandbox do Claude e ligar a orquestração continuam decisões
+  operacionais próprias.
+
+Código: `Dante.Domain/Grupos/{PoliticaDeContinuidade, ConfiguracaoDoGrupo, VersaoDoGrupo}.cs`,
+`Dante.Domain/Execucoes/{LeituraDeCota, DecisaoDeContinuidade, ContinuidadeDaExecucao, CheckpointDeContinuidade}.cs`,
+`Dante.Application/Execucoes/{IContinuidadeDoRoteiroAppService, ContinuidadeDoRoteiroAppService, ErroDeLimiteDoProvedor,
+RoteirosAppService}.cs`, `Dante.Application/Grupos/{ParticipacaoNoRoteiro, CadastroDeGruposAppService}.cs`,
+`Dante.Infrastructure/Modulos/Execucoes/{ContinuidadeDaExecucao*, CheckpointDeContinuidade*}.cs`, migration
+`ContinuidadePorCota`, `Dante.Worker/Execucoes/{ExecutorDeRoteirosDaFila, ExecucaoSobPosse}.cs`,
+`Dante.Worker/Telegram/{TelegramGrupos, TelegramExecucoes}.cs`. Testes: `ContinuidadePorCotaDominioTests`,
+`CadastroDeGruposAppServiceTests.ContinuidadeExigeImplementadoresCapazesEEntraNoHashDaVersao` e, contra PostgreSQL,
+`RoteiroPelaFilaEndToEndTests` (Claude → Codex na fronteira, Codex → Claude por erro real de limite, ambos saturados com
+retomada, retomada depois de reinício na mesma worktree e leitura indisponível).

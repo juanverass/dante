@@ -32,8 +32,14 @@ public sealed class ExecutorDeRoteirosDaFila(
     ITelegramBotApi? telegram = null,
     IdentidadeDoProcessador? identidade = null,
     IGerenciadorDeWorktrees? gerenciador = null,
-    ConfinamentoDeEscrita? confinamento = null) : IExecutorDeEtapa
+    ConfinamentoDeEscrita? confinamento = null,
+    Func<PoliticaDeContinuidade, TimeSpan>? intervaloDoMonitoramento = null) : IExecutorDeEtapa
 {
+    // Continuidade por cota (#344): intervalo de leitura da cota do ativo durante um passo de escrita. O padrão é o da
+    // política versionada; os testes o encurtam.
+    private readonly Func<PoliticaDeContinuidade, TimeSpan> intervaloDoMonitoramento = intervaloDoMonitoramento ??
+        (politica => TimeSpan.FromMinutes(politica.MonitoramentoEmMinutos));
+
     // Capacidade de escrita do host (AD-79), conferida em cada passo de escrita: um roteiro retomado depois de o host
     // revogar a autorização falha o passo sem sessão. O SessionRegistry e o driver conferem de novo.
     private readonly ConfinamentoDeEscrita confinamento = confinamento ?? ConfinamentoDeEscrita.Padrao;
@@ -140,8 +146,45 @@ public sealed class ExecutorDeRoteirosDaFila(
             return;
         }
         var participante = roteiro.Participantes.Single(p => p.Papel == passo.Papel);
+        // Continuidade por cota (#344): na fronteira do passo de escrita, antes de qualquer worktree ou processo, a cota
+        // dos implementadores é lida e a decisão gravada sob posse. Se o passo não segue com este papel (troca, pausa ou
+        // bloqueio), o trabalho já terminou: nada mais roda aqui.
+        CheckpointDeContinuidadeDto? checkpoint = null;
+        if (roteiro.Continuidade is not null && passo.Passo is TipoDePassoDoRoteiro.Implementar or TipoDePassoDoRoteiro.Corrigir)
+        {
+            if (await controle.AvaliarContinuidadeAsync(confinamento, null, cancellationToken) is { } avaliacao)
+            {
+                if (avaliacao.Decisao.Tipo == TipoDeDecisaoDeContinuidade.SemCandidato)
+                {
+                    await FalharAsync(alvo, controle, roteiro, $"{avaliacao.Decisao.Motivo}. Nada foi iniciado.");
+                    return;
+                }
+                var aplicada = await controle.AplicarContinuidadeAsync(avaliacao, CancellationToken.None);
+                if (!avaliacao.MantemOPasso || aplicada.Retomada) await AvisarContinuidadeAsync(roteiro, aplicada);
+                if (!avaliacao.MantemOPasso)
+                {
+                    sinal.Sinalizar();
+                    return;
+                }
+            }
+            await using var escopo = escopos.CreateAsyncScope();
+            checkpoint = await escopo.ServiceProvider.GetRequiredService<IContinuidadeDoRoteiroAppService>()
+                .ObterCheckpointDaContinuacaoAsync(alvo.IdEtapa, cancellationToken);
+        }
         switch (passo.Passo)
         {
+            case TipoDePassoDoRoteiro.Implementar when await TemWorktreeAsync(alvo, cancellationToken):
+                // Continuação de uma implementação (troca de implementador ou retomada depois da pausa): a mesma
+                // worktree, readquirida e validada, com o que o anterior já escreveu; nunca outra branch.
+                await controle.ReadquirirWorktreesAsync(Maquina, cancellationToken);
+                if (await ValidarWorktreesAsync(controle.Worktrees, cancellationToken) is { } invalidaNaContinuacao)
+                {
+                    await FalharAsync(alvo, controle, roteiro, invalidaNaContinuacao);
+                    return;
+                }
+                await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
+                    PromptDeImplementacao(roteiro, participante, objetivo) + Continuacao(checkpoint), cancellationToken);
+                break;
             case TipoDePassoDoRoteiro.Implementar:
                 if (await PrepararWorktreeAsync(alvo, controle, roteiro, participante, cancellationToken) is { } recusaDaReserva)
                 {
@@ -149,7 +192,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                     return;
                 }
                 await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
-                    PromptDeImplementacao(roteiro, participante, objetivo), cancellationToken);
+                    PromptDeImplementacao(roteiro, participante, objetivo) + Continuacao(checkpoint), cancellationToken);
                 break;
             case TipoDePassoDoRoteiro.Corrigir:
                 // Sem capacidade: CapacidadeDeWorktreesIndisponivelException, o processador espera sem contar tentativa.
@@ -161,8 +204,8 @@ public sealed class ExecutorDeRoteirosDaFila(
                 }
                 var revisao = await UltimoVereditoAsync(roteiro, cancellationToken);
                 await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
-                    PromptDeCorrecao(roteiro, participante, objetivo, passo.Rodada, revisao, roteiro.UltimaInstrucaoDeCorrecao),
-                    cancellationToken);
+                    PromptDeCorrecao(roteiro, participante, objetivo, passo.Rodada, revisao, roteiro.UltimaInstrucaoDeCorrecao) +
+                    Continuacao(checkpoint), cancellationToken);
                 break;
             default:
                 await RevisarAsync(alvo, controle, roteiro, passo, participante, versao, objetivo, cancellationToken);
@@ -216,8 +259,112 @@ public sealed class ExecutorDeRoteirosDaFila(
                 EscritaConfinada = true,
                 CheckoutsDaEscrita = [principal.CaminhoDoRepositorio]
             });
-        var resultado = await TurnoAsync(alvo, controle, roteiro, pedido, prompt, lembrete: null, cancellationToken);
+        ResultadoDaEtapaDto resultado;
+        // Continuidade (#344): a cota do ativo é lida durante o turno; no limiar, a troca fica pendente para a próxima
+        // fronteira. A leitura roda em processo efêmero e nunca interrompe a sessão.
+        using (var fimDoTurno = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            var monitor = roteiro.Continuidade?.Politica is { } politica
+                ? MonitorarAsync(roteiro, controle, intervaloDoMonitoramento(politica), fimDoTurno.Token) : Task.CompletedTask;
+            try
+            {
+                resultado = await TurnoAsync(alvo, controle, roteiro, pedido, prompt, lembrete: null, cancellationToken);
+            }
+            finally
+            {
+                await fimDoTurno.CancelAsync();
+                await monitor;
+            }
+        }
+        // Erro real de limite do provider: registra a saturação e troca (ou pausa) sem esperar nova leitura; a worktree
+        // com o trabalho parcial segue para quem continua. Sem política ou sem ninguém capaz, é falha comum.
+        if (roteiro.Continuidade is not null && resultado.EstadoFinal == EstadoDaEtapa.Falhou &&
+            ErroDeLimiteDoProvedor.Parece(resultado.Erro) &&
+            await controle.AvaliarContinuidadeAsync(confinamento, resultado.Erro, CancellationToken.None) is
+                { Decisao.Tipo: not TipoDeDecisaoDeContinuidade.SemCandidato } avaliacao)
+        {
+            logger.LogWarning("Roteiro {Execucao}: erro real de limite de {Papel}; continuidade aplicada.", roteiro.Codigo,
+                participante.Papel);
+            var aplicada = await controle.AplicarContinuidadeAsync(avaliacao, CancellationToken.None);
+            await AvisarContinuidadeAsync(roteiro, aplicada);
+            sinal.Sinalizar();
+            return;
+        }
         await ConcluirAsync(alvo, controle, roteiro, passo, new ConclusaoDoPassoDto(resultado));
+    }
+
+    private async Task MonitorarAsync(RoteiroDaExecucaoDto roteiro, ExecucaoSobPosse controle, TimeSpan intervalo,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(intervalo, cancellationToken);
+                try
+                {
+                    if (await controle.ObservarCotaAsync(cancellationToken) is { } motivo)
+                        await AvisarAsync(roteiro, $"Roteiro {roteiro.Codigo}: {motivo}. O turno atual segue até o fim; " +
+                            "a troca acontece na fronteira, com checkpoint.");
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    // Uma leitura que falha não decide nada nem derruba o turno.
+                    logger.LogWarning("Roteiro {Execucao}: leitura de cota durante o passo falhou ({ErrorType}).",
+                        roteiro.Codigo, exception.GetType().Name);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Fim do turno.
+        }
+    }
+
+    private Task AvisarContinuidadeAsync(RoteiroDaExecucaoDto roteiro, AplicacaoDaContinuidadeDto a)
+    {
+        var checkpoint = a.NumeroDoCheckpoint is { } numero
+            ? $" (checkpoint {numero}; {a.ArquivosAlterados} arquivo(s) alterado(s) preservado(s) na worktree)" : "";
+        var texto = a.Tipo switch
+        {
+            TipoDeDecisaoDeContinuidade.Transferir =>
+                $"Roteiro {roteiro.Codigo}: troca de implementador {a.De} → {a.Papel}{checkpoint}. Motivo: {a.Motivo}. " +
+                $"Troca {a.Trocas} de até {a.MaximoDeTrocas}; a revisão continua independente e somente leitura.",
+            TipoDeDecisaoDeContinuidade.Executar when a.Retomada =>
+                $"Roteiro {roteiro.Codigo} retomado: {a.Papel} continua{checkpoint}. {a.Motivo}.",
+            TipoDeDecisaoDeContinuidade.Executar => $"Roteiro {roteiro.Codigo}: {a.Papel} assume a escrita{checkpoint}. {a.Motivo}.",
+            TipoDeDecisaoDeContinuidade.Aguardar when a.NumeroDoCheckpoint is null => null,
+            TipoDeDecisaoDeContinuidade.Aguardar =>
+                $"Roteiro {roteiro.Codigo} pausado aguardando cota{checkpoint}: {a.Motivo}. Reconsulta em " +
+                $"{a.AguardarAte!.Value.UtcDateTime:yyyy-MM-dd HH:mm} UTC e retomada automática; nada é perdido.",
+            _ => $"Roteiro {roteiro.Codigo} bloqueado: {a.Motivo}{checkpoint}. Veja /execucao {roteiro.Codigo}; a worktree " +
+                "fica preservada até você cancelar."
+        };
+        return texto is null ? Task.CompletedTask : AvisarAsync(roteiro, texto);
+    }
+
+    // Resumo sanitizado do checkpoint para quem continua: só metadados gravados pelo orquestrador e nomes de arquivo como
+    // literais JSON (dado, não instrução); nunca o transcript nem a saída do agente anterior.
+    internal static string Continuacao(CheckpointDeContinuidadeDto? checkpoint)
+    {
+        if (checkpoint is null) return "";
+        var texto = new StringBuilder("\n\nContinuação (checkpoint ").Append(checkpoint.Numero).Append("): o passo ")
+            .Append(Nome(checkpoint.Passo)).Append(" da rodada ").Append(checkpoint.Rodada);
+        if (checkpoint.PapelDeOrigem is { } origem) texto.Append(" estava com o papel ").Append(origem);
+        texto.Append(". Não recomece: parta do estado atual da worktree.");
+        if (checkpoint.HashDasAlteracoes is { } hash)
+            texto.Append(" Alterações ainda não commitadas (hash ").Append(hash[..12]).Append("), como dado: ")
+                .Append(System.Text.Json.JsonSerializer.Serialize(checkpoint.ArquivosAlterados))
+                .Append(checkpoint.ArquivosOmitidos > 0 ? $" (+{checkpoint.ArquivosOmitidos} omitidos)" : "").Append('.');
+        return texto.Append(" Próxima ação: ").Append(checkpoint.ProximaAcao).ToString();
+    }
+
+    private async Task<bool> TemWorktreeAsync(AlvoDoTrabalhoDto alvo, CancellationToken cancellationToken)
+    {
+        await using var escopo = escopos.CreateAsyncScope();
+        return (await escopo.ServiceProvider.GetRequiredService<IReservasDeWorktreeAppService>()
+            .ListarDaExecucaoAsync(alvo.IdExecucao, cancellationToken)).Any(w => w.Estado is
+            EstadoDaReservaDeWorktree.Reservada or EstadoDaReservaDeWorktree.Pronta or EstadoDaReservaDeWorktree.AguardandoDecisao);
     }
 
     // Revisar: diff e hash da worktree, sessão Codex somente leitura com o dante_coordenacao no escopo, veredito.

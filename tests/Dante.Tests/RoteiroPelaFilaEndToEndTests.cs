@@ -414,6 +414,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         private ConfinamentoDeEscrita confinamentoDoCadastro = ConfinamentoDeEscrita.Padrao;
         private ConfinamentoDeEscrita confinamentoDaExecucao = ConfinamentoDeEscrita.Padrao;
         private FerramentasDeCoordenacao? coordenacao;
+        // #344: intervalo de leitura da cota durante o passo de escrita (o padrão da política é em minutos).
+        public Func<Dante.Domain.Grupos.PoliticaDeContinuidade, TimeSpan>? Monitoramento { get; set; }
 
         public ServiceProvider Provider { get; private set; } = null!;
         public IServiceScopeFactory Escopos => Provider.GetRequiredService<IServiceScopeFactory>();
@@ -467,7 +469,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             var delivery = new TelegramDeliveryService(Api, NullLogger<TelegramDeliveryService>.Instance);
             var gerenciador = Provider.GetRequiredService<IGerenciadorDeWorktrees>();
             ExecutorDeRoteirosDaFila Novo() => new(Escopos, () => Sessoes, Espelho, Sinal, NullLogger<ExecutorDeRoteirosDaFila>.Instance,
-                Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador, confinamentoDaExecucao);
+                Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador, confinamentoDaExecucao, Monitoramento);
             executorDoTelegram = Novo();
             executorDaFila = executorSeparado ? Novo() : executorDoTelegram;
             var runner = new Runner();
@@ -480,6 +482,21 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             await servico.StartAsync(CancellationToken.None);
             processador = new ProcessadorDaFila(Escopos, IdentidadeDoProcessador.DoProcessoAtual(), Rapidas, Sinal, [executorDaFila],
                 new MetricasDaFila(), NullLogger<ProcessadorDaFila>.Instance, worktrees: OpcoesDeWorktrees);
+            await processador.StartAsync(CancellationToken.None);
+        }
+
+        // #344: reinício do Worker. O processador e o executor do roteiro são substituídos por instâncias novas, de outro
+        // boot (sem nada em memória); o estado vem só do ledger.
+        public async Task ReiniciarProcessadorAsync()
+        {
+            await processador!.StopAsync(CancellationToken.None);
+            var gerenciador = Provider.GetRequiredService<IGerenciadorDeWorktrees>();
+            executorDaFila = new ExecutorDeRoteirosDaFila(Escopos, () => Sessoes, Espelho, Sinal,
+                NullLogger<ExecutorDeRoteirosDaFila>.Instance, Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador,
+                confinamentoDaExecucao, Monitoramento);
+            processador = new ProcessadorDaFila(Escopos, new IdentidadeDoProcessador(Environment.MachineName,
+                    Environment.ProcessId, Guid.NewGuid()), Rapidas, Sinal, [executorDaFila], new MetricasDaFila(),
+                NullLogger<ProcessadorDaFila>.Instance, worktrees: OpcoesDeWorktrees);
             await processador.StartAsync(CancellationToken.None);
         }
 

@@ -28,6 +28,8 @@ public sealed class VersaoDoGrupoDbMapping : EntidadeConfiguration<VersaoDoGrupo
             t.HasCheckConstraint("ck_versoes_de_grupo_coordenador",
                 $"(modo = {(int)ModoDeCoordenacao.Coordenador}) = (papel_do_coordenador IS NOT NULL) AND " +
                 $"(modo <> {(int)ModoDeCoordenacao.Coordenador} OR (cardinality(roteiro) = 0 AND rodadas_de_revisao_maximas = 0))");
+            t.HasCheckConstraint("ck_versoes_de_grupo_continuidade",
+                $"continuidade IS NULL OR modo = {(int)ModoDeCoordenacao.Roteiro}");
         });
         b.Property(x => x.IdGrupo).HasColumnName("id_grupo");
         b.Property(x => x.Numero).HasColumnName("numero");
@@ -42,6 +44,8 @@ public sealed class VersaoDoGrupoDbMapping : EntidadeConfiguration<VersaoDoGrupo
         b.Property(x => x.RepositoriosPermitidos).HasColumnName("repositorios_permitidos").HasColumnType("text[]")
             .HasConversion(x => x.ToArray(), x => Array.AsReadOnly(x), Comparador<string>());
         b.Property(x => x.DuracaoMaximaEmMinutos).HasColumnName("duracao_maxima_em_minutos");
+        // Continuidade por cota (#344): a forma canônica da política, só no Roteiro; o hash da versão a cobre.
+        b.Property(x => x.Continuidade).HasColumnName("continuidade").HasMaxLength(2000);
         b.Property(x => x.HashDaConfiguracao).HasColumnName("hash_da_configuracao")
             .HasMaxLength(VersaoDoGrupo.TamanhoDoHash).IsFixedLength();
         b.Property(x => x.IdDoAutor).HasColumnName("id_do_autor");

@@ -343,6 +343,7 @@ public sealed class TelegramExecucoes(IServiceScopeFactory escopos, ILogger<Tele
                 $"{p.Papel} = {p.Handle} v{p.NumeroDaVersao}{(p.PodeEscrever ? " (escrita)" : "")}"))
         };
         if (r.ObjetivoAlteradoPelaRedacao) linhas.Add("A tarefa foi protegida pela redação; o original não foi guardado.");
+        if (r.Continuidade is { } c) linhas.AddRange(Continuidade(c));
         linhas.Add("Passos: " + string.Join(" → ", r.Etapas.Select(e => $"{Passo(e.Passo)} r{e.Rodada} ({Estado(e.Estado)})")));
         if (r.PedidoPendente is { } pedido)
             linhas.Add($"Aguardando sua decisão sobre o resultado da rodada {pedido.Rodada} (hash {pedido.HashDoArtefato[..12]}):\n" +
@@ -353,6 +354,24 @@ public sealed class TelegramExecucoes(IServiceScopeFactory escopos, ILogger<Tele
         if (r.Estado == EstadoDaExecucao.AguardandoEntrada)
             linhas.Add($"Envie a tarefa de novo, sem credenciais: /execucao objetivo {r.Codigo} <tarefa>");
         return string.Join('\n', linhas);
+    }
+
+    // Continuidade por cota (#344): ativo, estado, pausa e o checkpoint mais recente; nada de transcript.
+    private static IEnumerable<string> Continuidade(ContinuidadeDoRoteiroDto c)
+    {
+        yield return $"Continuidade por cota: {string.Join(" → ", c.Politica.Implementadores)} (limiar " +
+            $"{c.Politica.LimiarPercentual}%); ativo: {c.PapelAtivo ?? "nenhum ainda"}; trocas: {c.Trocas} de até " +
+            $"{c.Politica.MaximoDeTrocas}" + (c.TrocaPendente ? "; troca pendente para a próxima fronteira" : "");
+        if (c.Estado == EstadoDaContinuidade.AguardandoCota && c.AguardandoAte is { } ate)
+            yield return $"Pausado aguardando cota; reconsulta em {Instante(ate)}. Motivo: {c.Motivo}";
+        else if (c.Estado == EstadoDaContinuidade.Bloqueada)
+            yield return $"Continuidade bloqueada: {c.Motivo}";
+        else if (c.Motivo is { Length: > 0 } motivo)
+            yield return $"Última decisão: {motivo}";
+        if (c.UltimoCheckpoint is { } k)
+            yield return $"Checkpoint {k.Numero} ({k.Motivo}): {Passo(k.Passo)} r{k.Rodada}, " +
+                $"{k.PapelDeOrigem ?? "—"} → {k.PapelDeDestino ?? "pausa"}; branch {k.Branch ?? "—"}; " +
+                $"{k.ArquivosAlterados.Count + k.ArquivosOmitidos} arquivo(s) alterado(s); próxima ação: {k.ProximaAcao}";
     }
 
     private static string Passo(Dante.Domain.Grupos.TipoDePassoDoRoteiro passo) => passo switch

@@ -308,7 +308,8 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   AD-80), também sem ativação, e o ambiente dos agentes por allowlist explícita, com as credenciais do Worker
   reservadas (#348, PR #349, AD-81), e as mutações no GitHub pelo gateway da AD-72 (#350, PR #351, AD-82). O pedido
   das mutações pelo dono no Telegram, o consumidor da aprovada e a transição para `status:review` (#352, AD-83) estão
-  em revisão, sem ativação. A credencial da App no host, a esteira como solicitante, CI de PR automático e merge
+  integrados, sem ativação. A continuidade por cota bidirecional nos passos de escrita do roteiro (#344, AD-84) está em
+  revisão, sem ativação. A credencial da App no host, a esteira como solicitante, CI de PR automático e merge
   automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
@@ -812,6 +813,19 @@ imutável, idempotente, sem credencial. Sem veredito, um lembrete e depois falha
 pessoa decide no `/execucao`. Um repositório por roteiro (vinculados recusados). Evidência opt-in com o Codex real num
 turno real (modelo de teste local): arquivos fora da worktree não existem no sandbox, escalonamento e escrita são
 negados, e o veredito chega pela ferramenta. Migration `VereditosDeRevisao` não aplicada no banco canônico.
+
+## Continuidade por cota do roteiro (#344, AD-84)
+
+Um grupo Roteiro pode declarar `continuidade=<papel>,<papel>[,…] [limiar=98]`: os papéis com escrita, em ordem de
+preferência, que podem executar implementar e corrigir. Na fronteira de cada passo de escrita, o executor lê a cota de
+cada implementador capaz (AD-31) e decide de forma determinística, a mesma regra para Claude e Codex: o ativo continua
+abaixo do limiar; no limiar (qualquer janela) ou com erro real de limite, o próximo elegível assume a mesma worktree a
+partir de um checkpoint imutável (arquivos alterados, branch, SHA base, hash, próxima ação); sem ninguém elegível, o
+roteiro pausa sem processo e sem consumir tentativas até o reset informado ou a reconsulta, e retoma sozinho, inclusive
+depois de um reinício. Leitura indisponível nunca autoriza escrita; histerese e um máximo de trocas evitam alternância
+sem fim. Durante o passo, a leitura só marca a troca para a próxima fronteira. A revisão continua de outro papel,
+somente leitura. `/execucao E…` mostra o ativo, a pausa e o último checkpoint. Migration `ContinuidadePorCota` não
+aplicada no banco canônico; nada é ativado.
 
 ## Delegação rastreada (#309, AD-70 — domínio, persistência, Application, fila e executor)
 

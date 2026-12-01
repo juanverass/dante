@@ -820,6 +820,28 @@ numa worktree exclusiva; o revisor enxerga só essa worktree (o resto do disco, 
 existem para ele), sem escrita nem rede, e registra o veredito pela ferramenta do D.A.N.T.E. (texto livre não conta); o corretor ajusta a mesma worktree. Nenhum agente faz commit, push,
 PR ou merge. Por enquanto, um repositório por roteiro (sem repositórios vinculados).
 
+### Continuidade por cota (#344)
+
+Um grupo pode ter mais de um implementador e trocar entre eles pela cota da assinatura, nos dois sentidos, sem ação
+manual. A ordem é a preferência (aqui Claude primeiro); a regra é a mesma para qualquer agente:
+
+```text
+/grupo criar engenharia roteiro=implementar:impl-claude,revisar:rev,corrigir:impl-claude,aprovar rodadas=2 repos=@dante continuidade=impl-claude,impl-codex limiar=98
+impl-claude=claude-dev escrita
+impl-codex=codex-dev escrita
+rev=codex-rev: revisa o diff
+/grupo editar engenharia continuidade=impl-codex,impl-claude   inverte a preferência (nova versão)
+/grupo editar engenharia continuidade=nenhuma                  remove a política (tire o alternativo dos participantes)
+```
+
+Antes de cada passo de escrita, a cota de cada implementador é lida na hora (como no `/uso`). Se o ativo estiver em 98%
+ou mais em qualquer janela, ou se a CLI devolver erro real de limite, o próximo elegível assume a **mesma worktree** a
+partir de um checkpoint (arquivos alterados, branch, próxima ação), sem recomeçar e sem duas sessões escrevendo ao
+mesmo tempo. Durante um passo, a leitura só marca a troca para o fim do turno. Com todos saturados (ou sem leitura
+confiável), o roteiro pausa sem gastar tentativas e retoma sozinho no reset informado ou na reconsulta, inclusive
+depois de reiniciar o serviço. Só troca para quem pode escrever neste host (escrita, capacidade, sandbox e autorização);
+o revisor continua outro papel, somente leitura. `/execucao E…` mostra o ativo, a pausa e o último checkpoint.
+
 Quando um roteiro chega à aprovação humana, `/execucao E…` mostra o resultado a decidir com o hash dele, e a decisão
 é sua, uma vez só:
 

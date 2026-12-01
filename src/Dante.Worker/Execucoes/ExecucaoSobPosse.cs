@@ -121,6 +121,37 @@ public sealed class ExecucaoSobPosse
         return avanco;
     }
 
+    // Continuidade por cota (#344): avaliação sem transação (cotas e worktree), com o heartbeat vivo.
+    internal async Task<AvaliacaoDaContinuidadeDto?> AvaliarContinuidadeAsync(Dante.Application.Agentes.ConfinamentoDeEscrita
+        confinamento, string? erroDeLimite, CancellationToken cancellationToken)
+    {
+        await using var escopo = escopos.CreateAsyncScope();
+        return await escopo.ServiceProvider.GetRequiredService<IContinuidadeDoRoteiroAppService>()
+            .AvaliarAsync(Alvo.IdEtapa, confinamento, erroDeLimite, cancellationToken);
+    }
+
+    // Continuidade (#344): grava a decisão sob posse. Se o passo não segue com o mesmo papel, o trabalho termina na
+    // mesma transação (a continuação ganha trabalho próprio) e o heartbeat para antes.
+    internal async Task<AplicacaoDaContinuidadeDto> AplicarContinuidadeAsync(AvaliacaoDaContinuidadeDto avaliacao,
+        CancellationToken cancellationToken)
+    {
+        if (Concluida) throw new InvalidOperationException("Etapa já concluída.");
+        if (!avaliacao.MantemOPasso) await pararHeartbeat();
+        await using var escopo = escopos.CreateAsyncScope();
+        var aplicada = await escopo.ServiceProvider.GetRequiredService<IContinuidadeDoRoteiroAppService>()
+            .AplicarAsync(posse, avaliacao, cancellationToken);
+        if (!avaliacao.MantemOPasso) Concluida = true;
+        return aplicada;
+    }
+
+    // Continuidade (#344): leitura da cota do ativo durante o passo; só marca a troca pendente, nunca interrompe.
+    internal async Task<string?> ObservarCotaAsync(CancellationToken cancellationToken)
+    {
+        await using var escopo = escopos.CreateAsyncScope();
+        return await escopo.ServiceProvider.GetRequiredService<IContinuidadeDoRoteiroAppService>()
+            .ObservarAsync(posse, Alvo.IdEtapa, cancellationToken);
+    }
+
     // Roteiro (#308): a execução passa a aguardar um objetivo sanitizado e o trabalho termina, sem iniciar a etapa.
     internal async Task SolicitarObjetivoAsync(CancellationToken cancellationToken)
     {

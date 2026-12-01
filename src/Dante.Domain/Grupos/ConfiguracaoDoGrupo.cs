@@ -15,11 +15,13 @@ namespace Dante.Domain.Grupos;
 // Modo Coordenador (AD-75, #310): sem roteiro; um participante é o coordenador (papel indicado) e nenhum participante
 // escreve, porque escrita em grupo coordenado depende do gateway de aprovação (#311). O JSON canônico do modo Roteiro
 // continua byte a byte o do formato 1 (os hashes gravados antes continuam valendo); só o modo Coordenador usa o formato
-// 2, com o papel do coordenador.
+// 2, com o papel do coordenador. A continuidade por cota (#344) é opcional e só do Roteiro: sem ela, o JSON continua o
+// do formato 1; com ela, o formato 3 acrescenta a política (implementadores em ordem de preferência e limites).
 public sealed class ConfiguracaoDoGrupo
 {
     public const int VersaoDoFormato = 1;
     public const int VersaoDoFormatoComCoordenador = 2;
+    public const int VersaoDoFormatoComContinuidade = 3;
     public const int MinimoDeParticipantesCoordenados = 2;
     public const int MaximoDeParticipantes = 10;
     public const int TamanhoMaximoDoPapel = 31;
@@ -31,9 +33,10 @@ public sealed class ConfiguracaoDoGrupo
     private static readonly Regex FormatoDoPapel = new("^[a-z][a-z0-9-]{1,30}$", RegexOptions.CultureInvariant);
     private static readonly Regex FormatoDoAlias = new("^@[a-z][a-z0-9_]*$", RegexOptions.CultureInvariant);
 
-    // papelDoCoordenador: obrigatório no modo Coordenador e proibido no Roteiro.
+    // papelDoCoordenador: obrigatório no modo Coordenador e proibido no Roteiro. continuidade: opcional, só no Roteiro.
     public ConfiguracaoDoGrupo(ModoDeCoordenacao modo, IEnumerable<ParticipanteDoGrupo> participantes,
-        IEnumerable<PassoDoRoteiro> roteiro, PoliticaDoGrupo politica, string? papelDoCoordenador = null)
+        IEnumerable<PassoDoRoteiro> roteiro, PoliticaDoGrupo politica, string? papelDoCoordenador = null,
+        PoliticaDeContinuidade? continuidade = null)
     {
         if (!Enum.IsDefined(modo)) throw new ArgumentOutOfRangeException(nameof(modo), "Modo de coordenação inválido.");
         ArgumentNullException.ThrowIfNull(participantes);
@@ -47,9 +50,13 @@ public sealed class ConfiguracaoDoGrupo
                 throw new ArgumentException("O roteiro não tem coordenador.", nameof(papelDoCoordenador));
             Roteiro = NormalizarRoteiro(roteiro);
             Politica = NormalizarPolitica(politica);
+            Continuidade = continuidade is null ? null : ValidarContinuidade(PoliticaDeContinuidade.Normalizar(continuidade));
             ValidarRoteiroContraParticipantes();
             return;
         }
+        if (continuidade is not null)
+            throw new ArgumentException("A continuidade por cota é do roteiro: o modo coordenador não escreve.",
+                nameof(continuidade));
         if (roteiro.Any()) throw new ArgumentException("O modo coordenador não tem roteiro fixo.", nameof(roteiro));
         Roteiro = [];
         PapelDoCoordenador = ValidarCoordenacao(Participantes, papelDoCoordenador);
@@ -62,6 +69,8 @@ public sealed class ConfiguracaoDoGrupo
     public PoliticaDoGrupo Politica { get; }
     // Papel do participante que coordena (modo Coordenador); nulo no Roteiro.
     public string? PapelDoCoordenador { get; }
+    // Continuidade por cota dos passos de escrita (#344); nula = o papel do roteiro executa sempre, como antes.
+    public PoliticaDeContinuidade? Continuidade { get; }
 
     public bool TemCorrecao => Roteiro.Any(passo => passo.Tipo == TipoDePassoDoRoteiro.Corrigir);
 
@@ -91,7 +100,13 @@ public sealed class ConfiguracaoDoGrupo
         using (var json = new Utf8JsonWriter(buffer))
         {
             json.WriteStartObject();
-            if (PapelDoCoordenador is null)
+            if (Continuidade is not null)
+            {
+                json.WriteString("formato", VersaoDoFormatoComContinuidade.ToString(CultureInfo.InvariantCulture));
+                json.WritePropertyName("continuidade");
+                Continuidade.Escrever(json);
+            }
+            else if (PapelDoCoordenador is null)
                 json.WriteString("formato", VersaoDoFormato.ToString(CultureInfo.InvariantCulture));
             else
             {
@@ -264,15 +279,37 @@ public sealed class ConfiguracaoDoGrupo
                 throw new ArgumentException(
                     $"O papel {participante.Papel} revisa e não pode ter escrita no grupo.", nameof(Roteiro));
         }
-        // Implementar exige escrita e revisar a recusa: os dois nunca caem no mesmo papel.
+        // Implementar exige escrita e revisar a recusa: os dois nunca caem no mesmo papel. Um implementador da
+        // continuidade executa os passos de escrita quando é o ativo.
         foreach (var participante in Participantes)
         {
-            var executa = false;
+            var executa = Continuidade?.Implementa(participante.Papel) ?? false;
             foreach (var passo in Roteiro) executa |= passo.Papel == participante.Papel;
             if (!executa)
                 throw new ArgumentException($"O papel {participante.Papel} não executa nenhum passo do roteiro.",
                     nameof(Roteiro));
         }
+    }
+
+    // Implementadores da continuidade: participantes com escrita (nunca o revisor, que não escreve), e os papéis que o
+    // roteiro põe em implementar e corrigir estão entre eles.
+    private PoliticaDeContinuidade ValidarContinuidade(PoliticaDeContinuidade continuidade)
+    {
+        foreach (var papel in continuidade.Implementadores)
+        {
+            var participante = DoPapel(Participantes, papel)
+                ?? throw new ArgumentException($"A continuidade usa o papel {papel}, que não está no grupo.",
+                    nameof(continuidade));
+            if (!participante.PodeEscrever)
+                throw new ArgumentException(
+                    $"O papel {papel} está na continuidade e precisa de escrita no grupo (o revisor nunca implementa).",
+                    nameof(continuidade));
+        }
+        foreach (var passo in Roteiro)
+            if (passo.Escreve && !continuidade.Implementa(passo.Papel))
+                throw new ArgumentException(
+                    $"O papel {passo.Papel} executa {Nome(passo.Tipo)} e precisa estar na continuidade.", nameof(continuidade));
+        return continuidade;
     }
 
     private static string? NormalizarTexto(string? valor)

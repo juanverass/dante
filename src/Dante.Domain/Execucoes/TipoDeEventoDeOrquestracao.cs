@@ -45,5 +45,12 @@ public enum TipoDeEventoDeOrquestracao
     // e os motivos com a referência; nunca o conteúdo. Contado por etapa de síntese: é a correção única do ledger.
     SinteseRecusada,
     // A síntese validada foi gravada. Dados: o hash (12) e as quantidades de conclusões, divergências e inconclusivos.
-    SinteseRegistrada
+    SinteseRegistrada,
+    // Continuidade por cota de um Roteiro (#344). Dados: papéis, número do checkpoint, motivo curto e o instante da
+    // reconsulta; nunca transcript, saída do agente nem conteúdo da worktree.
+    TrocaDeImplementadorPendente,
+    ImplementadorTransferido,
+    AguardandoCota,
+    ContinuidadeRetomada,
+    ContinuidadeBloqueada
 }

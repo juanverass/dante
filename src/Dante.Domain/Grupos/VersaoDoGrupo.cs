@@ -32,6 +32,7 @@ public sealed class VersaoDoGrupo : EntidadeBase
         ParalelismoMaximo = configuracao.Politica.ParalelismoMaximo;
         RepositoriosPermitidos = configuracao.Politica.RepositoriosPermitidos!;
         DuracaoMaximaEmMinutos = configuracao.Politica.DuracaoMaximaEmMinutos;
+        Continuidade = configuracao.Continuidade?.Json();
         HashDaConfiguracao = configuracao.Hash();
         IdDoAutor = idDoAutor;
         CriadaEm = criadaEm;
@@ -48,6 +49,8 @@ public sealed class VersaoDoGrupo : EntidadeBase
     public int ParalelismoMaximo { get; private set; }
     public IReadOnlyList<string> RepositoriosPermitidos { get; private set; } = [];
     public int? DuracaoMaximaEmMinutos { get; private set; }
+    // Continuidade por cota (#344) na forma canônica gravada; nula sem a política.
+    public string? Continuidade { get; private set; }
     public string HashDaConfiguracao { get; private set; } = "";
     // Pessoa (id no canal) que criou esta versão.
     public long IdDoAutor { get; private set; }
@@ -63,9 +66,11 @@ public sealed class VersaoDoGrupo : EntidadeBase
             {
                 return new ConfiguracaoDoGrupo(Modo, participantes.Select(item => item.Participante), Roteiro,
                     new PoliticaDoGrupo(RodadasDeRevisaoMaximas, ParalelismoMaximo, RepositoriosPermitidos,
-                        DuracaoMaximaEmMinutos), PapelDoCoordenador);
+                        DuracaoMaximaEmMinutos), PapelDoCoordenador,
+                    Continuidade is null ? null : PoliticaDeContinuidade.Ler(Continuidade));
             }
-            catch (ArgumentException)
+            catch (Exception exception) when (exception is ArgumentException or System.Text.Json.JsonException or
+                                                  InvalidOperationException or KeyNotFoundException or FormatException)
             {
                 return null;
             }

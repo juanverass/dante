@@ -54,6 +54,48 @@ public sealed class CadastroDeGruposAppServiceTests : IDisposable
         }, 1));
     }
 
+    // #344: continuidade por cota no cadastro. O alternativo precisa de implementar e modo de escrita; o confinamento do
+    // host é exigido de quem o roteiro põe em implementar (aqui o Codex), não do alternativo (Claude sem autorização é
+    // pulado em cada fronteira). O revisor nunca entra. A edição herda, troca a ordem (nova versão) ou remove a política.
+    [Fact]
+    public async Task ContinuidadeExigeImplementadoresCapazesEEntraNoHashDaVersao()
+    {
+        await CriarAgentesAsync(agentes);
+        await agentes.CriarAsync(new NovoAgenteDto("claude-dev", new ConfiguracaoDoAgenteDto
+        {
+            Driver = AgentKind.Claude, Modelo = "opus", PodeEscrever = true, PerfilPadrao = AgentPermissionProfile.Auto,
+            PerfilMaximo = AgentPermissionProfile.Auto, Capacidades = [CapacidadeDoAgente.Implementar], Repositorios = ["@dante"]
+        }, 1));
+        await agentes.CriarAsync(new NovoAgenteDto("claude-leitor", new ConfiguracaoDoAgenteDto
+        {
+            Driver = AgentKind.Claude, Modelo = "opus", PodeEscrever = true, PerfilPadrao = AgentPermissionProfile.Auto,
+            PerfilMaximo = AgentPermissionProfile.Auto, Capacidades = [CapacidadeDoAgente.Pesquisar], Repositorios = ["@dante"]
+        }, 1));
+        ConfiguracaoDoGrupoDto Com(string alternativo, params string[] ordem) => Configuracao() with
+        {
+            Participantes = [.. Configuracao().Participantes, new("alt", alternativo, true)],
+            Continuidade = new PoliticaDeContinuidade(ordem)
+        };
+        Assert.Contains("capacidade implementar", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            cadastro.CriarAsync(new NovoGrupoDto("sem-capacidade", Com("claude-leitor", "dev", "alt"), 1)))).Message);
+        Assert.Contains("precisa de escrita", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            cadastro.CriarAsync(new NovoGrupoDto("com-revisor", Com("claude-dev", "dev", "rev"), 1)))).Message);
+        var criado = await cadastro.CriarAsync(new NovoGrupoDto("eng", Com("claude-dev", "alt", "dev"), 1));
+        Assert.Equal(["alt", "dev"], criado.VersaoAtual!.Configuracao!.Continuidade!.Implementadores);
+        var invertido = await cadastro.EditarAsync("eng", new AlteracaoDoGrupoDto { Continuidade = new PoliticaDeContinuidade(["dev", "alt"]) }, 1);
+        Assert.Equal(2, invertido.NumeroDaVersaoAtual);
+        Assert.NotEqual(criado.VersaoAtual.HashDaConfiguracao, invertido.VersaoAtual!.HashDaConfiguracao);
+        var herdado = await cadastro.EditarAsync("eng", new AlteracaoDoGrupoDto { RodadasDeRevisaoMaximas = 1 }, 1);
+        Assert.Equal(["dev", "alt"], herdado.VersaoAtual!.Configuracao!.Continuidade!.Implementadores);
+        // Sem a política, o alternativo não executa nenhum passo: remover exige tirá-lo dos participantes.
+        await Assert.ThrowsAsync<ArgumentException>(() => cadastro.EditarAsync("eng", new AlteracaoDoGrupoDto { SemContinuidade = true }, 1));
+        var removido = await cadastro.EditarAsync("eng", new AlteracaoDoGrupoDto
+        {
+            SemContinuidade = true, Participantes = Configuracao().Participantes
+        }, 1);
+        Assert.Null(removido.VersaoAtual!.Configuracao!.Continuidade);
+    }
+
     [Fact]
     public async Task CriaGrupoComV1NaoAtivadaEConsultaComHandles()
     {
