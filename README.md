@@ -128,7 +128,12 @@ O D.A.N.T.E. resolve o alias de forma determinística e inicia o agente diretame
 
 O D.A.N.T.E. **não exige uma API key da OpenAI ou Anthropic**.
 
-Você pode utilizar a autenticação já existente da CLI, inclusive quando ela estiver associada à sua conta/assinatura. Se `OPENAI_API_KEY` ou `ANTHROPIC_API_KEY` existirem no ambiente, o D.A.N.T.E. preserva essas variáveis para a CLI, mas elas são opcionais.
+Você pode utilizar a autenticação já existente da CLI, inclusive quando ela estiver associada à sua conta/assinatura. Se `OPENAI_API_KEY` ou `ANTHROPIC_API_KEY` existirem no ambiente, o D.A.N.T.E. preserva cada uma só para a CLI do respectivo provedor (`ANTHROPIC_API_KEY` para o Claude, `OPENAI_API_KEY` para o Codex), mas elas são opcionais.
+
+Os agentes nunca herdam o ambiente inteiro do Worker, em nenhum modo (AD-81): recebem só localização, temporários, os
+diretórios de configuração das CLIs (`HOME`, `XDG_*`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`), certificados, proxies sem
+credencial e as variáveis do repositório. Credenciais do Worker (Telegram, banco, CI, GitHub App, `GITHUB_TOKEN`,
+`GH_TOKEN` e toda variável referenciada como `secret://host/NOME`) nunca chegam a eles.
 
 Antes de iniciar o Worker, confirme que as CLIs funcionam diretamente no mesmo usuário/ambiente em que o D.A.N.T.E. será executado.
 
@@ -573,6 +578,18 @@ Os valores não são exibidos.
 ```
 
 Jobs que utilizam bindings sensíveis não retornam a saída do agente pelo Telegram, reduzindo o risco de um segredo aparecer acidentalmente na resposta.
+
+## O que o agente recebe e o que é reservado
+
+Fora as variáveis cadastradas aqui, o agente só recebe do host a allowlist da AD-81 (localização, temporários,
+diretórios de login das CLIs, certificados e proxies sem credencial). Uma variável do host que um projeto precise —
+inclusive `SSH_AUTH_SOCK` para `git push` por SSH — tem de ser cadastrada com `env set` ou `env bind`.
+
+Nomes reservados ao Worker são recusados em `env set` e `env bind`, como nome no agente ou como variável do host:
+`DANTE_GITHUB_APP*`, `DANTE_CI_*`, `DANTE_BRAIN*`, `DANTE_GOOGLE*`, `DANTE_COORDENACAO*`, `Telegram__*`,
+`TELEGRAM_*`, `ConnectionStrings__Dante`, `IntegracaoDeCi__*`, `IntegracaoDeCodigo__*`, `GITHUB_*`, `GH_*`, `PG*`
+e toda variável que a configuração do host referencia como `secret://host/NOME`. Se um valor cadastrado contiver a
+credencial reservada de outra variável do host, o agente não é iniciado.
 
 ---
 

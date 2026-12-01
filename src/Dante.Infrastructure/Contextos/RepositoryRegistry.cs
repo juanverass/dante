@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Dante.Application.Contextos;
+using Dante.Infrastructure.Agentes;
 
 namespace Dante.Infrastructure.Contextos;
 
@@ -189,6 +190,7 @@ public sealed class RepositoryRegistry : ICatalogoDeRepositorios
     public RepositoryDefinition SetLiteral(string alias, string key, string value)
     {
         ValidateEnvironmentName(key);
+        RejectReservedHostVariable(key);
         if (SensitiveNamePattern.IsMatch(key))
             throw new ArgumentException("Use /repo env bind para variáveis sensíveis.", nameof(key));
         if (string.IsNullOrWhiteSpace(value))
@@ -233,16 +235,18 @@ public sealed class RepositoryRegistry : ICatalogoDeRepositorios
         {
             if (entry.HostVariable is not null)
             {
-                if (Dante.Application.IntegracaoDeCodigo.ConexaoDeCodigo.VariavelReservada(entry.HostVariable)
-                    || Dante.Application.IntegracaoDeCodigo.ConexaoDeCodigo.VariavelReservada(entry.Key))
+                if (PoliticaDeAmbienteDosAgentes.Reservada(entry.HostVariable)
+                    || PoliticaDeAmbienteDosAgentes.Reservada(entry.Key))
                     throw new InvalidOperationException(
-                        $"Variável do host {entry.HostVariable} guarda a credencial do GitHub do host e nunca vai para agentes.");
+                        $"Variável do host {entry.HostVariable} é reservada ao Worker e nunca vai para agentes.");
                 var value = System.Environment.GetEnvironmentVariable(entry.HostVariable);
                 if (value is null)
                     throw new InvalidOperationException($"Variável do host {entry.HostVariable} não está configurada.");
                 values[entry.Key] = value;
                 hasSecrets = true;
             }
+            else if (PoliticaDeAmbienteDosAgentes.Reservada(entry.Key))
+                throw new InvalidOperationException($"Variável {entry.Key} é reservada ao Worker e nunca vai para agentes.");
             else values[entry.Key] = entry.LiteralValue ?? string.Empty;
         }
         return new ResolvedRepositoryEnvironment(values, hasSecrets);
@@ -267,13 +271,14 @@ public sealed class RepositoryRegistry : ICatalogoDeRepositorios
     private RepositoryDefinition RequireRepository(string alias) => repositories.TryGetValue(alias, out var repository)
         ? repository : throw new ArgumentException("Repositório não cadastrado.", nameof(alias));
 
-    // A credencial da GitHub App da porta de código (#346) é só do Worker: nenhum binding a entrega a um agente, nem um
-    // catálogo editado à mão (conferido também na resolução).
+    // Variáveis reservadas ao Worker (#346, #348: GitHub App, CI, D.A.N.T.E., Telegram, banco e toda referência
+    // secret://host/ da configuração) não entram por binding nem literal; conferido também na resolução, para um catálogo
+    // editado à mão, e no lançamento.
     private static void RejectReservedHostVariable(string name)
     {
-        if (Dante.Application.IntegracaoDeCodigo.ConexaoDeCodigo.VariavelReservada(name))
-            throw new ArgumentException("Variáveis DANTE_GITHUB_APP_* guardam a credencial do GitHub do host e nunca vão para agentes.",
-                nameof(name));
+        if (PoliticaDeAmbienteDosAgentes.Reservada(name))
+            throw new ArgumentException($"A variável {name} é reservada ao host (credenciais do D.A.N.T.E., CI, GitHub, " +
+                "Telegram ou banco) e nunca vai para agentes.", nameof(name));
     }
 
     private static void ValidateEnvironmentName(string name)

@@ -587,9 +587,10 @@ public sealed class InteractiveAgentProcessTests
     }
 
     [Fact]
-    public async Task GeneralProcessDoesNotInheritProjectEnvironment()
+    public async Task NoInteractiveModeInheritsTheWorkerEnvironment()
     {
-        const string name = "DANTE_INTERACTIVE_SECRET_TEST";
+        // #348: o Repository Mode sem bindings também não herda o ambiente do Worker.
+        const string name = "PROJETO_INTERATIVO_SEM_BINDING_TEST";
         var previous = Environment.GetEnvironmentVariable(name);
         Environment.SetEnvironmentVariable(name, "project-value");
         try
@@ -598,7 +599,7 @@ public sealed class InteractiveAgentProcessTests
             await using var ordinary = await launcher.StartAsync(Request("env-until-eof", name));
             await using var general = await launcher.StartAsync(Request("env-until-eof", name) with { IsGeneral = true });
 
-            Assert.Equal("project-value", await NextStdoutAsync(ordinary));
+            Assert.Equal("<unset>", await NextStdoutAsync(ordinary));
             Assert.Equal("<unset>", await NextStdoutAsync(general));
             // São sessões interativas: a fixture mantém o principal vivo até a observação e o EOF.
             await ordinary.CloseInputAsync();

@@ -129,6 +129,9 @@ bindings omitem a saída do agente no Telegram. Variáveis com nome de aparênci
 
 Por quê: segredos nunca trafegam pelo Telegram nem ficam em arquivo do D.A.N.T.E.
 
+Complementada pela AD-81 (#348): o binding é a única forma de acrescentar variáveis ao ambiente do agente, e nomes
+reservados ao Worker não podem ser vinculados.
+
 Código: `Dante.Infrastructure/Contextos/RepositoryRegistry.cs`; testes em `RepositoryRegistryTests` e
 `TelegramRepositoryCommandTests`.
 
@@ -4058,7 +4061,9 @@ Decisão:
   fallback para `gh`, `GITHUB_TOKEN`, `GH_TOKEN` ou token pessoal: a referência só aceita o prefixo reservado.
 * **A credencial nunca chega a um agente**: o lançamento de Claude e Codex remove `DANTE_GITHUB_APP*` do ambiente,
   herdado ou passado, e o cadastro recusa o binding dessa variável, também na resolução de um catálogo editado à mão.
-  Era necessário porque, em Repository Mode sem ambiente cadastrado, o agente herda o ambiente inteiro do Worker.
+  Era necessário porque, em Repository Mode sem ambiente cadastrado, o agente herdava o ambiente inteiro do Worker.
+  *Ampliado pela AD-81 (#348)*: a herança integral deixou de existir em todo modo, e a reserva cobre também a
+  credencial de CI e as demais credenciais do Worker.
 * **Política da esteira em arquivo do host** (`PoliticasDaEsteiraEmArquivo`, `~/.dante/esteira/<alias>.json`), lida a
   cada seleção, com o SHA-256 dos bytes. É recusada dentro de repositório cadastrado ou de checkout/worktree (`.git` num
   ancestral), por link simbólico, com campo desconhecido ou repetido, ou abaixo dos mínimos. Os gates da Epic são fixos
@@ -4100,3 +4105,76 @@ Código: `Dante.Application/IntegracaoDeCodigo/{Contratos, Portas, CasosDeUso, V
 `Dante.Infrastructure/IntegracaoDeCodigo/*`, `Dante.Infrastructure/Composicao/IntegracaoDeCodigoServiceCollectionExtensions.cs`,
 `Dante.Infrastructure/Agentes/AgentProcessStartInfo.cs`, `Dante.Infrastructure/Contextos/RepositoryRegistry.cs`. Testes:
 `ProvedorDeCodigoGitHubTests`, `IntegracaoDeCodigoTests`, `AgentProcessExecutorTests` (ambiente dos agentes).
+
+## AD-81 — Ambiente dos agentes por allowlist explícita em todo modo; credenciais do Worker reservadas (#348)
+
+Status: vigente (Epic #334, bloqueador de ativação da esteira). Amplia AD-10 e AD-80; não muda AD-63, AD-78 nem AD-79.
+
+Contexto: a revisão da #346 (PR #347) encontrou que, em Repository Mode **sem bindings**, Claude e Codex herdavam o
+ambiente inteiro do Worker, só com uma lista de exclusão (banco, Google, Brain, `DANTE_GITHUB_APP_*`). A credencial de
+CI da AD-76 é uma variável de nome livre (`secret://host/NOME`) e passava; no homelab, `Telegram__BotToken`,
+`SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` e `GPG_AGENT_INFO` também passavam. General Mode e Repository Mode com
+bindings já usavam uma allowlist, e o sandbox de SO (AD-78) já não herdava nada. Lista de exclusão não fecha nome
+novo: qualquer credencial acrescentada ao host vazava por padrão.
+
+Decisão (`PoliticaDeAmbienteDosAgentes`, Infrastructure):
+
+* **Uma política, todo lançamento.** `AgentProcessStartInfo` (one-shot do `AgentProcessExecutor` e sessão interativa
+  do `InteractiveAgentProcessLauncher`, em compatibilidade ou no scope da AD-63) monta o ambiente do zero, em General e
+  Repository Mode, com ou sem bindings. O sandbox de SO continua montando o próprio ambiente, sem herança, e aplica as
+  mesmas regras de binding.
+* **Allowlist do host**: localização e terminal (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`,
+  `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES`, `TERM`, `TZ`), temporários (`TMPDIR`, `TMP`, `TEMP`), diretórios de configuração
+  onde as CLIs guardam o próprio login (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`,
+  `CODEX_HOME`, `CLAUDE_CONFIG_DIR`), toolchain e certificados (`DOTNET_ROOT`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+  `NODE_EXTRA_CA_CERTS`), as do Windows e os proxies (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY`, também em minúsculas).
+* **Proxy autenticado não passa**: URL com usuário/senha é credencial do host; o proxy sem credencial passa.
+* **Chave de provedor só para o próprio provedor e só se já existir no host**: `ANTHROPIC_API_KEY` vai só para o Claude
+  e `OPENAI_API_KEY` só para o Codex. Avaliada a necessidade real: as duas CLIs autenticam pelo login em `HOME`/
+  `CODEX_HOME`/`CLAUDE_CONFIG_DIR`, e as chaves continuam opcionais como já eram; nenhum fallback novo (como
+  `CLAUDE_CODE_OAUTH_TOKEN`) foi aberto.
+* **Variáveis reservadas ao Worker**, sem diferença de maiúsculas: as famílias de credencial do D.A.N.T.E.
+  (`DANTE_GITHUB_APP*`, `DANTE_CI_*`, `DANTE_BRAIN*`, `DANTE_GOOGLE*`, `DANTE_COORDENACAO*`), as seções de
+  configuração do Worker (`Telegram__`, `Google__`, `IntegracaoDeCi__`, `IntegracaoDeCodigo__`, `Orquestracao__`,
+  `SandboxDeSo__`, `EscritaAutorizada__`, `ConnectionStrings__Dante`), GitHub (`GITHUB_*`, `GH_*`), Telegram
+  (`TELEGRAM_*`), PostgreSQL (`PG*`) e **toda variável referenciada como `secret://host/NOME`** na configuração composta
+  (registrada na composição da Infrastructure) ou no ambiente do processo. Assim a credencial de CI fica reservada
+  qualquer que seja o nome escolhido. Reservada nunca é herdada, mesmo se coincidir com um nome da allowlist.
+* **Bindings** (AD-10) são a única forma de acrescentar variáveis. Três barreiras, sem bypass por grafia, modo,
+  configuração parcial ou sessão antiga:
+  1. o cadastro recusa `bind` e `set` com nome reservado, no agente ou como variável de origem;
+  2. a resolução recusa um catálogo editado à mão com nome reservado;
+  3. no lançamento, um nome reservado que ainda chegue (snapshot de sessão anterior) é descartado, como o sandbox já
+     fazia, e um binding cujo **valor** contém o valor de uma credencial reservada presente no host (token copiado sob
+     outro nome) recusa o lançamento inteiro antes de qualquer processo ou estado. A mensagem cita só o nome.
+     A conferência por valor considera só reservadas de aparência secreta (`TOKEN`, `SECRET`, `KEY`, `PASSWORD`,
+     `PRIVATE`, `CREDENTIAL`, `PEM`, `ConnectionStrings__`, `GITHUB_APP` ou referenciadas por `secret://host/`) com
+     ao menos 8 caracteres, para que um caminho como `Telegram__AgentWorkingDirectory` não recuse um binding legítimo.
+* DANTE_* que não são credencial (por exemplo `DANTE_TEST_POSTGRES`) não são herdadas, mas o dono pode vinculá-las a
+  um repositório de propósito, como já podia.
+* Os servidores MCP do D.A.N.T.E. (Brain, coordenação, planilhas) não dependem da herança: recebem o ambiente
+  explícito pela configuração MCP da sessão.
+
+Alternativas descartadas:
+- ampliar a lista de exclusão com a credencial de CI: continua aberta para o próximo nome;
+- reservar todo `DANTE_*`: bloquearia segredos próprios do dono vinculados de propósito, sem ganho, porque a allowlist
+  já impede a herança;
+- recusar o lançamento por binding com nome reservado: quebraria sessões antigas e divergiria do sandbox, que descarta;
+  a recusa explícita fica no cadastro, onde o dono recebe a mensagem;
+- herdar `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` ou `XDG_RUNTIME_DIR`: abrem o agente SSH, o keyring e o
+  gerenciador de serviços do usuário; quem precisar de SSH no agente vincula explicitamente.
+
+Consequências:
+- **compatibilidade**: em Repository Mode sem bindings o agente deixa de ver variáveis do host fora da allowlist.
+  Ferramenta de projeto que dependia delas passa a precisar de `/repo env set|bind`; `git push` por SSH dentro do agente
+  precisa de binding explícito de `SSH_AUTH_SOCK`;
+- `GITHUB_TOKEN`/`GH_TOKEN` não podem mais ser vinculados a repositório (D4 da Epic #334);
+- arquivos de credencial no disco do usuário (por exemplo `~/.config/gh/hosts.yml`) continuam alcançáveis fora do
+  sandbox: isolamento de arquivos é papel do sandbox de SO (AD-78/AD-79), não do ambiente;
+- `systemd-run --scope` acrescenta `INVOCATION_ID` e o bootstrap `PWD`; nenhum dos dois vem do Worker.
+
+Código: `Dante.Infrastructure/Agentes/PoliticaDeAmbienteDosAgentes.cs`, `Dante.Infrastructure/Agentes/AgentProcessStartInfo.cs`,
+`Dante.Infrastructure/Agentes/Sandbox/{SandboxDeSo, AmbienteDoSandbox}.cs`, `Dante.Infrastructure/Contextos/RepositoryRegistry.cs`,
+`Dante.Infrastructure/DependencyInjection.cs`. Testes: `AmbienteDosAgentesTests` (processos filhos reais em one-shot,
+sessão interativa, scope estrito e sandbox real, com canários de todos os serviços internos), `AgentProcessExecutorTests`,
+`InteractiveAgentProcessTests`.

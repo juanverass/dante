@@ -2,7 +2,8 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 
 // Ambiente do processo dentro do sandbox. Chega pelo ambiente do processo (systemd-run → bootstrap → bwrap → agente),
 // nunca por argumento: o argv do bwrap é legível dentro do sandbox (spike #335, achado 3). Nada do ambiente do Worker é
-// herdado; só entram as variáveis fixas abaixo, as do perfil do provider e as do repositório que passam pelo filtro.
+// herdado; só entram as variáveis fixas abaixo, as do perfil do provider e as do repositório que passam pelo filtro
+// daqui e pela política comum de nomes reservados (#348).
 internal static class AmbienteDoSandbox
 {
     internal const string Home = "/home/agente";
@@ -35,7 +36,7 @@ internal static class AmbienteDoSandbox
     {
         var ambiente = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (nome, valor) in doRepositorio ?? new Dictionary<string, string>())
-            if (NomePermitidoNoPerfil(nome) && !valor.Contains('\0')) ambiente[nome] = valor;
+            if (NomePermitidoNoPerfil(nome) && PoliticaDeAmbienteDosAgentes.BindingPermitido(nome, valor)) ambiente[nome] = valor;
         foreach (var (nome, valor) in perfil.Ambiente) ambiente[nome] = valor;
         ambiente["HOME"] = Home;
         ambiente["USER"] = Usuario;
