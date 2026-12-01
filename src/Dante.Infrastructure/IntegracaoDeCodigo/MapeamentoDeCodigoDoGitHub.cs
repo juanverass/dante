@@ -109,6 +109,19 @@ internal static class MapeamentoDeCodigoDoGitHub
             Usuario(Campo(pr, "user")), Data(pr, "updated_at"), Url(pr));
     });
 
+    // Número de um item de lista (PRs de uma branch, #350), antes do mapeamento completo.
+    internal static int Numero(JsonElement item) => Traduzir(() => Int(item, "number"));
+
+    // Comentário de Issue ou PR (#350): o corpo e a App que o criou (nula se foi uma pessoa). Só o comentário da própria
+    // App conta como efeito de uma mutação; texto de terceiros com o marcador não engana a idempotência.
+    internal static (string Corpo, long? IdDaApp) Comentario(JsonElement comentario) => Traduzir(() =>
+    {
+        var corpo = TextoOpcional(comentario, "body") ?? "";
+        long? app = Campo(comentario, "performed_via_github_app") is { ValueKind: JsonValueKind.Object } via
+            ? Long(via, "id") : null;
+        return (corpo, app);
+    });
+
     // Repositório devolvido tem de ser o pedido: mesmo nome e, quando já conhecido, mesmo ID.
     private static RepositorioDeCodigo MesmoRepositorio(RepositorioDeCodigo esperado, JsonElement repo)
     {

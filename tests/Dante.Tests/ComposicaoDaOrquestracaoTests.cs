@@ -84,8 +84,13 @@ public sealed class ComposicaoDaOrquestracaoTests
         using var escopo = provider.CreateScope();
         Assert.IsType<Dante.Application.Execucoes.EntregaDoArtefatoAppService>(
             escopo.ServiceProvider.GetRequiredService<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>());
-        Assert.IsType<Dante.Application.Execucoes.ObservadorDaEntregaDoArtefato>(Assert.Single(
+        // Um observador composto cobre toda ação protegida: a entrega e as quatro mutações do provedor de código (#350).
+        var composto = Assert.IsType<Dante.Application.Execucoes.ObservadoresDasAcoesProtegidas>(Assert.Single(
             escopo.ServiceProvider.GetServices<Dante.Application.Execucoes.IObservadorDeAcaoProtegida>()));
+        Assert.IsType<Dante.Application.Execucoes.ObservadorDaEntregaDoArtefato>(composto.Observadores[0]);
+        Assert.Equal(Dante.Domain.Execucoes.CatalogoDeAcoes.Protegidas, composto.Acoes);
+        // A escrita no provedor de código resolve sem conectar e fica sem chamador (#350).
+        Assert.NotNull(escopo.ServiceProvider.GetRequiredService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>());
         Assert.NotNull(escopo.ServiceProvider.GetRequiredService<Dante.Application.Execucoes.IAprovacoesDeAcaoAppService>());
         Assert.Same(provider.GetRequiredService<Dante.Application.Execucoes.IGerenciadorDeWorktrees>(),
             provider.GetRequiredService<Dante.Application.Execucoes.ICommitDeWorktree>());

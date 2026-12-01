@@ -34,8 +34,7 @@ internal sealed class ProvedorDeCodigoGitHub(ConexoesDeCodigoAutorizadas conexoe
         var acesso = await AutorizarAsync(repositorio, cancellationToken);
         var (dados, _) = await ObterJsonAsync(acesso, acesso.Caminho, Rota.Repositorio, cancellationToken);
         var (confirmado, branch) = MapeamentoDeCodigoDoGitHub.Repositorio(repositorio, dados);
-        var segmentos = string.Join('/', branch.Split('/').Select(Uri.EscapeDataString));
-        var (referencia, _) = await ObterJsonAsync(acesso, $"{acesso.Caminho}/git/ref/heads/{segmentos}", Rota.Repositorio,
+        var (referencia, _) = await ObterJsonAsync(acesso, $"{acesso.Caminho}/git/ref/heads/{Segmentos(branch)}", Rota.Repositorio,
             cancellationToken);
         return new RepositorioNoProvedorDto(confirmado, branch, MapeamentoDeCodigoDoGitHub.ShaDaBranch(branch, referencia),
             relogio.GetUtcNow());
@@ -102,6 +101,29 @@ internal sealed class ProvedorDeCodigoGitHub(ConexoesDeCodigoAutorizadas conexoe
             Eventos = deLabel.DistinctBy(e => e.Id).OrderBy(e => e.Em).ThenBy(e => e.Id).ToArray()
         };
     }
+
+    public async Task<string?> ObterShaDaBranchAsync(RepositorioDeCodigo repositorio, string branch,
+        CancellationToken cancellationToken = default)
+    {
+        var confirmado = ExigirConfirmado(repositorio);
+        var nome = RepositorioNoProvedorDto.ExigirBranch(branch);
+        var acesso = await AutorizarAsync(confirmado, cancellationToken);
+        try
+        {
+            var (referencia, _) = await ObterJsonAsync(acesso, $"{acesso.Caminho}/git/ref/heads/{Segmentos(nome)}", Rota.Item,
+                cancellationToken);
+            var sha = MapeamentoDeCodigoDoGitHub.ShaDaBranch(nome, referencia);
+            return System.Text.RegularExpressions.Regex.IsMatch(sha, "^([0-9a-f]{40}|[0-9a-f]{64})$")
+                ? sha
+                : throw MapeamentoDeCodigoDoGitHub.Inconsistente("O GitHub devolveu um SHA de branch inválido.");
+        }
+        catch (FalhaNoProvedorDeCodigoException ex) when (ex.Motivo == MotivoDaFalhaDeCodigo.NaoEncontrado)
+        {
+            return null;
+        }
+    }
+
+    internal static string Segmentos(string branch) => string.Join('/', branch.Split('/').Select(Uri.EscapeDataString));
 
     public async Task<PullRequestDeCodigoDto> ObterPullRequestAsync(RepositorioDeCodigo repositorio, int numero,
         CancellationToken cancellationToken = default)

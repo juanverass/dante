@@ -17,20 +17,34 @@ internal static class IntegracaoDeCodigoServiceCollectionExtensions
     internal static void AddIntegracaoDeCodigo(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton(_ => ConexoesDeCodigoAutorizadas.DaConfiguracao(configuration));
+        services.AddSingleton(_ => TransporteDoGitHubDeCodigo.Criar());
         services.AddSingleton<IProvedorDeCodigo>(provider =>
         {
-            var http = new HttpClient(new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                PooledConnectionLifetime = TimeSpan.FromMinutes(5)
-            }) { Timeout = Timeout.InfiniteTimeSpan };
+            var transporte = provider.GetRequiredService<TransporteDoGitHubDeCodigo>();
             return new ProvedorDeCodigoGitHub(
                 provider.GetRequiredService<ConexoesDeCodigoAutorizadas>(),
                 provider.GetRequiredService<RepositoryRegistry>(),
-                new ClienteDaApiDoGitHub(http, PoliticaDeConsultaDeCi.Padrao, TimeProvider.System),
-                new TokensDeInstalacaoDoGitHubApp(http, TimeProvider.System),
+                transporte.Api,
+                transporte.Tokens,
                 PoliticaDeLeituraDeCodigo.Padrao,
                 TimeProvider.System);
+        });
+        // Escrita (#350): Git fechado da publicação e o adapter de mutações. O adapter é por escopo porque confere cada
+        // comando no ledger (IConferenciaDeMutacaoAutorizada, da Application); sem ledger, recusa tudo. Sem Escrita na
+        // conexão, toda mutação responde NaoConfigurado sem rede. Nada chama estas portas nesta etapa.
+        services.AddSingleton(provider => new PublicacaoDeBranchesGit(provider.GetRequiredService<RepositoryRegistry>()));
+        services.AddSingleton<IInspecaoDePublicacao>(provider => provider.GetRequiredService<PublicacaoDeBranchesGit>());
+        services.AddScoped<IMutacoesDeCodigo>(provider =>
+        {
+            var transporte = provider.GetRequiredService<TransporteDoGitHubDeCodigo>();
+            return new MutacoesDeCodigoGitHub(
+                provider.GetRequiredService<ConexoesDeCodigoAutorizadas>(),
+                provider.GetRequiredService<RepositoryRegistry>(),
+                transporte.Api,
+                transporte.Http,
+                transporte.Tokens,
+                provider.GetRequiredService<PublicacaoDeBranchesGit>(),
+                provider.GetService<IConferenciaDeMutacaoAutorizada>());
         });
         services.AddSingleton<IRepositoriosDeCodigo>(provider => new RepositoriosDeCodigoConfigurados(
             provider.GetRequiredService<ConexoesDeCodigoAutorizadas>(), provider.GetRequiredService<RepositoryRegistry>()));
@@ -39,5 +53,21 @@ internal static class IntegracaoDeCodigoServiceCollectionExtensions
                 ? diretorio
                 : PoliticasDaEsteiraEmArquivo.DiretorioPadrao,
             provider.GetRequiredService<RepositoryRegistry>()));
+    }
+}
+
+// Um HttpClient (sem redirect, sem timeout próprio), o transporte de leitura da AD-76 e o emissor de tokens da App,
+// compartilhados pela leitura e pela escrita. O cache de tokens só guarda os de leitura.
+internal sealed record TransporteDoGitHubDeCodigo(HttpClient Http, ClienteDaApiDoGitHub Api, TokensDeInstalacaoDoGitHubApp Tokens)
+{
+    internal static TransporteDoGitHubDeCodigo Criar()
+    {
+        var http = new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+        }) { Timeout = Timeout.InfiniteTimeSpan };
+        return new TransporteDoGitHubDeCodigo(http, new ClienteDaApiDoGitHub(http, PoliticaDeConsultaDeCi.Padrao, TimeProvider.System),
+            new TokensDeInstalacaoDoGitHubApp(http, TimeProvider.System));
     }
 }

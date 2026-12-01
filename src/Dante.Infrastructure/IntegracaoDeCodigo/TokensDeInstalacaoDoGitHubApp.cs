@@ -19,6 +19,11 @@ namespace Dante.Infrastructure.IntegracaoDeCodigo;
 //
 // O token fica só em memória, por conexão + instalação + repositório, até 5 minutos antes de expirar. Nunca vai para
 // log, mensagem, ledger, agente ou disco; a chave privada é lida a cada emissão e descartada logo depois.
+//
+// Escrita (#350): cada mutação pede um token dedicado (EmitirParaEscritaAsync) com exatamente as permissões da operação
+// e só do repositório, nunca guardado no cache e nunca o de leitura; a resposta é conferida contra o pedido (permissão a
+// mais, nível acima do pedido ou outro repositório descartam o token) e o token é revogado ao fim da mutação
+// (RevogarAsync). O token de leitura continua pedindo só leitura: a escrita não amplia o adaptador de leitura.
 internal sealed class TokensDeInstalacaoDoGitHubApp(HttpClient http, TimeProvider relogio, TimeSpan? tempoLimite = null)
 {
     internal static readonly IReadOnlyDictionary<string, string> PermissoesDeLeitura = new Dictionary<string, string>
@@ -44,10 +49,42 @@ internal sealed class TokensDeInstalacaoDoGitHubApp(HttpClient http, TimeProvide
             return guardado.Token;
 
         var jwt = Jwt(conexao.AppId, lerChave(), relogio.GetUtcNow());
-        var (token, expira) = await EmitirAsync(conexao.Instalacao, jwt, repositorio, cancellationToken);
+        var (token, expira) = await EmitirAsync(conexao.Instalacao, jwt, repositorio, PermissoesDeLeitura, cancellationToken);
         if (cache.Count >= MaximoNoCache) cache.Clear();
         cache[chave] = (token, expira);
         return token;
+    }
+
+    // Token dedicado a uma mutação: só as permissões pedidas, só este repositório, fora do cache.
+    internal async Task<string> EmitirParaEscritaAsync(ConexaoDeAppDoGitHub conexao, Func<string> lerChave,
+        RepositorioDeCodigo repositorio, IReadOnlyDictionary<string, string> permissoes, CancellationToken cancellationToken)
+    {
+        if (permissoes.Count == 0 || permissoes.Any(p => p.Value is not ("read" or "write")) ||
+            !permissoes.Values.Contains("write"))
+            throw new ArgumentException("Permissões de escrita inválidas.", nameof(permissoes));
+        var jwt = Jwt(conexao.AppId, lerChave(), relogio.GetUtcNow());
+        return (await EmitirAsync(conexao.Instalacao, jwt, repositorio, permissoes, cancellationToken)).Token;
+    }
+
+    // Revoga o token de instalação (DELETE /installation/token, autenticado por ele mesmo). Melhor esforço: o token
+    // expira sozinho em até uma hora; falha aqui não muda o desfecho da mutação. Devolve se o GitHub confirmou.
+    internal async Task<bool> RevogarAsync(string token)
+    {
+        using var prazo = new CancellationTokenSource(tempoLimite);
+        using var requisicao = new HttpRequestMessage(HttpMethod.Delete, new Uri(ClienteDaApiDoGitHub.Base, "installation/token"));
+        requisicao.Headers.UserAgent.Add(new ProductInfoHeaderValue("dante-codigo", "1"));
+        requisicao.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        requisicao.Headers.Add("X-GitHub-Api-Version", ClienteDaApiDoGitHub.VersaoDaApi);
+        requisicao.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        try
+        {
+            using var resposta = await http.SendAsync(requisicao, prazo.Token);
+            return resposta.StatusCode == HttpStatusCode.NoContent;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     // O provedor recusou o token (401): ele sai do cache, e a próxima leitura emite outro.
@@ -87,22 +124,24 @@ internal sealed class TokensDeInstalacaoDoGitHubApp(HttpClient http, TimeProvide
         return $"{cabecalho}.{corpo}.{Base64Url(assinatura)}";
     }
 
-    internal static string CorpoDaEmissao(RepositorioDeCodigo repositorio) =>
+    internal static string CorpoDaEmissao(RepositorioDeCodigo repositorio) => CorpoDaEmissao(repositorio, PermissoesDeLeitura);
+
+    internal static string CorpoDaEmissao(RepositorioDeCodigo repositorio, IReadOnlyDictionary<string, string> permissoes) =>
         JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["repositories"] = new[] { repositorio.Nome },
-            ["permissions"] = PermissoesDeLeitura
+            ["permissions"] = permissoes
         });
 
     private async Task<(string Token, DateTimeOffset Expira)> EmitirAsync(long instalacao, string jwt,
-        RepositorioDeCodigo repositorio, CancellationToken cancellationToken)
+        RepositorioDeCodigo repositorio, IReadOnlyDictionary<string, string> permissoes, CancellationToken cancellationToken)
     {
         using var prazo = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         prazo.CancelAfter(tempoLimite);
         using var requisicao = new HttpRequestMessage(HttpMethod.Post,
             new Uri(ClienteDaApiDoGitHub.Base, $"app/installations/{instalacao.ToString(CultureInfo.InvariantCulture)}/access_tokens"))
         {
-            Content = new StringContent(CorpoDaEmissao(repositorio), Encoding.UTF8, "application/json")
+            Content = new StringContent(CorpoDaEmissao(repositorio, permissoes), Encoding.UTF8, "application/json")
         };
         requisicao.Headers.UserAgent.Add(new ProductInfoHeaderValue("dante-codigo", "1"));
         requisicao.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
@@ -112,11 +151,11 @@ internal sealed class TokensDeInstalacaoDoGitHubApp(HttpClient http, TimeProvide
         try
         {
             using var resposta = await http.SendAsync(requisicao, HttpCompletionOption.ResponseHeadersRead, prazo.Token);
-            if (resposta.StatusCode != HttpStatusCode.Created) throw Falha(resposta);
+            if (resposta.StatusCode != HttpStatusCode.Created) throw Falha(resposta, ReferenceEquals(permissoes, PermissoesDeLeitura));
             if (resposta.Content.Headers.ContentLength > TamanhoMaximoDaResposta) throw Inconsistente();
             var bytes = await resposta.Content.ReadAsByteArrayAsync(prazo.Token);
             if (bytes.Length > TamanhoMaximoDaResposta) throw Inconsistente();
-            return Conferir(bytes, repositorio);
+            return Conferir(bytes, repositorio, permissoes);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -130,7 +169,8 @@ internal sealed class TokensDeInstalacaoDoGitHubApp(HttpClient http, TimeProvide
         }
     }
 
-    private (string Token, DateTimeOffset Expira) Conferir(byte[] bytes, RepositorioDeCodigo repositorio)
+    private (string Token, DateTimeOffset Expira) Conferir(byte[] bytes, RepositorioDeCodigo repositorio,
+        IReadOnlyDictionary<string, string> pedidas)
     {
         try
         {
@@ -144,12 +184,16 @@ internal sealed class TokensDeInstalacaoDoGitHubApp(HttpClient http, TimeProvide
                     out var expira) || expira <= relogio.GetUtcNow())
                 throw Inconsistente();
 
-            // Só leitura, e nada além do pedido. Permissão ausente na resposta não é problema (o token vale menos).
+            // Nada além do pedido: cada permissão devolvida foi pedida, e no máximo no nível pedido (read < write). Permissão
+            // ausente na resposta não é problema (o token vale menos).
             if (!raiz.TryGetProperty("permissions", out var permissoes) || permissoes.ValueKind != JsonValueKind.Object
-                || permissoes.EnumerateObject().Any(p => !PermissoesDeLeitura.ContainsKey(p.Name)
-                                                         || p.Value.ValueKind != JsonValueKind.String || p.Value.GetString() != "read"))
+                || permissoes.EnumerateObject().Any(p => !pedidas.TryGetValue(p.Name, out var nivel)
+                                                         || p.Value.ValueKind != JsonValueKind.String
+                                                         || !(p.Value.GetString() == nivel || (p.Value.GetString() == "read" && nivel == "write"))))
                 throw new FalhaNoProvedorDeCodigoException(MotivoDaFalhaDeCodigo.Inconsistente,
-                    "O GitHub emitiu uma credencial com permissão além de leitura; ela foi descartada.");
+                    ReferenceEquals(pedidas, PermissoesDeLeitura)
+                        ? "O GitHub emitiu uma credencial com permissão além de leitura; ela foi descartada."
+                        : "O GitHub emitiu uma credencial com permissão além da pedida para a escrita; ela foi descartada.");
 
             if (!raiz.TryGetProperty("repository_selection", out var selecao) || selecao.GetString() != "selected"
                 || !raiz.TryGetProperty("repositories", out var repositorios) || repositorios.ValueKind != JsonValueKind.Array
@@ -167,7 +211,7 @@ internal sealed class TokensDeInstalacaoDoGitHubApp(HttpClient http, TimeProvide
         }
     }
 
-    private static FalhaNoProvedorDeCodigoException Falha(HttpResponseMessage resposta) => (int)resposta.StatusCode switch
+    private static FalhaNoProvedorDeCodigoException Falha(HttpResponseMessage resposta, bool leitura) => (int)resposta.StatusCode switch
     {
         401 => new(MotivoDaFalhaDeCodigo.NaoAutorizado, "O GitHub recusou a identidade da App configurada no host."),
         403 when resposta.Headers.RetryAfter is not null || Cabecalho(resposta, "x-ratelimit-remaining") == "0" =>
@@ -175,8 +219,9 @@ internal sealed class TokensDeInstalacaoDoGitHubApp(HttpClient http, TimeProvide
                 resposta.Headers.RetryAfter?.Delta),
         403 => new(MotivoDaFalhaDeCodigo.SemPermissao, "A instalação da App não permite emitir esta credencial."),
         404 => new(MotivoDaFalhaDeCodigo.NaoConfigurado, "A instalação da GitHub App configurada não existe."),
-        422 => new(MotivoDaFalhaDeCodigo.SemPermissao,
-            "A instalação da App não cobre este repositório ou não tem as permissões mínimas de leitura."),
+        422 => new(MotivoDaFalhaDeCodigo.SemPermissao, leitura
+            ? "A instalação da App não cobre este repositório ou não tem as permissões mínimas de leitura."
+            : "A instalação da App não cobre este repositório ou não tem a permissão de escrita desta operação."),
         429 => new(MotivoDaFalhaDeCodigo.LimiteDeTaxa, "O GitHub limitou a emissão de credenciais; tente mais tarde.",
             resposta.Headers.RetryAfter?.Delta),
         >= 500 => new(MotivoDaFalhaDeCodigo.Indisponivel, "O GitHub está indisponível para emitir a credencial da App."),

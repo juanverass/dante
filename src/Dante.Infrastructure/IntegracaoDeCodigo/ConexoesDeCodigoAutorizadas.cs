@@ -12,6 +12,11 @@ namespace Dante.Infrastructure.IntegracaoDeCodigo;
 //   IntegracaoDeCodigo__Conexoes__<id>__Instalacao   = 7890123
 //   IntegracaoDeCodigo__Conexoes__<id>__ChavePrivada = secret://host/DANTE_GITHUB_APP_<NOME>
 //   IntegracaoDeCodigo__Conexoes__<id>__Repositorios = @alias1,@alias2
+//   IntegracaoDeCodigo__Conexoes__<id>__Escrita      = reivindicar_issue,publicar_branch,abrir_pull_request,comentar_revisao
+//
+// Escrita (#350) é opcional e fechada: sem ela, a conexão só lê, e toda mutação responde NaoConfigurado sem rede.
+// Cada operação listada libera só aquela mutação, sempre por um token dedicado com as permissões exatas dela; nome
+// desconhecido ou repetido é recusado na composição.
 //
 // Sem seção, nenhuma conexão existe e toda leitura responde NaoConfigurado sem rede. Configuração malformada é recusada
 // na composição, nunca aproximada. A chave só é lida do ambiente na hora da chamada, depois de todas as conferências; o
@@ -46,7 +51,26 @@ internal sealed class ConexoesDeCodigoAutorizadas
             Positivo(secao["Instalacao"], secao.Key, "Instalacao"),
             (secao["Repositorios"] ?? string.Empty)
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(RepositoryRegistry.NormalizeAlias).ToHashSet(StringComparer.Ordinal))).ToArray());
+                .Select(RepositoryRegistry.NormalizeAlias).ToHashSet(StringComparer.Ordinal),
+            Escrita(secao["Escrita"], secao.Key))).ToArray());
+
+    internal static readonly IReadOnlyDictionary<string, OperacaoDeEscritaDeCodigo> NomesDasOperacoes =
+        new Dictionary<string, OperacaoDeEscritaDeCodigo>(StringComparer.Ordinal)
+        {
+            ["reivindicar_issue"] = OperacaoDeEscritaDeCodigo.ReivindicarIssue,
+            ["publicar_branch"] = OperacaoDeEscritaDeCodigo.PublicarBranch,
+            ["abrir_pull_request"] = OperacaoDeEscritaDeCodigo.AbrirPullRequest,
+            ["comentar_revisao"] = OperacaoDeEscritaDeCodigo.ComentarRevisao
+        };
+
+    private static IReadOnlySet<OperacaoDeEscritaDeCodigo> Escrita(string? valor, string conexao)
+    {
+        var operacoes = new HashSet<OperacaoDeEscritaDeCodigo>();
+        foreach (var nome in (valor ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            if (!NomesDasOperacoes.TryGetValue(nome, out var operacao) || !operacoes.Add(operacao))
+                throw new ArgumentException($"A conexão de código {conexao} tem operação de escrita desconhecida ou repetida.");
+        return operacoes;
+    }
 
     // A conexão existe, é exatamente a configurada e libera este alias. Não lê a chave.
     internal ConexaoDeAppDoGitHub ExigirAutorizada(RepositorioDeCodigo repositorio)
@@ -58,6 +82,16 @@ internal sealed class ConexoesDeCodigoAutorizadas
         if (!configurada.Aliases.Contains(repositorio.Alias.ToLowerInvariant()))
             throw Falha(MotivoDaFalhaDeCodigo.NaoAutorizado, "O repositório não está liberado para esta conexão do GitHub.");
         return configurada;
+    }
+
+    // Além de ExigirAutorizada: a conexão libera esta operação de escrita (#350). Não lê a chave.
+    internal ConexaoDeAppDoGitHub ExigirEscrita(RepositorioDeCodigo repositorio, OperacaoDeEscritaDeCodigo operacao)
+    {
+        var conexao = ExigirAutorizada(repositorio);
+        return conexao.Escrita.Contains(operacao)
+            ? conexao
+            : throw Falha(MotivoDaFalhaDeCodigo.NaoConfigurado,
+                "A conexão do GitHub não libera esta operação de escrita no host; nada foi escrito.");
     }
 
     internal IReadOnlyList<ConexaoDeCodigo> QueLiberam(string alias)
@@ -80,5 +114,10 @@ internal sealed class ConexoesDeCodigoAutorizadas
     private static FalhaNoProvedorDeCodigoException Falha(MotivoDaFalhaDeCodigo motivo, string mensagem) => new(motivo, mensagem);
 }
 
-// Uma instalação de GitHub App: a conexão neutra, o ID da App, o ID da instalação e os aliases liberados.
-internal sealed record ConexaoDeAppDoGitHub(ConexaoDeCodigo Definicao, long AppId, long Instalacao, IReadOnlySet<string> Aliases);
+// Uma instalação de GitHub App: a conexão neutra, o ID da App, o ID da instalação, os aliases liberados e as operações de
+// escrita liberadas (vazio: só leitura).
+internal sealed record ConexaoDeAppDoGitHub(ConexaoDeCodigo Definicao, long AppId, long Instalacao, IReadOnlySet<string> Aliases,
+    IReadOnlySet<OperacaoDeEscritaDeCodigo>? EscritaLiberada = null)
+{
+    public IReadOnlySet<OperacaoDeEscritaDeCodigo> Escrita { get; } = EscritaLiberada ?? new HashSet<OperacaoDeEscritaDeCodigo>();
+}

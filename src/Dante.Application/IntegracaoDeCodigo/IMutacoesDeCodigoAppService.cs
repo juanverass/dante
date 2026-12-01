@@ -1,0 +1,34 @@
+using Dante.Application.Execucoes;
+
+namespace Dante.Application.IntegracaoDeCodigo;
+
+// Mutações no provedor de código como ações protegidas do gateway da AD-72 (#350, Epic #334). Cada pedido lê os fatos no
+// provedor e no Git local, monta o payload canônico (com os IDs do objeto alvo) e pede a aprovação humana ao gateway;
+// nada é escrito no pedido. A execução de um pedido aprovado relê os mesmos fatos (TOCTOU), o gateway compara o hash e
+// grava o início (CAS), e só então a porta de escrita age. Quem pede é sempre o dono da execução raiz, por um comando
+// dele: nenhum agente pede, aprova ou executa uma mutação, e nenhuma tem autorização prévia nesta etapa.
+//
+// Recusas no pedido: InvalidOperationException (ou ArgumentException para entrada inválida) com o motivo; nada é pedido.
+public interface IMutacoesDeCodigoAppService
+{
+    // Claim da Issue: ela tem de ser hoje a candidata que a seleção da esteira escolheria (gates da AD-80 relidos).
+    Task<PedidoDeAcaoDto> SolicitarReivindicacaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias, int issue,
+        CancellationToken cancellationToken = default);
+
+    // Push da branch dante/… local (commit inspecionado sobre a branch padrão atual) para uma branch nova no provedor.
+    Task<PedidoDeAcaoDto> SolicitarPublicacaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias, int issue,
+        string branch, CancellationToken cancellationToken = default);
+
+    // PR da branch publicada para a branch padrão, vinculada à Issue reivindicada. Sem título, o da Issue.
+    Task<PedidoDeAcaoDto> SolicitarPullRequestAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias, int issue,
+        string branch, string? titulo, CancellationToken cancellationToken = default);
+
+    // Comentário de revisão numa PR aberta, preso ao head lido agora.
+    Task<PedidoDeAcaoDto> SolicitarComentarioDeRevisaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias,
+        int pullRequest, string corpo, CancellationToken cancellationToken = default);
+
+    // Execução única de uma mutação aprovada, pelo gateway. Nulo se o pedido não existe, é de outro dono ou não é uma
+    // mutação de código.
+    Task<ExecucaoDeAcaoDto?> ExecutarAprovadaAsync(ProprietarioDaExecucao dono, Guid idAprovacao,
+        CancellationToken cancellationToken = default);
+}
