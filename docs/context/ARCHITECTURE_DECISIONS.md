@@ -4185,7 +4185,8 @@ sessão interativa, scope estrito e sandbox real, com canários de todos os serv
 Status: **vigente como mecanismo, sem ativação** (Epic #334, segundo incremento da integração GitHub). Amplia AD-72
 (novas ações protegidas) e AD-80 (mesma GitHub App, porta separada), reaproveita AD-71 (Git fechado) e depende de AD-81
 (nenhuma credencial do Worker chega aos agentes). Nada chama as mutações: nenhuma conexão tem `Escrita`, nenhum comando
-do Telegram as pede, e `Orquestracao:Habilitada`, serviço, runner, systemd e workflows não mudam. Migration
+do Telegram as pede, e `Orquestracao:Habilitada`, serviço, runner, systemd e workflows não mudam. *O pedido pelo
+Telegram, o consumidor da aprovada e a transição para `status:review` vieram na AD-83 (#352), também sem ativação.* Migration
 `AcoesDoProvedorDeCodigo` (só a lista de ações protegidas aceitas pelo banco), não aplicada no banco canônico. Guia:
 [integração de código](../development/integracao-de-codigo.md#escrita-pelo-gateway-350).
 
@@ -4279,10 +4280,12 @@ Consequências:
   confirmados na primeira instalação real.
 
 Pendente (decisão e issues próprias): instalação da App com escrita e a chave no host; `Escrita` na conexão; um
-consumidor que peça as mutações (Telegram ou esteira) e execute a aprovada depois da decisão em `/acoes`; segregação de
-perfis (App de leitura separada da de escrita, se a operação exigir); revisão independente pelo segundo agente;
-acompanhamento do CI pelo head SHA (AD-77) antes do merge; merge protegido e rollback; transição `status:in-progress →
-status:review` pela esteira; a #344 (handoff bidirecional) antes de exigir continuidade ininterrupta.
+consumidor que peça as mutações (Telegram ou esteira) e execute a aprovada depois da decisão em `/acoes` (*feito pelo
+Telegram na AD-83, #352; a esteira continua sem consumidor*); segregação de perfis (App de leitura separada da de
+escrita, se a operação exigir); revisão independente pelo segundo agente; acompanhamento do CI pelo head SHA (AD-77)
+antes do merge; merge protegido e rollback; transição `status:in-progress → status:review` pela esteira (*a ação
+protegida existe pela AD-83; quem a pede ainda é só o dono*); a #344 (handoff bidirecional) antes de exigir continuidade
+ininterrupta.
 
 Código: `Dante.Domain/Execucoes/{CatalogoDeAcoes, PayloadDaAcao}.cs`,
 `Dante.Application/IntegracaoDeCodigo/{MutacoesDeCodigoAppService, IMutacoesDeCodigoAppService, ComandosDaAprovacao,
@@ -4293,3 +4296,96 @@ ConexoesDeCodigoAutorizadas}.cs`, `Dante.Infrastructure/Composicao/IntegracaoDeC
 `Dante.Application/Composicao/ServicosDeIntegracaoDeCodigo.cs`, migration `AcoesDoProvedorDeCodigo`.
 Testes: `MutacoesDeCodigoGitHubTests` (adapter contra o GitHub simulado com estado e Git real com remoto local),
 `MutacoesDeCodigoPostgreSqlTests` (gateway, ledger e as quatro operações ponta a ponta), `GitHubSimulado`.
+
+## AD-83 — Consumidor das mutações GitHub pelo dono no Telegram, execução explícita e transição para revisão por ação protegida (#352)
+
+Status: **vigente como mecanismo, sem ativação** (Epic #334, terceiro incremento da integração GitHub). Liga as mutações
+da AD-82 ao ciclo de aprovação da AD-72 sem nova regra de autorização: reaproveita o gateway (`IAprovacoesDeAcaoAppService`),
+o ledger (`aprovacoes_de_acao`), o `/acoes` e a porta de escrita. Depende da AD-81 (agentes sem credencial) e não muda
+AD-78/AD-79. Nenhuma conexão do host tem `Escrita`, não há App com escrita nem chave no homelab, e
+`Orquestracao:Habilitada`, serviço, runner, systemd, workflows e migrations canônicas não mudam. Migration
+`AcaoDeEncaminharParaRevisao` (só a lista de ações aceitas pelo banco), não aplicada no banco canônico. Guia:
+[integração de código](../development/integracao-de-codigo.md#pedido-e-execução-pelo-telegram-352).
+
+Contexto: a AD-82 deixou as quatro mutações prontas e testadas, mas sem chamador: nenhum comando pedia uma mutação, e o
+`/acoes` aprovava uma mutação sem que ninguém executasse a aprovada. A transição `status:in-progress → status:review`
+não existia como ação.
+
+Decisão:
+
+* **Pedido só pelo dono, por gramática fechada** (`/github`, `TelegramGitHub`): `claim <E…|J…> <@alias> <issue>`,
+  `publicar … <issue> <branch>`, `pr … <issue> <branch> [título]`, `revisao … <pr> <texto>` e `concluir … <issue> <pr>`.
+  O código da execução é resolvido na Application (`LocalizarExecucaoAsync`), só entre as do dono e com o prefixo do
+  tipo; outra execução é indistinguível de inexistente. Não há payload livre: cada operação tem argumentos posicionais
+  tipados, e só o título e a revisão levam texto, que vira parâmetro do payload e passa pela proteção de segredos. O
+  pedido não escreve no GitHub: lê os fatos, monta o payload e devolve o resumo com o hash curto e o comando de
+  aprovação. O claim continua exigindo a reavaliação da AD-80 (Issue, base SHA e política no payload); nada seleciona
+  nem inicia tarefa sozinho.
+* **Consumidor confiável único** (`IConsumidorDeAcoesAprovadas`, Application): escolhe quem executa pela ação gravada
+  (a entrega do artefato da AD-72 ou uma mutação da AD-82) e chama o `ExecutarAprovadaAsync` dela, que remonta o
+  payload com os fatos de agora e executa pelo gateway. Só é chamado por pedido explícito do dono:
+  - logo depois de ele aprovar o hash, na mesma decisão (botão ou `/acoes aprovar`). Decisão repetida (`JaDecidida`),
+    recusa, expiração ou cancelamento não executam nada;
+  - por `/acoes executar <id>`, para um pedido já aprovado que não executou (reinício entre a aprovação e a execução).
+    O id curto só localiza entre os pedidos em aberto do próprio dono, e precisa ser único.
+
+  Nunca por listagem, consulta, manutenção, comentário no GitHub ou agente. Pendente não executa (o gateway responde
+  `NaoAutorizada`).
+* **Execução única, lease e fencing** são os do gateway, sem mecanismo novo: a transição `Aprovada → EmExecucao` gravada
+  sob o `xmin` da linha é o fencing (de duas tentativas simultâneas, do mesmo clique repetido ou de dois comandos, só uma
+  grava e executa; a outra recebe `JaIniciada` ou `JaDecidida`). A "lease" é a vida do processo: o pedido que estava
+  `EmExecucao` quando o Worker parou vira `Incerto` na partida (AD-72), com o estado relido pelo observador das
+  mutações. `Executada`, `Falhou` e `Incerto` são terminais, e nenhum comando os repete.
+* **Consulta do desfecho** (`/acoes estado <id>`): o estado gravado no ledger em qualquer fase, com motivo e resultado
+  (o estado observado de um `Incerto`), entre os 50 pedidos mais recentes do dono (`ListarRecentesAsync`). Só lê.
+* **Transição para revisão como quinta ação protegida**: `github.encaminhar_para_revisao` (`EfeitoExterno`, `Sempre`),
+  com Issue (número e ID), PR (número e ID), head, labels de origem e destino e comentário. No pedido e de novo na
+  execução:
+  - a Issue aberta e exatamente em `status:in-progress`;
+  - a PR aberta, do próprio repositório (não fork), com o head lido agora no payload;
+  - **o ledger tem a abertura dessa PR pelo D.A.N.T.E.**: uma `github.abrir_pull_request` `Executada` na mesma
+    execução, mesmo alvo, mesma Issue e mesma branch de origem. O texto da PR no GitHub não é prova (qualquer pessoa
+    escreve `Closes #n`);
+  - o adapter relê a PR (ID, aberta, head) antes de escrever e faz a mesma troca de status do claim: acrescenta
+    `status:review` antes de remover `status:in-progress`, relê, comenta uma vez com o marcador da aprovação, nunca
+    repete às cegas. Token dedicado com `issues: write`, `pull_requests: read` e `metadata: read`, revogado ao fim;
+  - cada transição só pela própria ação: o comando do claim recusa `in-progress → review`, e o do encaminhamento recusa
+    qualquer outra.
+
+  Sem a aprovação do hash, o status não muda.
+* **Nenhuma credencial nova nem caminho novo para agentes**: as ações continuam fora das ferramentas de sessão (o
+  gateway de ferramentas só executa `Nunca`), e a conferência no ledger antes da rede, o token por operação e o push do
+  host (AD-82) não mudam. Os bloqueadores de ativação da AD-82 continuam: o token pode aparecer em
+  `/proc/<pid>/environ` do `git push` para outro processo do mesmo UID fora de namespace de PID próprio, e as
+  permissões, `performed_via_github_app` e a revogação precisam ser confirmadas numa GitHub App real.
+
+Alternativas descartadas:
+- executar a aprovada na manutenção ou na listagem do `/acoes`: transformaria leitura em efeito e repetiria tentativas
+  sem decisão humana;
+- aprovar ou executar a partir de um comentário no GitHub: texto de terceiro decidindo efeito externo;
+- um lease novo com heartbeat para a execução: com um Worker por banco (AD-72), o CAS do início e o `Incerto` na
+  partida já dão a exclusão e a recuperação, e um lease que expira convidaria a repetir uma escrita que pode ter
+  acontecido;
+- `/github` aceitar JSON ou parâmetros nomeados livres: reabriria o payload livre que o catálogo fecha;
+- provar o vínculo PR → Issue pelo corpo da PR ou pela branch: ambos são editáveis por quem tem escrita; o ledger não;
+- generalizar o claim para "trocar status" com origem e destino como parâmetros: uma aprovação de claim poderia mover a
+  Issue para revisão.
+
+Consequências:
+- o fluxo dono pede → hash → dono aprova → consumidor executa uma vez → resultado no ledger (inclusive `Incerto`) está
+  completo e testado contra o GitHub simulado e o PostgreSQL 17, mas nada executa no homelab enquanto a App com escrita,
+  a chave e `Escrita` na conexão não existirem (cada um com decisão humana);
+- a esteira automática continua sem consumidor: a #344 (handoff bidirecional) e a ativação vêm antes dela;
+- a consulta de estado só alcança os 50 pedidos mais recentes do dono pelo id curto; o id completo alcança qualquer um.
+
+Código: `Dante.Domain/Execucoes/CatalogoDeAcoes.cs` (`EncaminharParaRevisao`),
+`Dante.Application/Execucoes/{ConsumidorDeAcoesAprovadas, IAprovacoesDeAcaoAppService, AprovacoesDeAcaoAppService}.cs`,
+`Dante.Application/IntegracaoDeCodigo/{MutacoesDeCodigoAppService, IMutacoesDeCodigoAppService, ComandosDaAprovacao}.cs`,
+`Dante.Application/IntegracaoDeCodigo/Contratos/MutacoesDeCodigo.cs` (`EncaminhamentoParaRevisao`, `TransicoesDeStatus`),
+`Dante.Infrastructure/IntegracaoDeCodigo/{MutacoesDeCodigoGitHub, ConexoesDeCodigoAutorizadas}.cs`,
+`Dante.Infrastructure/Modulos/Execucoes/AprovacaoDeAcaoRepository.cs`, `Dante.Worker/Telegram/{TelegramGitHub,
+TelegramAprovacoesDeAcao, TelegramPollingService, TelegramCommandHelp}.cs`, `Dante.Worker/WorkerComposition.cs`, migration
+`AcaoDeEncaminharParaRevisao`. Testes: `MutacoesDeCodigoPostgreSqlTests.Telegram` (ponta a ponta pelo Telegram, GitHub
+simulado e PostgreSQL 17: pedido sem efeito, hash, aprovação, execução única, duplo clique, cliques simultâneos,
+reinício antes e durante a execução, outras identidades, fatos e SHA alterados, 429/401/5xx/rede, comentário no
+GitHub, encaminhamento para revisão), `MutacoesDeCodigoGitHubTests` (encaminhamento no adapter, conjunto fechado).
