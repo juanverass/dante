@@ -7,7 +7,7 @@ namespace Dante.Application.Execucoes;
 public sealed class ObservadorDaEntregaDoArtefato(IReservaDeWorktreeRepository reservas, ICommitDeWorktree? commits = null)
     : IObservadorDeAcaoProtegida
 {
-    public DefinicaoDeAcao Acao => CatalogoDeAcoes.EntregarArtefatoDoRoteiro;
+    public IReadOnlyCollection<DefinicaoDeAcao> Acoes { get; } = [CatalogoDeAcoes.EntregarArtefatoDoRoteiro];
 
     public async Task<string?> ObservarAsync(AprovacaoDeAcao aprovacao, CancellationToken cancellationToken = default)
     {

@@ -24,9 +24,11 @@ public interface IEntregaDoArtefatoAppService
 
 // Quem conhece o efeito de uma ação protegida descreve o estado real quando a execução fica Incerta (reinício no meio,
 // falha inesperada): o estado observado vai ao ledger com o Incerto, em vez de nada. Nunca lança por falha de leitura.
+// Acoes são as ações que ele sabe descrever (#350: a entrega e as mutações do provedor de código, por um observador
+// composto, ObservadoresDasAcoesProtegidas).
 public interface IObservadorDeAcaoProtegida
 {
-    Dante.Domain.Execucoes.DefinicaoDeAcao Acao { get; }
+    IReadOnlyCollection<Dante.Domain.Execucoes.DefinicaoDeAcao> Acoes { get; }
 
     Task<string?> ObservarAsync(Dante.Domain.Execucoes.AprovacaoDeAcao aprovacao, CancellationToken cancellationToken = default);
 }

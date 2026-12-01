@@ -25,6 +25,7 @@ public enum PoliticaDeAprovacao
 // Forma de um parâmetro de ação. Texto: uma linha, sem caractere de controle. TextoLongo: várias linhas (\n). HashSha256:
 // 64 hexadecimais minúsculos. ShaDeCommit: 40 (SHA-1) ou 64 (SHA-256) hexadecimais minúsculos. NomeDeBranch: nome de ref
 // local seguro (sem "..", "//", "@{", espaço, ponta "/" ou ".", nem ".lock"). Email: endereço simples, sem espaço nem <>.
+// Inteiro: decimal positivo sem zero à esquerda (número ou ID no provedor de código, #350).
 public enum TipoDeParametroDaAcao
 {
     Texto,
@@ -32,7 +33,8 @@ public enum TipoDeParametroDaAcao
     HashSha256,
     ShaDeCommit,
     NomeDeBranch,
-    Email
+    Email,
+    Inteiro
 }
 
 // Todo parâmetro declarado é obrigatório: o payload aprovado é sempre completo, nunca completado depois.
@@ -111,8 +113,82 @@ public static class CatalogoDeAcoes
             new("mensagem", TipoDeParametroDaAcao.TextoLongo, 2000, "Mensagem do commit.")
         ]);
 
+    // Mutações no provedor de código (#350, Epic #334), todas EfeitoExterno e Sempre: nenhuma tem autorização prévia nesta
+    // etapa, e nenhuma é ferramenta de sessão (agente nenhum as chama). Quem executa é o D.A.N.T.E., com credencial do
+    // host de escopo mínimo por operação, depois de reconferir no provedor cada fato do payload. Os IDs no provedor
+    // prendem o pedido ao objeto exato: renumeração, transferência ou outro repositório mudam o payload.
+    public const string PrefixoDoProvedorDeCodigo = "github.";
+
+    // Claim de uma Issue autorizada: status:ready → status:in-progress e um comentário do D.A.N.T.E., sob os gates da
+    // política da esteira (AD-80) relidos na hora, com a mesma base, Issue e política do pedido.
+    public static readonly DefinicaoDeAcao ReivindicarIssue = new(PrefixoDoProvedorDeCodigo + "reivindicar_issue",
+        ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: true,
+        "Claim da Issue autorizada no GitHub: troca de status e comentário do D.A.N.T.E.",
+        [
+            new("adicionar", TipoDeParametroDaAcao.Texto, 50, "Label de status aplicada."),
+            new("base_branch", TipoDeParametroDaAcao.NomeDeBranch, 200, "Branch padrão lida no GitHub."),
+            new("base_sha", TipoDeParametroDaAcao.ShaDeCommit, 64, "SHA da branch padrão lido no GitHub."),
+            new("comentario", TipoDeParametroDaAcao.TextoLongo, 2000, "Comentário do claim."),
+            new("issue", TipoDeParametroDaAcao.Inteiro, 10, "Número da Issue."),
+            new("issue_id", TipoDeParametroDaAcao.Inteiro, 19, "ID da Issue no GitHub."),
+            new("politica_hash", TipoDeParametroDaAcao.HashSha256, 64, "Hash da política da esteira."),
+            new("politica_versao", TipoDeParametroDaAcao.Inteiro, 10, "Versão da política da esteira."),
+            new("remover", TipoDeParametroDaAcao.Texto, 50, "Label de status removida."),
+            new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub.")
+        ]);
+
+    // Push, pelo D.A.N.T.E., de um commit local inspecionado para uma branch nova do D.A.N.T.E. no GitHub: sem --force,
+    // só criação (ou a mesma branch já no mesmo commit), com a base lida no GitHub e a contenção de caminhos conferida.
+    public static readonly DefinicaoDeAcao PublicarBranch = new(PrefixoDoProvedorDeCodigo + "publicar_branch",
+        ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: true,
+        "Push de um commit local inspecionado para uma branch nova do D.A.N.T.E. no GitHub, sem --force.",
+        [
+            new("arquivos", TipoDeParametroDaAcao.Inteiro, 10, "Arquivos alterados entre a base e o commit."),
+            new("base", TipoDeParametroDaAcao.ShaDeCommit, 64, "SHA da branch padrão no GitHub, ancestral do commit."),
+            new("base_branch", TipoDeParametroDaAcao.NomeDeBranch, 200, "Branch padrão no GitHub."),
+            new("branch", TipoDeParametroDaAcao.NomeDeBranch, 200, "Branch local e remota."),
+            new("commit", TipoDeParametroDaAcao.ShaDeCommit, 64, "Commit publicado."),
+            new("commits", TipoDeParametroDaAcao.Inteiro, 10, "Commits entre a base e o commit."),
+            new("issue", TipoDeParametroDaAcao.Inteiro, 10, "Número da Issue do trabalho."),
+            new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub.")
+        ]);
+
+    // Abertura da PR da branch publicada para a branch padrão, vinculada à Issue reivindicada (Closes #n no corpo).
+    public static readonly DefinicaoDeAcao AbrirPullRequest = new(PrefixoDoProvedorDeCodigo + "abrir_pull_request",
+        ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: true,
+        "Abertura da PR da branch publicada, vinculada à Issue, sem merge.",
+        [
+            new("base_branch", TipoDeParametroDaAcao.NomeDeBranch, 200, "Branch de destino (a padrão)."),
+            new("branch", TipoDeParametroDaAcao.NomeDeBranch, 200, "Branch de origem no mesmo repositório."),
+            new("commit", TipoDeParametroDaAcao.ShaDeCommit, 64, "Head esperado da branch de origem."),
+            new("corpo", TipoDeParametroDaAcao.TextoLongo, 4000, "Corpo da PR."),
+            new("issue", TipoDeParametroDaAcao.Inteiro, 10, "Número da Issue vinculada."),
+            new("issue_id", TipoDeParametroDaAcao.Inteiro, 19, "ID da Issue no GitHub."),
+            new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub."),
+            new("titulo", TipoDeParametroDaAcao.Texto, 256, "Título da PR.")
+        ]);
+
+    // Comentário de revisão numa PR aberta, preso ao head revisado: head diferente na hora de comentar recusa.
+    public static readonly DefinicaoDeAcao ComentarRevisao = new(PrefixoDoProvedorDeCodigo + "comentar_revisao",
+        ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: true,
+        "Comentário de revisão numa PR aberta, preso ao head revisado.",
+        [
+            new("corpo", TipoDeParametroDaAcao.TextoLongo, 8000, "Texto da revisão."),
+            new("head", TipoDeParametroDaAcao.ShaDeCommit, 64, "Head da PR que foi revisado."),
+            new("pull_request", TipoDeParametroDaAcao.Inteiro, 10, "Número da PR."),
+            new("pull_request_id", TipoDeParametroDaAcao.Inteiro, 19, "ID da PR no GitHub."),
+            new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub.")
+        ]);
+
     public static IReadOnlyList<DefinicaoDeAcao> Todas { get; } =
-        [EstadoDaExecucao, EntregarResultado, ConsultarAgente, ProporPlano, EntregarSintese, EntregarArtefatoDoRoteiro];
+    [
+        EstadoDaExecucao, EntregarResultado, ConsultarAgente, ProporPlano, EntregarSintese, EntregarArtefatoDoRoteiro,
+        ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao
+    ];
+
+    // As ações de mutação no provedor de código (#350).
+    public static IReadOnlyList<DefinicaoDeAcao> DoProvedorDeCodigo { get; } =
+        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao];
 
     // As únicas ações que podem ter pedido de aprovação gravado (a lista do check do banco).
     public static IReadOnlyList<DefinicaoDeAcao> Protegidas { get; } = Todas.Where(a => a.Protegida).ToArray();

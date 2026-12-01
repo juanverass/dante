@@ -205,8 +205,12 @@ Detalhes de uso: [README](../../README.md).
   dogfooding pelo Telegram real depende do bot do usuário;
 - leitura de Issues/PRs e seleção de candidatas da esteira (#346, AD-80): mecanismo pronto e testado contra o GitHub
   simulado, mas **sem App, chave, política nem consumidor no homelab**. Nada chama a seleção, e sem conexão ela
-  responde `NaoConfigurado` sem rede. Não há claim, comentário, label, branch, PR ou merge pelo D.A.N.T.E.; a permissão
-  `Contents: read` da App ainda precisa ser confirmada numa instalação real;
+  responde `NaoConfigurado` sem rede. A permissão `Contents: read` da App ainda precisa ser confirmada numa instalação
+  real;
+- escrita no GitHub pelo gateway da AD-72 (#350, AD-82): claim, publicação de branch, PR e comentário de revisão como
+  ações protegidas, prontos e testados contra o GitHub simulado e Git real, mas **sem escrita na conexão, sem App com
+  escrita e sem consumidor**: nenhum comando pede as mutações, e o `/acoes` aprova mas ninguém executa a aprovada. Sem
+  merge pelo D.A.N.T.E.;
 - CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
@@ -300,9 +304,10 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   confiável (#337), a evidência viva da revisão Codex (#338), o sandbox de SO na Infrastructure (#341, PR #342, AD-78) e
   a governança da escrita como capacidade conferida pelo host (#343, PR #345, AD-79), **sem ativação**, e a porta
   somente leitura de Issues/PRs com GitHub App e a seleção de candidatas por política externa com hash (#346, PR #347,
-  AD-80), também sem ativação. O ambiente dos agentes por allowlist explícita, com as credenciais do Worker reservadas
-  (#348, AD-81), está em revisão. Mutação no GitHub pelo gateway da AD-72, a credencial da App no host, CI de PR
-  automático e merge automatizado seguem pendentes.
+  AD-80), também sem ativação, e o ambiente dos agentes por allowlist explícita, com as credenciais do Worker
+  reservadas (#348, PR #349, AD-81). As mutações no GitHub pelo gateway da AD-72 (#350, AD-82) estão em revisão, sem
+  ativação. A credencial da App no host, um consumidor das mutações, CI de PR automático e merge automatizado seguem
+  pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
   somente leitura (#237) em revisão; correlação PR/commit e consulta pelo Telegram (#238) é o próximo.
@@ -1395,6 +1400,37 @@ Primeiro incremento da integração GitHub da Epic #334, **sem ativação**
 Testes: `ProvedorDeCodigoGitHubTests` (adapter e seleção ponta a ponta contra GitHub simulado, com payloads hostis,
 paginação, 403/404/429/5xx, timeouts e credencial além de leitura), `IntegracaoDeCodigoTests` (gramática de
 dependências, gates, contratos, bindings e composição) e `AgentProcessExecutorTests` (ambiente real dos agentes).
+
+## Escrita no GitHub pelo gateway (#350, AD-82)
+
+Segundo incremento da integração GitHub da Epic #334, **sem ativação**
+([guia](../development/integracao-de-codigo.md#escrita-pelo-gateway-350)):
+- quatro ações protegidas no catálogo da AD-72, todas `EfeitoExterno` e `Sempre`, sem autorização prévia:
+  `github.reivindicar_issue`, `github.publicar_branch`, `github.abrir_pull_request` e `github.comentar_revisao`. O
+  payload prende cada uma ao objeto (IDs do repositório, da Issue ou da PR) e aos fatos lidos (base SHA, política,
+  commit, head); a migration `AcoesDoProvedorDeCodigo` (não aplicada no banco canônico) só atualiza a lista aceita pelo
+  banco;
+- `MutacoesDeCodigoAppService` monta os pedidos do dono e, na execução, remonta o payload com os fatos de agora: o claim
+  reavalia a Issue pelos gates da seleção (`ReavaliarAsync`), a publicação reinspeciona a branch, a PR relê a branch
+  remota e a revisão relê o head. Qualquer diferença cancela sem escrever;
+- a porta de escrita `IMutacoesDeCodigo` é separada da de leitura e só aceita comandos tipados. O adapter GitHub confere
+  a aprovação `EmExecucao` no ledger e o comando contra o payload **antes de qualquer rede**, exige a operação liberada
+  na conexão (`Escrita`), pede um token dedicado com as permissões exatas da operação, só do repositório, e o revoga ao
+  fim;
+- escrita sem resposta é seguida de releitura, nunca repetida; o desfecho é o estado relido (aplicada, sem efeito ou
+  `Incerto` com o estado observado). Idempotência pelo estado (labels, branch no commit, PR da branch) e pelo marcador da
+  aprovação em comentário da própria App;
+- o push é do host (`PublicacaoDeBranchesGit`): inspeção da base, histórico linear e contenção de caminhos (submódulo,
+  link, `.git`, workflows e actions), repositório bare temporário com `alternates` (sem a configuração e os hooks do
+  repositório de trabalho), ambiente do zero, só `https`, nunca `--force`, só branches `dante/…`, token por
+  `GIT_CONFIG_*` do processo e nunca no argv.
+
+Testes: `MutacoesDeCodigoGitHubTests` (adapter contra o GitHub simulado com estado e Git real com remoto local:
+conferência antes da rede, permissões exatas, revogação, rotas fechadas, 401/403/404/409/422/429/5xx, resposta perdida
+depois da escrita, CAS de SHA, contenção, concorrência do push, configuração e hooks do checkout, token fora do argv) e
+`MutacoesDeCodigoPostgreSqlTests` (gateway real: pedido sem efeito, aprovação pelo hash, CAS concorrente, TOCTOU de base,
+política, ID, labels e dependência, porta chamada por fora do gateway, comando adulterado, queda depois da escrita e as
+quatro operações ponta a ponta).
 
 ## Ambiente dos agentes (#348, AD-81)
 

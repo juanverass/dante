@@ -1,0 +1,300 @@
+using System.Diagnostics;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Dante.Tests;
+
+// GitHub simulado com estado para as mutações do provedor de código (#350): repositório dono/app (ID 42), Issues com
+// labels, eventos e comentários, PRs, refs (ou um repositório bare local como remoto do push) e a emissão e revogação
+// de tokens de instalação. Cada token emitido guarda as permissões que o GitHub devolveu; toda escrita confere que o
+// token tem a permissão de escrita da rota (senão 403), então um token de leitura nunca escreve. Falhas são injetadas por
+// rota: antes da escrita (status sem efeito) ou depois de aplicá-la (a resposta se perde). Nada vai à rede.
+internal sealed class GitHubSimulado : HttpMessageHandler
+{
+    internal const string Api = "https://api.github.com/";
+    internal const string Repo = "repos/dono/app";
+    internal const long IdDoRepositorio = 42;
+    internal const long AppId = 11;
+    internal const long Autorizador = 1001;
+    internal const string Base = "1111111111111111111111111111111111111111";
+
+    private readonly object trava = new();
+    private int tokens;
+
+    public Dictionary<int, IssueSimulada> Issues { get; } = new();
+    public List<PrSimulado> Prs { get; } = new();
+    public Dictionary<string, string> Refs { get; } = new(StringComparer.Ordinal) { ["main"] = Base };
+    // Com um remoto Git local, as refs vêm dele (o push real das publicações).
+    public string? RemotoGit { get; set; }
+    public Dictionary<string, Dictionary<string, string>> PermissoesDoToken { get; } = new(StringComparer.Ordinal);
+    public List<(string Metodo, string Caminho, string? Autorizacao, string? Corpo)> Requisicoes { get; } = new();
+    public List<string> Revogados { get; } = new();
+    public List<JsonObject> Emissoes { get; } = new();
+    // Permissões devolvidas na emissão; nulo devolve as pedidas.
+    public Func<JsonObject, JsonObject>? PermissoesEmitidas { get; set; }
+    public string RepositorioEmitido { get; set; } = "dono/app";
+    private readonly List<Falha> falhas = new();
+
+    public IEnumerable<(string Metodo, string Caminho)> Escritas => Requisicoes
+        .Where(r => r.Metodo != "GET" && !r.Caminho.StartsWith("app/", StringComparison.Ordinal) && r.Caminho != "installation/token")
+        .Select(r => (r.Metodo, r.Caminho));
+
+    internal sealed class IssueSimulada(int numero)
+    {
+        public int Numero { get; } = numero;
+        public long Id { get; set; } = numero * 1001L;
+        public string Estado { get; set; } = "open";
+        public string Corpo { get; set; } = "## Dependências\n\nNenhuma.";
+        public List<string> Labels { get; } = ["esteira:autorizada", "status:ready"];
+        public List<(string Corpo, long? App)> Comentarios { get; } = [];
+        public JsonArray Eventos { get; set; } = new(
+            Evento(3, "labeled", "status:ready", Autorizador), Evento(4, "labeled", "esteira:autorizada", Autorizador));
+    }
+
+    internal sealed record PrSimulado(int Numero, long Id, string Branch, string Head, string BaseRef, string Estado);
+
+    private sealed record Falha(string Metodo, string Prefixo, bool DepoisDeAplicar, HttpStatusCode? Status, int Vezes, int Pular)
+    {
+        public int Restantes { get; set; } = Vezes;
+        public int APular { get; set; } = Pular;
+    }
+
+    // Falha na próxima requisição (ou nas próximas `vezes`) cujo caminho começa com o prefixo. Status nulo: exceção de
+    // rede (a resposta se perde). DepoisDeAplicar: a escrita é feita e só a resposta falha.
+    public void Falhar(string metodo, string prefixo, HttpStatusCode? status = null, bool depoisDeAplicar = false, int vezes = 1,
+        int pular = 0) =>
+        falhas.Add(new Falha(metodo, prefixo, depoisDeAplicar, status, vezes, pular));
+
+    internal static JsonObject Evento(long id, string evento, string label, long ator, string tipo = "User") => new()
+    {
+        ["id"] = id,
+        ["event"] = evento,
+        ["actor"] = new JsonObject { ["id"] = ator, ["login"] = $"conta{ator}", ["type"] = tipo },
+        ["label"] = new JsonObject { ["name"] = label, ["color"] = "fff" },
+        ["created_at"] = new DateTimeOffset(2026, 11, 20, 12, 0, 0, TimeSpan.Zero).AddMinutes(id).ToString("O")
+    };
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var url = request.RequestUri!.AbsoluteUri;
+        Assert.StartsWith(Api, url);
+        var caminho = url[Api.Length..];
+        var corpo = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+        var metodo = request.Method.Method;
+        var autorizacao = request.Headers.Authorization?.ToString();
+        Falha? falha;
+        lock (trava)
+        {
+            Requisicoes.Add((metodo, caminho, autorizacao, corpo));
+            falha = falhas.FirstOrDefault(f => f.Restantes > 0 && f.Metodo == metodo && caminho.StartsWith(f.Prefixo, StringComparison.Ordinal));
+            if (falha is { APular: > 0 })
+            {
+                falha.APular--;
+                falha = null;
+            }
+            if (falha is not null) falha.Restantes--;
+        }
+        if (falha is { DepoisDeAplicar: false })
+            return falha.Status is { } status ? Json(status, new JsonObject { ["message"] = "falha simulada" })
+                : throw new HttpRequestException("rede simulada");
+        HttpResponseMessage resposta;
+        lock (trava) resposta = Responder(metodo, caminho, autorizacao, corpo);
+        if (falha is { DepoisDeAplicar: true })
+        {
+            resposta.Dispose();
+            return falha.Status is { } status ? Json(status, new JsonObject { ["message"] = "falha depois de aplicar" })
+                : throw new HttpRequestException("resposta perdida depois de aplicar");
+        }
+        return resposta;
+    }
+
+    private HttpResponseMessage Responder(string metodo, string caminho, string? autorizacao, string? corpo)
+    {
+        if (metodo == "POST" && caminho == "app/installations/22/access_tokens") return Emitir(corpo!);
+        if (metodo == "DELETE" && caminho == "installation/token")
+        {
+            Revogados.Add(autorizacao!["Bearer ".Length..]);
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }
+        var token = autorizacao?.StartsWith("Bearer ghs_", StringComparison.Ordinal) == true ? autorizacao["Bearer ".Length..] : null;
+        if (token is null || !PermissoesDoToken.TryGetValue(token, out var permissoes)) return Json(HttpStatusCode.Unauthorized, new JsonObject());
+        if (Revogados.Contains(token)) return Json(HttpStatusCode.Unauthorized, new JsonObject());
+        if (!caminho.StartsWith(Repo, StringComparison.Ordinal)) throw new InvalidOperationException($"Rota inesperada: {metodo} {caminho}");
+        var resto = caminho[Repo.Length..];
+        var (rota, consulta) = resto.IndexOf('?') is var q and >= 0 ? (resto[..q], resto[(q + 1)..]) : (resto, "");
+
+        if (metodo != "GET")
+        {
+            var exigida = rota.StartsWith("/pulls", StringComparison.Ordinal) ? "pull_requests"
+                : rota.StartsWith("/issues", StringComparison.Ordinal) && rota.EndsWith("/comments", StringComparison.Ordinal) &&
+                  Prs.Any(p => rota == $"/issues/{p.Numero}/comments") ? "pull_requests"
+                : rota.StartsWith("/issues", StringComparison.Ordinal) ? "issues" : "contents";
+            if (permissoes.GetValueOrDefault(exigida) != "write") return Json(HttpStatusCode.Forbidden, new JsonObject { ["message"] = "sem permissão" });
+        }
+
+        var partes = rota.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        switch (metodo, partes)
+        {
+            case ("GET", []):
+                return Json(HttpStatusCode.OK, new JsonObject
+                {
+                    ["id"] = IdDoRepositorio, ["full_name"] = "dono/app", ["default_branch"] = "main", ["private"] = true
+                });
+            case ("GET", ["git", "ref", "heads", ..]):
+            {
+                var branch = string.Join('/', partes.Skip(3).Select(Uri.UnescapeDataString));
+                return ShaDaRef(branch) is { } sha
+                    ? Json(HttpStatusCode.OK, new JsonObject
+                    {
+                        ["ref"] = $"refs/heads/{branch}", ["object"] = new JsonObject { ["type"] = "commit", ["sha"] = sha }
+                    })
+                    : Json(HttpStatusCode.NotFound, new JsonObject { ["message"] = "Not Found" });
+            }
+            case ("GET", ["issues"]):
+            {
+                var pedidas = Uri.UnescapeDataString(consulta.Split('&').First(p => p.StartsWith("labels=", StringComparison.Ordinal))[7..]).Split(',');
+                return Json(HttpStatusCode.OK, new JsonArray(Issues.Values.Where(i => i.Estado == "open" && pedidas.All(i.Labels.Contains))
+                    .OrderBy(i => i.Numero).Select(i => (JsonNode)IssueJson(i)).ToArray()));
+            }
+            case ("GET", ["issues", var n]):
+                return Issues.TryGetValue(int.Parse(n), out var issue) ? Json(HttpStatusCode.OK, IssueJson(issue))
+                    : Json(HttpStatusCode.NotFound, new JsonObject());
+            case ("GET", ["issues", var n, "events"]):
+                return Json(HttpStatusCode.OK, Issues[int.Parse(n)].Eventos.DeepClone());
+            case ("GET", ["issues", var n, "comments"]):
+            {
+                var pagina = int.Parse(consulta.Split('&').First(p => p.StartsWith("page=", StringComparison.Ordinal))[5..]);
+                var comentarios = Comentarios(int.Parse(n));
+                return Json(HttpStatusCode.OK, new JsonArray(comentarios.Skip((pagina - 1) * 100).Take(100).Select((c, i) => (JsonNode)new JsonObject
+                {
+                    ["id"] = 9000 + i,
+                    ["body"] = c.Corpo,
+                    ["user"] = new JsonObject { ["id"] = c.App is null ? 5 : 77, ["login"] = c.App is null ? "pessoa" : "dante[bot]", ["type"] = c.App is null ? "User" : "Bot" },
+                    ["performed_via_github_app"] = c.App is { } app ? new JsonObject { ["id"] = app, ["slug"] = "dante" } : null
+                }).ToArray()));
+            }
+            case ("POST", ["issues", var n, "labels"]):
+            {
+                var alvo = Issues[int.Parse(n)];
+                foreach (var label in JsonNode.Parse(corpo!)!["labels"]!.AsArray()) if (!alvo.Labels.Contains(label!.GetValue<string>())) alvo.Labels.Add(label.GetValue<string>());
+                return Json(HttpStatusCode.OK, Labels(alvo));
+            }
+            case ("DELETE", ["issues", var n, "labels", var label]):
+            {
+                var alvo = Issues[int.Parse(n)];
+                return alvo.Labels.Remove(Uri.UnescapeDataString(label)) ? Json(HttpStatusCode.OK, Labels(alvo))
+                    : Json(HttpStatusCode.NotFound, new JsonObject { ["message"] = "Label does not exist" });
+            }
+            case ("POST", ["issues", var n, "comments"]):
+            {
+                Comentarios(int.Parse(n)).Add((JsonNode.Parse(corpo!)!["body"]!.GetValue<string>(), AppId));
+                return Json(HttpStatusCode.Created, new JsonObject { ["id"] = 1 });
+            }
+            case ("GET", ["pulls"]):
+            {
+                var head = Uri.UnescapeDataString(consulta.Split('&').First(p => p.StartsWith("head=", StringComparison.Ordinal))[5..]);
+                return Json(HttpStatusCode.OK, new JsonArray(Prs.Where(p => $"dono:{p.Branch}" == head).Select(p => (JsonNode)PrJson(p)).ToArray()));
+            }
+            case ("GET", ["pulls", var n]):
+                return Prs.FirstOrDefault(p => p.Numero == int.Parse(n)) is { } pr ? Json(HttpStatusCode.OK, PrJson(pr))
+                    : Json(HttpStatusCode.NotFound, new JsonObject());
+            case ("POST", ["pulls"]):
+            {
+                var pedido = JsonNode.Parse(corpo!)!;
+                var branch = pedido["head"]!.GetValue<string>();
+                if (ShaDaRef(branch) is not { } head || Prs.Any(p => p.Branch == branch && p.Estado == "open"))
+                    return Json(HttpStatusCode.UnprocessableEntity, new JsonObject { ["message"] = "Validation Failed" });
+                var numero = 500 + Prs.Count;
+                Prs.Add(new PrSimulado(numero, numero * 10L, branch, head, pedido["base"]!.GetValue<string>(), "open"));
+                return Json(HttpStatusCode.Created, PrJson(Prs[^1]));
+            }
+            default:
+                throw new InvalidOperationException($"Rota inesperada: {metodo} {caminho}");
+        }
+    }
+
+    private List<(string Corpo, long? App)> Comentarios(int numero)
+    {
+        if (Issues.TryGetValue(numero, out var issue)) return issue.Comentarios;
+        if (!Prs.Any(p => p.Numero == numero)) throw new InvalidOperationException($"Item inexistente {numero}");
+        if (!ComentariosDePr.TryGetValue(numero, out var lista)) ComentariosDePr[numero] = lista = [];
+        return lista;
+    }
+
+    public Dictionary<int, List<(string Corpo, long? App)>> ComentariosDePr { get; } = new();
+
+    private string? ShaDaRef(string branch)
+    {
+        if (RemotoGit is null) return Refs.GetValueOrDefault(branch);
+        if (branch == "main" && Refs.TryGetValue("main", out var principal)) return principal;
+        var inicio = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var a in new[] { "--git-dir", RemotoGit, "rev-parse", "--verify", "--quiet", $"refs/heads/{branch}" }) inicio.ArgumentList.Add(a);
+        using var processo = Process.Start(inicio)!;
+        var saida = processo.StandardOutput.ReadToEnd().Trim();
+        processo.WaitForExit();
+        return processo.ExitCode == 0 ? saida : null;
+    }
+
+    private HttpResponseMessage Emitir(string corpo)
+    {
+        var pedido = JsonNode.Parse(corpo)!.AsObject();
+        Emissoes.Add(pedido);
+        var permissoes = PermissoesEmitidas?.Invoke(pedido["permissions"]!.AsObject()) ?? pedido["permissions"]!.DeepClone().AsObject();
+        var token = $"ghs_tokenSimulado{Interlocked.Increment(ref tokens):D6}xxxxxxxx";
+        PermissoesDoToken[token] = permissoes.ToDictionary(p => p.Key, p => p.Value!.GetValue<string>());
+        return Json(HttpStatusCode.Created, new JsonObject
+        {
+            ["token"] = token,
+            ["expires_at"] = DateTimeOffset.UtcNow.AddHours(1).ToString("O"),
+            ["permissions"] = permissoes,
+            ["repository_selection"] = "selected",
+            ["repositories"] = new JsonArray(new JsonObject { ["id"] = IdDoRepositorio, ["full_name"] = RepositorioEmitido })
+        });
+    }
+
+    private static JsonArray Labels(IssueSimulada issue) =>
+        new(issue.Labels.Select(l => (JsonNode)new JsonObject { ["name"] = l, ["color"] = "fff" }).ToArray());
+
+    private static JsonObject IssueJson(IssueSimulada issue) => new()
+    {
+        ["id"] = issue.Id,
+        ["number"] = issue.Numero,
+        ["title"] = $"Tarefa {issue.Numero}",
+        ["body"] = issue.Corpo,
+        ["state"] = issue.Estado,
+        ["state_reason"] = issue.Estado == "closed" ? "completed" : null,
+        ["labels"] = Labels(issue),
+        ["user"] = new JsonObject { ["id"] = 2002, ["login"] = "autor", ["type"] = "User" },
+        ["updated_at"] = "2026-11-30T10:00:00Z",
+        ["html_url"] = $"https://github.com/dono/app/issues/{issue.Numero}",
+        ["repository_url"] = "https://api.github.com/repos/dono/app",
+        ["pull_request"] = null
+    };
+
+    private static JsonObject PrJson(PrSimulado pr) => new()
+    {
+        ["id"] = pr.Id,
+        ["number"] = pr.Numero,
+        ["state"] = pr.Estado == "merged" ? "closed" : pr.Estado,
+        ["merged_at"] = pr.Estado == "merged" ? "2026-11-29T10:00:00Z" : null,
+        ["draft"] = false,
+        ["title"] = "PR",
+        ["labels"] = new JsonArray(),
+        ["user"] = new JsonObject { ["id"] = 77, ["login"] = "dante[bot]", ["type"] = "Bot" },
+        ["updated_at"] = "2026-11-30T10:00:00Z",
+        ["html_url"] = $"https://github.com/dono/app/pull/{pr.Numero}",
+        ["head"] = new JsonObject
+        {
+            ["sha"] = pr.Head, ["ref"] = pr.Branch, ["repo"] = new JsonObject { ["id"] = IdDoRepositorio, ["full_name"] = "dono/app" }
+        },
+        ["base"] = new JsonObject
+        {
+            ["sha"] = Base, ["ref"] = pr.BaseRef, ["repo"] = new JsonObject { ["id"] = IdDoRepositorio, ["full_name"] = "dono/app" }
+        }
+    };
+
+    private static HttpResponseMessage Json(HttpStatusCode status, JsonNode corpo) =>
+        new(status) { Content = new StringContent(corpo.ToJsonString(), Encoding.UTF8, "application/json") };
+}

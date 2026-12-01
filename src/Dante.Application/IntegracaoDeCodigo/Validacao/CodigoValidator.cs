@@ -84,4 +84,19 @@ internal static class CodigoValidator
         titulo is { Length: > 0 } && titulo.Length <= maximo && !titulo.Any(char.IsControl) && titulo.Trim() == titulo
             ? titulo
             : throw new ArgumentException("Título vazio, longo demais ou com controle; use o título sanitizado.", nameof(titulo));
+
+    // Texto de várias linhas que o D.A.N.T.E. escreve no provedor (#350): sem controle além de \n, sem pontas e no limite.
+    internal static string ExigirTextoLongo(string? texto, int maximo, string parametro) =>
+        texto is { Length: > 0 } && texto.Length <= maximo && texto.Trim() == texto
+        && !texto.Any(c => char.IsControl(c) && c != '\n')
+            ? texto
+            : throw new ArgumentException("Texto vazio, longo demais, com pontas ou com controle.", parametro);
+
+    // Branch que o D.A.N.T.E. publica (#350): sempre sob dante/, com caracteres simples, nunca a padrão nem a de uma
+    // pessoa. A branch remota é exatamente a local.
+    internal static string ExigirBranchDoDante(string? branch) =>
+        branch is { Length: <= 200 } && branch.StartsWith("dante/", StringComparison.Ordinal)
+        && Regex.IsMatch(branch, "^dante/[A-Za-z0-9][A-Za-z0-9._/-]*$", RegexOptions.None, TimeSpan.FromMilliseconds(100))
+            ? ExigirBranch(branch, nameof(branch))
+            : throw new ArgumentException("A publicação só usa branches dante/<nome> com caracteres simples.", nameof(branch));
 }

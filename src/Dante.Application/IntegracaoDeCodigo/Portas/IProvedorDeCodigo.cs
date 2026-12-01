@@ -1,8 +1,8 @@
 namespace Dante.Application.IntegracaoDeCodigo;
 
 // Porta neutra do provedor de código (#346): somente leitura de repositório, Issues, histórico de labels e PRs. Não
-// existe método que comente, mude label, faça claim, crie branch ou PR, revise ou faça merge; mutação no GitHub será
-// ação protegida pelo gateway da AD-72, em issue própria, nunca método aqui nem chamada de agente.
+// existe método que comente, mude label, faça claim, crie branch ou PR, revise ou faça merge; mutação no GitHub é ação
+// protegida pelo gateway da AD-72, pela porta separada IMutacoesDeCodigo (#350), nunca método aqui nem chamada de agente.
 //
 // Cada adapter da Infrastructure confere a conexão, o alias e o cadastro antes de qualquer rede, resolve a credencial
 // do host só na hora da chamada (nunca a entrega a um agente), confere toda resposta contra a identidade pedida e
@@ -24,6 +24,11 @@ public interface IProvedorDeCodigo
 
     // Quem aplicou e removeu cada label, em ordem cronológica.
     Task<HistoricoDeLabelsDto> ObterHistoricoDeLabelsAsync(RepositorioDeCodigo repositorio, int numero,
+        CancellationToken cancellationToken = default);
+
+    // SHA atual de uma branch do repositório, ou nulo se ela não existe (#350: a PR só é pedida para a branch publicada
+    // no commit esperado).
+    Task<string?> ObterShaDaBranchAsync(RepositorioDeCodigo repositorio, string branch,
         CancellationToken cancellationToken = default);
 
     // Um PR agora, com head e base SHA completos. PR de outro repositório de destino é Inconsistente.

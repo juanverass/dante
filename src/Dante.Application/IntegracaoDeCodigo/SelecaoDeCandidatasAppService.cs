@@ -16,7 +16,40 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
 {
     private readonly TimeProvider relogio = relogio ?? TimeProvider.System;
 
-    public async Task<SelecaoDeCandidatasDto> SelecionarAsync(string alias, CancellationToken cancellationToken = default)
+    public Task<SelecaoDeCandidatasDto> SelecionarAsync(string alias, CancellationToken cancellationToken = default) =>
+        LerAsync(alias, async (normalizado, politica, baseLida) =>
+        {
+            var confirmado = baseLida.Repositorio;
+            var lista = await provedor.ListarIssuesAbertasAsync(confirmado, politica.LabelsExigidas, cancellationToken);
+            ExigirDoRepositorio(confirmado, lista.Repositorio);
+            if (!lista.Completo)
+                return Resultado(normalizado, SituacaoDaSelecao.Incompleta, politica, baseLida) with
+                {
+                    Mensagem = "A lista de Issues passou do limite de leitura; nenhuma Issue foi avaliada."
+                };
+
+            return await AvaliarAsync(normalizado, politica, baseLida, Nomeadas(confirmado, lista), cancellationToken);
+        }, cancellationToken);
+
+    public Task<SelecaoDeCandidatasDto> ReavaliarAsync(string alias, int numero, CancellationToken cancellationToken = default) =>
+        LerAsync(alias, async (normalizado, politica, baseLida) =>
+        {
+            CodigoValidator.ExigirNumero(numero, nameof(numero));
+            var avaliacao = await AvaliarUmaAsync(politica, baseLida, numero, null, new Dictionary<int, IssueDeCodigoDto?>(),
+                cancellationToken);
+            return Resultado(normalizado, avaliacao.Incompleta ? SituacaoDaSelecao.Incompleta : SituacaoDaSelecao.Concluida,
+                politica, baseLida) with
+            {
+                Mensagem = avaliacao.Incompleta ? "A Issue não pôde ser avaliada por inteiro." : null,
+                Candidatas = avaliacao.Candidata is { } candidata ? [candidata] : [],
+                Excluidas = avaliacao.Exclusao is { } exclusao ? [exclusao] : []
+            };
+        }, cancellationToken);
+
+    // Passos 1 a 3 do comentário da classe, comuns à seleção e à reavaliação, e a tradução de toda falha em resultado.
+    private async Task<SelecaoDeCandidatasDto> LerAsync(string alias,
+        Func<string, PoliticaDaEsteira, RepositorioNoProvedorDto, Task<SelecaoDeCandidatasDto>> avaliar,
+        CancellationToken cancellationToken)
     {
         string? normalizado = null;
         PoliticaDaEsteira? politica = null;
@@ -36,15 +69,7 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
             if (!repositorio.Corresponde(confirmado) || confirmado.IdNoProvedor is null)
                 throw Inconsistente("O provedor devolveu outro repositório.");
 
-            var lista = await provedor.ListarIssuesAbertasAsync(confirmado, politica.LabelsExigidas, cancellationToken);
-            ExigirDoRepositorio(confirmado, lista.Repositorio);
-            if (!lista.Completo)
-                return Resultado(normalizado, SituacaoDaSelecao.Incompleta, politica, baseLida) with
-                {
-                    Mensagem = "A lista de Issues passou do limite de leitura; nenhuma Issue foi avaliada."
-                };
-
-            return await AvaliarAsync(normalizado, politica, baseLida, Nomeadas(confirmado, lista), cancellationToken);
+            return await avaliar(normalizado, politica, baseLida);
         }
         catch (FalhaNoProvedorDeCodigoException ex)
         {
@@ -69,7 +94,6 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
     private async Task<SelecaoDeCandidatasDto> AvaliarAsync(string alias, PoliticaDaEsteira politica,
         RepositorioNoProvedorDto baseLida, IReadOnlyList<IssueDeCodigoDto> nomeadas, CancellationToken cancellationToken)
     {
-        var repositorio = baseLida.Repositorio;
         var candidatas = new List<CandidataDaEsteiraDto>();
         var excluidas = new List<ExclusaoDaCandidataDto>();
         var dependencias = new Dictionary<int, IssueDeCodigoDto?>();
@@ -84,60 +108,11 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
                 continue;
             }
 
-            var atual = await Reler(repositorio, nomeada.Numero, cancellationToken);
-            if (atual is not null && atual.IdNoProvedor != nomeada.IdNoProvedor)
-                throw Inconsistente("A Issue relida tem outro identificador no provedor.");
-            if (atual is not { EhPullRequest: false, Estado: EstadoDoItemDeCodigo.Aberto })
-            {
-                excluidas.Add(new(nomeada.Numero, MotivoDaExclusaoDaCandidata.MudouDuranteALeitura));
-                continue;
-            }
-
-            if (ElegibilidadeDaIssue.Labels(atual.Labels, politica) is { } motivoDeLabel)
-            {
-                excluidas.Add(new(atual.Numero, motivoDeLabel));
-                continue;
-            }
-
-            var declaracao = DependenciasDaIssue.Extrair(atual.CorpoNaoConfiavel, repositorio.NomeCompleto, atual.Numero);
-            if (MotivoDasDependencias(declaracao.Situacao) is { } motivoDeDependencia)
-            {
-                excluidas.Add(new(atual.Numero, motivoDeDependencia, declaracao.Referencia));
-                continue;
-            }
-
-            var historico = await provedor.ObterHistoricoDeLabelsAsync(repositorio, atual.Numero, cancellationToken);
-            if (historico.NumeroDaIssue != atual.Numero) throw Inconsistente("O histórico de labels é de outra Issue.");
-            if (!historico.Completo)
-            {
-                excluidas.Add(new(atual.Numero, MotivoDaExclusaoDaCandidata.HistoricoIncompleto));
-                incompleta = true;
-                continue;
-            }
-
-            if (ElegibilidadeDaIssue.AutorizadaPorHumano(historico, politica) is not { } autorizadores)
-            {
-                excluidas.Add(new(atual.Numero, MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano));
-                continue;
-            }
-
-            var pendente = await PrimeiraDependenciaPendente(repositorio, declaracao.Numeros, dependencias, cancellationToken);
-            if (pendente is { } bloqueio)
-            {
-                excluidas.Add(new(atual.Numero, bloqueio.Motivo, bloqueio.Numero));
-                continue;
-            }
-
-            candidatas.Add(new CandidataDaEsteiraDto
-            {
-                Identidade = new IdentidadeDaCandidata(repositorio, atual.Numero, atual.IdNoProvedor, atual.AtualizadaEm,
-                    baseLida.BranchPadrao, baseLida.ShaDaBranchPadrao, politica.Versao, politica.Hash),
-                Titulo = atual.Titulo,
-                UrlOficial = atual.UrlOficial,
-                Labels = atual.Labels,
-                Dependencias = declaracao.Numeros,
-                AutorizadaPor = autorizadores
-            });
+            var avaliacao = await AvaliarUmaAsync(politica, baseLida, nomeada.Numero, nomeada.IdNoProvedor, dependencias,
+                cancellationToken);
+            incompleta |= avaliacao.Incompleta;
+            if (avaliacao.Candidata is { } candidata) candidatas.Add(candidata);
+            if (avaliacao.Exclusao is { } exclusao) excluidas.Add(exclusao);
         }
 
         return Resultado(alias, incompleta ? SituacaoDaSelecao.Incompleta : SituacaoDaSelecao.Concluida, politica, baseLida) with
@@ -146,6 +121,51 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
             Candidatas = candidatas,
             Excluidas = excluidas
         };
+    }
+
+    private sealed record Avaliacao(CandidataDaEsteiraDto? Candidata, ExclusaoDaCandidataDto? Exclusao, bool Incompleta);
+
+    // Uma Issue relida sozinha e passada pelos gates, em ordem. idEsperado é o ID que a lista nomeou (nulo na reavaliação
+    // de uma Issue só): relida com outro ID, a resposta é incoerente.
+    private async Task<Avaliacao> AvaliarUmaAsync(PoliticaDaEsteira politica, RepositorioNoProvedorDto baseLida, int numero,
+        long? idEsperado, Dictionary<int, IssueDeCodigoDto?> dependencias, CancellationToken cancellationToken)
+    {
+        var repositorio = baseLida.Repositorio;
+        var atual = await Reler(repositorio, numero, cancellationToken);
+        if (atual is not null && idEsperado is { } id && atual.IdNoProvedor != id)
+            throw Inconsistente("A Issue relida tem outro identificador no provedor.");
+        if (atual is not { EhPullRequest: false, Estado: EstadoDoItemDeCodigo.Aberto })
+            return new(null, new(numero, MotivoDaExclusaoDaCandidata.MudouDuranteALeitura), false);
+
+        if (ElegibilidadeDaIssue.Labels(atual.Labels, politica) is { } motivoDeLabel)
+            return new(null, new(atual.Numero, motivoDeLabel), false);
+
+        var declaracao = DependenciasDaIssue.Extrair(atual.CorpoNaoConfiavel, repositorio.NomeCompleto, atual.Numero);
+        if (MotivoDasDependencias(declaracao.Situacao) is { } motivoDeDependencia)
+            return new(null, new(atual.Numero, motivoDeDependencia, declaracao.Referencia), false);
+
+        var historico = await provedor.ObterHistoricoDeLabelsAsync(repositorio, atual.Numero, cancellationToken);
+        if (historico.NumeroDaIssue != atual.Numero) throw Inconsistente("O histórico de labels é de outra Issue.");
+        if (!historico.Completo)
+            return new(null, new(atual.Numero, MotivoDaExclusaoDaCandidata.HistoricoIncompleto), true);
+
+        if (ElegibilidadeDaIssue.AutorizadaPorHumano(historico, politica) is not { } autorizadores)
+            return new(null, new(atual.Numero, MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano), false);
+
+        var pendente = await PrimeiraDependenciaPendente(repositorio, declaracao.Numeros, dependencias, cancellationToken);
+        if (pendente is { } bloqueio)
+            return new(null, new(atual.Numero, bloqueio.Motivo, bloqueio.Numero), false);
+
+        return new(new CandidataDaEsteiraDto
+        {
+            Identidade = new IdentidadeDaCandidata(repositorio, atual.Numero, atual.IdNoProvedor, atual.AtualizadaEm,
+                baseLida.BranchPadrao, baseLida.ShaDaBranchPadrao, politica.Versao, politica.Hash),
+            Titulo = atual.Titulo,
+            UrlOficial = atual.UrlOficial,
+            Labels = atual.Labels,
+            Dependencias = declaracao.Numeros,
+            AutorizadaPor = autorizadores
+        }, null, false);
     }
 
     // Só Issues (a lista do provedor traz PRs), uma por número, em ordem crescente. O mesmo número com outro ID no

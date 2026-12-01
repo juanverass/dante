@@ -53,6 +53,7 @@ public sealed class PayloadDaAcao
     private static readonly Regex ShaDeCommit = new("^([0-9a-f]{40}|[0-9a-f]{64})$", RegexOptions.CultureInvariant);
     private static readonly Regex Branch = new("^[A-Za-z0-9][A-Za-z0-9._/-]*$", RegexOptions.CultureInvariant);
     private static readonly Regex Email = new("^[^\\s@<>\"]+@[^\\s@<>\"]+\\.[^\\s@<>\"]+$", RegexOptions.CultureInvariant);
+    private static readonly Regex Inteiro = new("^[1-9][0-9]*$", RegexOptions.CultureInvariant);
     private static readonly Regex Alias = new("^@[a-z][a-z0-9_]*$", RegexOptions.CultureInvariant);
     private static readonly Regex Capacidade = new("^[a-z][a-z0-9_.:-]*$", RegexOptions.CultureInvariant);
 
@@ -223,6 +224,8 @@ public sealed class PayloadDaAcao
             TipoDeParametroDaAcao.ShaDeCommit => ShaDeCommit.IsMatch(valor),
             TipoDeParametroDaAcao.NomeDeBranch => BranchValida(valor),
             TipoDeParametroDaAcao.Email => Email.IsMatch(valor),
+            TipoDeParametroDaAcao.Inteiro => Inteiro.IsMatch(valor) && long.TryParse(valor, NumberStyles.None,
+                CultureInfo.InvariantCulture, out _),
             _ => false
         };
         return valido ? valor : throw new ArgumentException($"{nome} fora da forma {parametro.Tipo}.");

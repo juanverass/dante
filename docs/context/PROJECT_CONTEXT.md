@@ -111,9 +111,10 @@ principal; vínculo inválido recusa a execução.
 - **Claude Code CLI** e **Codex CLI** — executadas como processo filho; autenticação
   local da própria CLI (assinatura ou API key opcional).
 - **Git** — usado pelo `RepositoryRegistry` para validar raiz do repositório e remote.
-- **GitHub** — somente leitura e sem ativação: CI por conexão própria (AD-76/77), e Issues/PRs por GitHub App
-  dedicada com seleção de candidatas da esteira (AD-80). Nenhuma escrita no GitHub e nenhuma credencial do GitHub para
-  os agentes.
+- **GitHub** — sem ativação: CI somente leitura por conexão própria (AD-76/77); Issues/PRs por GitHub App dedicada com
+  seleção de candidatas da esteira (AD-80); e escrita (claim, push de branch `dante/…`, PR e comentário de revisão)
+  só como ação protegida do gateway da AD-72, aprovada por humano e executada pelo host com token dedicado por operação
+  (AD-82). Nenhuma credencial do GitHub nem agente SSH para os agentes, e nenhum merge pelo D.A.N.T.E.
 - **PostgreSQL/pgvector** — canônico/índices opcionais do Brain; configuração externa, migrations e reindexação explícitas.
 - **Google Sheets API** — capacidade genérica de planilhas (AD-55): OAuth local com cliente do usuário
   (`Google__ClientId`/`Google__ClientSecret`), exposta aos agentes pelo servidor MCP `dante_planilhas`.

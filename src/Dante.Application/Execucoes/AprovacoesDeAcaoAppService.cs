@@ -274,7 +274,7 @@ public sealed class AprovacoesDeAcaoAppService(
     private async Task<string?> ObservarAsync(AprovacaoDeAcao aprovacao)
     {
         var definicao = CatalogoDeAcoes.Obter(aprovacao.Acao);
-        if (observadores.FirstOrDefault(o => ReferenceEquals(o.Acao, definicao)) is not { } observador) return null;
+        if (observadores.FirstOrDefault(o => definicao is not null && o.Acoes.Contains(definicao)) is not { } observador) return null;
         try
         {
             return ProtecaoDeSegredos.Redigir(await observador.ObservarAsync(aprovacao, CancellationToken.None));

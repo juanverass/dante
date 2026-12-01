@@ -46,9 +46,16 @@ internal static class ServicosDeExecucoes
         // (ICommitDeWorktree) composto com a fila e da identidade configurada pelo host (OpcoesDaEntrega).
         services.TryAddScoped<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.EntregaDoArtefatoAppService>(provider));
-        // O estado real de uma entrega que ficou Incerta, para o gateway; sem o Git fechado, não observa nada.
+        // O estado real de uma ação que ficou Incerta, para o gateway: a entrega (sem o Git fechado, não observa nada) e
+        // as mutações do provedor de código (#350; sem as portas de código, nada), num único observador composto.
         if (!services.Any(s => s.ServiceType == typeof(Dante.Application.Execucoes.IObservadorDeAcaoProtegida)))
             services.AddScoped<Dante.Application.Execucoes.IObservadorDeAcaoProtegida>(provider =>
-                ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.ObservadorDaEntregaDoArtefato>(provider));
+                new Dante.Application.Execucoes.ObservadoresDasAcoesProtegidas(
+                [
+                    ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.ObservadorDaEntregaDoArtefato>(provider),
+                    new Dante.Application.IntegracaoDeCodigo.ObservadorDasMutacoesDeCodigo(
+                        provider.GetService<Dante.Application.IntegracaoDeCodigo.IRepositoriosDeCodigo>(),
+                        provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigo>())
+                ]));
     }
 }
