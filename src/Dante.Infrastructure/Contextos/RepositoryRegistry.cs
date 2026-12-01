@@ -200,6 +200,8 @@ public sealed class RepositoryRegistry : ICatalogoDeRepositorios
     {
         ValidateEnvironmentName(key);
         ValidateEnvironmentName(hostVariable);
+        RejectReservedHostVariable(hostVariable);
+        RejectReservedHostVariable(key);
         return SetEnvironment(alias, new RepositoryEnvironmentEntry(key, null, hostVariable));
     }
 
@@ -231,6 +233,10 @@ public sealed class RepositoryRegistry : ICatalogoDeRepositorios
         {
             if (entry.HostVariable is not null)
             {
+                if (Dante.Application.IntegracaoDeCodigo.ConexaoDeCodigo.VariavelReservada(entry.HostVariable)
+                    || Dante.Application.IntegracaoDeCodigo.ConexaoDeCodigo.VariavelReservada(entry.Key))
+                    throw new InvalidOperationException(
+                        $"Variável do host {entry.HostVariable} guarda a credencial do GitHub do host e nunca vai para agentes.");
                 var value = System.Environment.GetEnvironmentVariable(entry.HostVariable);
                 if (value is null)
                     throw new InvalidOperationException($"Variável do host {entry.HostVariable} não está configurada.");
@@ -260,6 +266,15 @@ public sealed class RepositoryRegistry : ICatalogoDeRepositorios
 
     private RepositoryDefinition RequireRepository(string alias) => repositories.TryGetValue(alias, out var repository)
         ? repository : throw new ArgumentException("Repositório não cadastrado.", nameof(alias));
+
+    // A credencial da GitHub App da porta de código (#346) é só do Worker: nenhum binding a entrega a um agente, nem um
+    // catálogo editado à mão (conferido também na resolução).
+    private static void RejectReservedHostVariable(string name)
+    {
+        if (Dante.Application.IntegracaoDeCodigo.ConexaoDeCodigo.VariavelReservada(name))
+            throw new ArgumentException("Variáveis DANTE_GITHUB_APP_* guardam a credencial do GitHub do host e nunca vão para agentes.",
+                nameof(name));
+    }
 
     private static void ValidateEnvironmentName(string name)
     {

@@ -25,6 +25,7 @@ public static class DependencyInjection
         services.AddAgentes();
         services.AddPlanilhas(configuration);
         services.AddIntegracaoDeCi(configuration);
+        services.AddIntegracaoDeCodigo(configuration);
         return services;
     }
 }
