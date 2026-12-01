@@ -11,6 +11,10 @@ public static class DependencyInjection
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
+        // Toda credencial que a configuração do host referencia como secret://host/NOME (CI da AD-76, porta de código)
+        // fica reservada ao Worker: nunca entra no ambiente de um agente, nem por binding (#348).
+        Agentes.PoliticaDeAmbienteDosAgentes.ReservarReferencias(configuration.AsEnumerable().Select(par => par.Value));
+
         // Sem configuração, os hosts continuam operando sem banco ou adapters do Brain.
         var connectionString = configuration.GetConnectionString("Dante");
         if (!string.IsNullOrWhiteSpace(connectionString))

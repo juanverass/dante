@@ -56,6 +56,10 @@ public sealed class SandboxDeSo
         var pedido = request.Sandbox ?? throw new ArgumentException("Pedido sem sandbox.", nameof(request));
         if (!Enum.IsDefined(pedido.Modo)) throw new AgentProcessStartException("Modo do sandbox inválido.");
         if (request.IsGeneral) throw new AgentProcessStartException("O General Mode não roda no sandbox de repositório.");
+        // Mesma regra de bindings dos lançamentos sem sandbox (#348): valor com credencial reservada do host recusa a
+        // sessão antes de qualquer estado; nomes reservados são descartados pelo AmbienteDoSandbox.
+        if (PoliticaDeAmbienteDosAgentes.ConferirBindings(request.EnvironmentVariables) is { } recusa)
+            throw new AgentProcessStartException(recusa);
         if (!opcoes.Provedores.TryGetValue(request.Agent, out var perfil))
             throw new AgentProcessStartException($"O provider {request.Agent} não tem perfil de sandbox de SO; sessão recusada.");
         if (!OperatingSystem.IsLinux()) throw new AgentProcessStartException("Sandbox de SO disponível apenas em Linux.");

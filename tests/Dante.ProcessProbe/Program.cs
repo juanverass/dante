@@ -38,6 +38,16 @@ internal static class Program
                 Console.WriteLine(Environment.GetEnvironmentVariable(args[1]) ?? "<unset>");
                 while (Console.In.ReadLine() is not null) { }
                 return 0;
+            // Ambiente inteiro do filho (#348), uma variável por linha, ordenado; "-until-eof" mantém o processo vivo
+            // para os testes de sessão interativa.
+            case "env-all":
+            case "env-all-until-eof":
+                foreach (var entrada in Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
+                             .OrderBy(entrada => (string)entrada.Key, StringComparer.Ordinal))
+                    Console.WriteLine($"{entrada.Key}={entrada.Value}");
+                Console.WriteLine("<fim-do-ambiente>");
+                if (args[0] == "env-all-until-eof") while (Console.In.ReadLine() is not null) { }
+                return 0;
             case "wait":
                 Console.WriteLine("ready");
                 await Task.Delay(args.Length > 1 ? int.Parse(args[1]) : Timeout.Infinite);

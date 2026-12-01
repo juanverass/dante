@@ -48,10 +48,11 @@ public sealed class AgentProcessExecutorTests
             result.StandardOutput.Trim());
     }
 
+    // #348: nem o General Mode nem o Repository Mode sem bindings herdam o ambiente do Worker; só a allowlist.
     [Fact]
-    public async Task GeneralExecutionDoesNotInheritProjectEnvironment()
+    public async Task NoModeInheritsTheWorkerEnvironment()
     {
-        const string name = "DANTE_REPO_SECRET_TEST";
+        const string name = "PROJETO_HOST_SEM_BINDING_TEST";
         var previous = Environment.GetEnvironmentVariable(name);
         Environment.SetEnvironmentVariable(name, "project-value");
         try
@@ -59,7 +60,7 @@ public sealed class AgentProcessExecutorTests
             var executor = CreateExecutor();
             var ordinary = await executor.ExecuteAsync(Request("env", name));
             var general = await executor.ExecuteAsync(Request("env", name) with { IsGeneral = true });
-            Assert.Equal("project-value", ordinary.StandardOutput.Trim());
+            Assert.Equal("<unset>", ordinary.StandardOutput.Trim());
             Assert.Equal("<unset>", general.StandardOutput.Trim());
         }
         finally { Environment.SetEnvironmentVariable(name, previous); }

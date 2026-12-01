@@ -5,7 +5,7 @@ namespace Dante.Infrastructure.Agentes;
 
 // Legado movido do Worker na #167: o nome em inglês fica até a migração explícita (AD-38).
 // Shared by the one-shot executor and interactive processes: fixed executable, ArgumentList, no shell,
-// and the same environment filtering for General Mode and repository environments.
+// and the same environment policy (PoliticaDeAmbienteDosAgentes, #348) for every mode.
 internal static class AgentProcessStartInfo
 {
     public static bool TryCreate(
@@ -45,37 +45,21 @@ internal static class AgentProcessStartInfo
             CreateNoWindow = true
         };
 
-        if (request.IsGeneral || request.EnvironmentVariables is not null)
+        // Política única de ambiente (#348): em todo modo — General, Repository com ou sem bindings, one-shot ou
+        // interativo — o agente recebe só a allowlist do host, a chave do próprio provedor e os bindings permitidos.
+        // Nada mais do Worker é herdado; binding de nome reservado é descartado e binding cujo valor carrega uma
+        // credencial reservada do host recusa o lançamento.
+        var host = startInfo.Environment.ToDictionary(par => par.Key, par => par.Value,
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        if (!PoliticaDeAmbienteDosAgentes.TryMontar(request.Agent, host, request.EnvironmentVariables, out var ambiente,
+                out var recusa))
         {
-            // Keep only the host settings needed to launch/authenticate local CLIs.
-            var inherited = new Dictionary<string, string?>(startInfo.Environment,
-                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            startInfo.Environment.Clear();
-            foreach (var name in new[] { "PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP",
-                         "TMPDIR", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL", "TERM",
-                         "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY" })
-            {
-                if (inherited.TryGetValue(name, out var value) && value is not null)
-                    startInfo.Environment[name] = value;
-            }
+            startInfo = null;
+            error = recusa!;
+            return false;
         }
-
-        if (request.EnvironmentVariables is not null)
-        {
-            foreach (var (name, value) in request.EnvironmentVariables)
-                startInfo.Environment[name] = value;
-        }
-
-        // A conexão do host não pertence ao ambiente dos agentes, inclusive em Repository Mode. Nem a credencial da
-        // GitHub App da porta de código (#346): Claude e Codex nunca recebem DANTE_GITHUB_APP_*, herdada ou por binding.
-        foreach (var name in startInfo.Environment.Keys.Where(name =>
-                     Dante.Application.IntegracaoDeCodigo.ConexaoDeCodigo.VariavelReservada(name) ||
-                     name.Equals("ConnectionStrings__Dante", StringComparison.OrdinalIgnoreCase) ||
-                     name.StartsWith("DANTE_BRAIN", StringComparison.OrdinalIgnoreCase) ||
-                     name.StartsWith("PG", StringComparison.OrdinalIgnoreCase) ||
-                     name.Equals("Google__ClientSecret", StringComparison.OrdinalIgnoreCase) ||
-                     name.Equals("DANTE_GOOGLE_KEY", StringComparison.OrdinalIgnoreCase)).ToArray())
-            startInfo.Environment.Remove(name);
+        startInfo.Environment.Clear();
+        foreach (var (name, value) in ambiente) startInfo.Environment[name] = value;
 
         foreach (var argument in request.Arguments)
         {
