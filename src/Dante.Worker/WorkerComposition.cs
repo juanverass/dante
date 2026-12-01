@@ -38,6 +38,10 @@ internal static class WorkerComposition
         {
             services.AddSingleton<TelegramAprovacoesDeAcao>();
             services.AddHostedService<ManutencaoDasAprovacoesDeAcao>();
+            // Pedido das mutações GitHub pelo dono (#352): só pede ao gateway; sem conexão de código com Escrita no host,
+            // o pedido lê e é recusado com o motivo, e nenhuma execução escreve (a porta de escrita responde
+            // NaoConfigurado sem rede).
+            services.AddSingleton<TelegramGitHub>();
         }
         // Andamento do CI de um PR (#238, AD-77): sem banco; sem conexão de CI no host, a resposta diz que não está
         // configurado.

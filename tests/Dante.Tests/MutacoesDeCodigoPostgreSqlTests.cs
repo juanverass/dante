@@ -19,7 +19,7 @@ namespace Dante.Tests;
 // única por CAS mesmo concorrente, TOCTOU (base, política, labels, ID e head relidos na execução), a porta de escrita
 // chamada por fora do gateway, comando adulterado, queda depois da escrita (Incerta com o estado observado, sem
 // repetição) e as quatro operações completas.
-public sealed class MutacoesDeCodigoPostgreSqlTests : IDisposable
+public sealed partial class MutacoesDeCodigoPostgreSqlTests : IDisposable
 {
     private static readonly ProprietarioDaExecucao DonoDaRaiz = new(Canal, Dono);
     private const string Head = "2222222222222222222222222222222222222222";

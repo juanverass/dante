@@ -376,7 +376,7 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
 
                     b.ToTable("aprovacoes_de_acao", "orquestracao", t =>
                         {
-                            t.HasCheckConstraint("ck_aprovacoes_de_acao_acao", "(acao, risco) IN (('dante.entregar_artefato_do_roteiro', 1), ('github.reivindicar_issue', 2), ('github.publicar_branch', 2), ('github.abrir_pull_request', 2), ('github.comentar_revisao', 2))");
+                            t.HasCheckConstraint("ck_aprovacoes_de_acao_acao", "(acao, risco) IN (('dante.entregar_artefato_do_roteiro', 1), ('github.reivindicar_issue', 2), ('github.publicar_branch', 2), ('github.abrir_pull_request', 2), ('github.comentar_revisao', 2), ('github.encaminhar_para_revisao', 2))");
 
                             t.HasCheckConstraint("ck_aprovacoes_de_acao_decisao", "(canal_do_decisor IS NULL) = (id_do_decisor IS NULL) AND (id_do_decisor IS NULL) = (decidida_em IS NULL) AND (estado <> 0 OR decidida_em IS NULL) AND (estado NOT IN (1, 2, 5, 6, 7, 8) OR decidida_em IS NOT NULL)");
 

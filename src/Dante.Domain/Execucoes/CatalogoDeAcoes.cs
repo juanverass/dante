@@ -180,15 +180,33 @@ public static class CatalogoDeAcoes
             new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub.")
         ]);
 
+    // Transição status:in-progress → status:review da Issue (#352), presa à PR que o D.A.N.T.E. abriu para ela nesta
+    // execução (número, ID e head lidos no pedido), com um comentário do D.A.N.T.E. É a única via do D.A.N.T.E. para
+    // status:review: sem esta aprovação, o status não muda.
+    public static readonly DefinicaoDeAcao EncaminharParaRevisao = new(PrefixoDoProvedorDeCodigo + "encaminhar_para_revisao",
+        ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: true,
+        "Transição da Issue para status:review, presa à PR aberta pelo D.A.N.T.E., com comentário do D.A.N.T.E.",
+        [
+            new("adicionar", TipoDeParametroDaAcao.Texto, 50, "Label de status aplicada."),
+            new("comentario", TipoDeParametroDaAcao.TextoLongo, 2000, "Comentário do encaminhamento."),
+            new("head", TipoDeParametroDaAcao.ShaDeCommit, 64, "Head da PR lido no pedido."),
+            new("issue", TipoDeParametroDaAcao.Inteiro, 10, "Número da Issue."),
+            new("issue_id", TipoDeParametroDaAcao.Inteiro, 19, "ID da Issue no GitHub."),
+            new("pull_request", TipoDeParametroDaAcao.Inteiro, 10, "Número da PR da Issue."),
+            new("pull_request_id", TipoDeParametroDaAcao.Inteiro, 19, "ID da PR no GitHub."),
+            new("remover", TipoDeParametroDaAcao.Texto, 50, "Label de status removida."),
+            new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub.")
+        ]);
+
     public static IReadOnlyList<DefinicaoDeAcao> Todas { get; } =
     [
         EstadoDaExecucao, EntregarResultado, ConsultarAgente, ProporPlano, EntregarSintese, EntregarArtefatoDoRoteiro,
-        ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao
+        ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao
     ];
 
-    // As ações de mutação no provedor de código (#350).
+    // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352).
     public static IReadOnlyList<DefinicaoDeAcao> DoProvedorDeCodigo { get; } =
-        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao];
+        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao];
 
     // As únicas ações que podem ter pedido de aprovação gravado (a lista do check do banco).
     public static IReadOnlyList<DefinicaoDeAcao> Protegidas { get; } = Todas.Where(a => a.Protegida).ToArray();

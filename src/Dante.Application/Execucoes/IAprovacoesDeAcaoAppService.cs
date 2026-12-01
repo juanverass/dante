@@ -14,6 +14,11 @@ public interface IAprovacoesDeAcaoAppService
     Task<IReadOnlyList<AprovacaoDeAcaoDto>> ListarEmAbertoAsync(ProprietarioDaExecucao dono,
         CancellationToken cancellationToken = default);
 
+    // Os pedidos mais recentes do dono em qualquer estado (executado, falho, incerto, cancelado, expirado ou em aberto),
+    // mais novos primeiro, para a consulta do desfecho (#352). Nada é executado nem repetido por uma consulta.
+    Task<IReadOnlyList<AprovacaoDeAcaoDto>> ListarRecentesAsync(ProprietarioDaExecucao dono, int limite,
+        CancellationToken cancellationToken = default);
+
     Task<AprovacaoDeAcaoDto?> ObterAsync(ProprietarioDaExecucao dono, Guid id, CancellationToken cancellationToken = default);
 
     // Aprovar exige o hash exibido (ao menos 12 caracteres do início); hash diferente é recusado com a mensagem.

@@ -27,6 +27,7 @@ public sealed class MutacoesDeCodigoAppService(
         "github.publicar_branch" => ["git.push"],
         "github.abrir_pull_request" => ["github.pulls.criar"],
         "github.comentar_revisao" => ["github.pulls.comentar"],
+        "github.encaminhar_para_revisao" => ["github.issues.comentar", "github.issues.labels"],
         _ => throw new ArgumentOutOfRangeException(nameof(acao), "Ação fora das mutações de código.")
     };
 
@@ -71,6 +72,29 @@ public sealed class MutacoesDeCodigoAppService(
             throw new ArgumentException("A revisão parece conter uma credencial; reescreva sem ela.");
         var (repositorio, parametros) = await FatosDoComentarioAsync(alias, pullRequest, texto, cancellationToken);
         return await PedirAsync(dono, execucao, CatalogoDeAcoes.ComentarRevisao, repositorio, parametros, cancellationToken);
+    }
+
+    public async Task<PedidoDeAcaoDto> SolicitarEncaminhamentoParaRevisaoAsync(ProprietarioDaExecucao dono, Guid idExecucao,
+        string alias, int issue, int pullRequest, CancellationToken cancellationToken = default)
+    {
+        var execucao = await ExecucaoDoDonoAsync(dono, idExecucao, cancellationToken);
+        var (repositorio, parametros) = await FatosDoEncaminhamentoAsync(alias, issue, pullRequest, execucao,
+            cancellationToken);
+        return await PedirAsync(dono, execucao, CatalogoDeAcoes.EncaminharParaRevisao, repositorio, parametros,
+            cancellationToken);
+    }
+
+    public async Task<Guid?> LocalizarExecucaoAsync(ProprietarioDaExecucao dono, string codigo,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dono);
+        if (!Execucao.TentarInterpretarCodigo(codigo, out var numero, out var avulsa)) return null;
+        var execucao = await execucoes.ConsultarPorNumeroAsync(numero, cancellationToken);
+        // O prefixo precisa ser o do tipo (J… é o job avulso, E… uma execução nova), como o código exibido.
+        return execucao is not null && (execucao.Tipo == TipoDeExecucao.Avulsa) == avulsa &&
+               dono.EDono(execucao.Canal, execucao.IdDoUsuarioNoCanal)
+            ? execucao.Id
+            : null;
     }
 
     public async Task<ExecucaoDeAcaoDto?> ExecutarAprovadaAsync(ProprietarioDaExecucao dono, Guid idAprovacao,
@@ -198,6 +222,46 @@ public sealed class MutacoesDeCodigoAppService(
         }));
     }
 
+    // A Issue aberta e em andamento, e a PR que o D.A.N.T.E. abriu para ela nesta execução (#352): uma abertura de PR
+    // executada no ledger, do mesmo repositório e da mesma Issue, cuja branch de origem é a da PR lida agora. O texto da
+    // PR no GitHub não é prova (qualquer pessoa escreve "Closes #n"); o ledger é. O head lido agora prende o pedido.
+    private async Task<(RepositorioDeCodigo, string)> FatosDoEncaminhamentoAsync(string alias, int issue, int pullRequest,
+        Execucao execucao, CancellationToken cancellationToken)
+    {
+        var (repositorio, _) = await RepositorioAsync(alias, cancellationToken);
+        var lida = await IssueReivindicadaAsync(repositorio, issue, cancellationToken);
+        var pr = await provedor.ObterPullRequestAsync(repositorio, CodigoValidator.ExigirNumero(pullRequest, nameof(pullRequest)),
+            cancellationToken);
+        if (!repositorio.Corresponde(pr.Repositorio) || pr.Repositorio.IdNoProvedor != repositorio.IdNoProvedor ||
+            pr.Numero != pullRequest)
+            throw new InvalidOperationException("O provedor devolveu uma PR de outro repositório; nada foi pedido.");
+        if (pr.Estado != EstadoDoPullRequestDeCodigo.Aberto || pr.DeFork)
+            throw new InvalidOperationException($"A PR #{pullRequest} não está aberta neste repositório; nada foi pedido.");
+        var idDoRepositorio = Numero(repositorio.IdNoProvedor!.Value);
+        var abertura = (await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken)).Any(a =>
+            a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
+            a.Alvo == repositorio.Alias && PayloadDaAcao.Parametro(a.Payload, "repositorio_id") == idDoRepositorio &&
+            PayloadDaAcao.Parametro(a.Payload, "issue") == Numero(issue) &&
+            PayloadDaAcao.Parametro(a.Payload, "branch") == pr.BranchDoHead);
+        if (!abertura)
+            throw new InvalidOperationException($"A PR #{pullRequest} não foi aberta pelo D.A.N.T.E. para a Issue #{issue} " +
+                $"na execução {execucao.Codigo}; nada foi pedido.");
+        var comentario = $"Issue encaminhada para revisão pelo D.A.N.T.E. a partir da execução {execucao.Codigo}: " +
+                         $"PR #{pr.Numero} em `{pr.ShaDoHead[..12]}`. Revisão e merge são humanos.";
+        return (repositorio, Json(new Dictionary<string, string>
+        {
+            ["adicionar"] = TransicoesDeStatus.EmRevisao,
+            ["comentario"] = comentario,
+            ["head"] = pr.ShaDoHead,
+            ["issue"] = Numero(issue),
+            ["issue_id"] = Numero(lida.IdNoProvedor),
+            ["pull_request"] = Numero(pr.Numero),
+            ["pull_request_id"] = Numero(pr.IdNoProvedor),
+            ["remover"] = TransicoesDeStatus.EmAndamento,
+            ["repositorio_id"] = idDoRepositorio
+        }));
+    }
+
     // ---- remontagem ----
 
     // O payload com os fatos de agora. Os parâmetros de intenção (o texto da revisão, o título, a base da publicação, a
@@ -227,6 +291,9 @@ public sealed class MutacoesDeCodigoAppService(
                 execucao.Codigo, cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.ComentarRevisao))
             fatos = await FatosDoComentarioAsync(alias, Inteiro("pull_request"), Parametro("corpo"), cancellationToken);
+        else if (ReferenceEquals(acao, CatalogoDeAcoes.EncaminharParaRevisao))
+            fatos = await FatosDoEncaminhamentoAsync(alias, Inteiro("issue"), Inteiro("pull_request"), execucao,
+                cancellationToken);
         else throw new InvalidOperationException("Ação fora das mutações de código.");
 
         var payload = PayloadDaAcao.Montar(acao, execucao.Id, aprovacao.IdEtapa, fatos.Repositorio.Alias, Capacidades(acao),

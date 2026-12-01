@@ -19,6 +19,11 @@ public sealed class AprovacaoDeAcaoRepository(OrquestracaoDbContext context)
                 (x.Estado == EstadoDaAprovacaoDeAcao.Pendente || x.Estado == EstadoDaAprovacaoDeAcao.Aprovada))
             .OrderBy(x => x.CriadaEm).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<AprovacaoDeAcao>> ListarRecentesDoDonoAsync(string canal, long idDoDono, int limite,
+        CancellationToken cancellationToken = default) =>
+        await DbSet.Where(x => x.CanalDoDono == canal && x.IdDoDono == idDoDono)
+            .OrderByDescending(x => x.CriadaEm).ThenBy(x => x.Id).Take(limite).ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<AprovacaoDeAcao>> ListarVencidasAsync(DateTimeOffset agora, int limite,
         CancellationToken cancellationToken = default) =>
         await DbSet.Where(x => x.ExpiraEm <= agora &&

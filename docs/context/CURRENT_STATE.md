@@ -207,10 +207,11 @@ Detalhes de uso: [README](../../README.md).
   simulado, mas **sem App, chave, política nem consumidor no homelab**. Nada chama a seleção, e sem conexão ela
   responde `NaoConfigurado` sem rede. A permissão `Contents: read` da App ainda precisa ser confirmada numa instalação
   real;
-- escrita no GitHub pelo gateway da AD-72 (#350, AD-82): claim, publicação de branch, PR e comentário de revisão como
-  ações protegidas, prontos e testados contra o GitHub simulado e Git real, mas **sem escrita na conexão, sem App com
-  escrita e sem consumidor**: nenhum comando pede as mutações, e o `/acoes` aprova mas ninguém executa a aprovada. Sem
-  merge pelo D.A.N.T.E.;
+- escrita no GitHub pelo gateway da AD-72 (#350, AD-82; consumidor #352, AD-83): claim, publicação de branch, PR,
+  comentário de revisão e `status:in-progress → status:review` como ações protegidas, pedidas pelo dono em `/github`,
+  aprovadas em `/acoes` e executadas uma vez pelo consumidor, testadas contra o GitHub simulado, Git real e
+  PostgreSQL 17, mas **sem escrita na conexão e sem App com escrita no homelab**: um pedido lê e é recusado, e nenhuma
+  execução escreve. A esteira não pede mutações (só o dono). Sem merge pelo D.A.N.T.E.;
 - CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
@@ -305,9 +306,10 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   a governança da escrita como capacidade conferida pelo host (#343, PR #345, AD-79), **sem ativação**, e a porta
   somente leitura de Issues/PRs com GitHub App e a seleção de candidatas por política externa com hash (#346, PR #347,
   AD-80), também sem ativação, e o ambiente dos agentes por allowlist explícita, com as credenciais do Worker
-  reservadas (#348, PR #349, AD-81). As mutações no GitHub pelo gateway da AD-72 (#350, AD-82) estão em revisão, sem
-  ativação. A credencial da App no host, um consumidor das mutações, CI de PR automático e merge automatizado seguem
-  pendentes.
+  reservadas (#348, PR #349, AD-81), e as mutações no GitHub pelo gateway da AD-72 (#350, PR #351, AD-82). O pedido
+  das mutações pelo dono no Telegram, o consumidor da aprovada e a transição para `status:review` (#352, AD-83) estão
+  em revisão, sem ativação. A credencial da App no host, a esteira como solicitante, CI de PR automático e merge
+  automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
   somente leitura (#237) em revisão; correlação PR/commit e consulta pelo Telegram (#238) é o próximo.
@@ -1431,6 +1433,28 @@ depois da escrita, CAS de SHA, contenção, concorrência do push, configuraçã
 `MutacoesDeCodigoPostgreSqlTests` (gateway real: pedido sem efeito, aprovação pelo hash, CAS concorrente, TOCTOU de base,
 política, ID, labels e dependência, porta chamada por fora do gateway, comando adulterado, queda depois da escrita e as
 quatro operações ponta a ponta).
+
+## Mutações GitHub pelo dono no Telegram (#352, AD-83)
+
+Terceiro incremento da integração GitHub da Epic #334, **sem ativação**
+([guia](../development/integracao-de-codigo.md#pedido-e-execução-pelo-telegram-352)):
+- `/github claim|publicar|pr|revisao|concluir <E…|J…> <@alias> …` (`TelegramGitHub`): gramática fechada, só o dono e só
+  sob uma execução dele; o pedido lê os fatos e devolve o resumo com o hash curto, sem escrever no GitHub;
+- o consumidor confiável (`ConsumidorDeAcoesAprovadas`) executa a aprovada pela ação gravada (entrega do artefato ou
+  mutação de código), só logo depois da aprovação do hash pelo dono ou por `/acoes executar <id>` (aprovada e não
+  executada, por exemplo depois de um reinício). Listagem, consulta, manutenção e comentários no GitHub nunca executam;
+- execução única pelo CAS do gateway (`xmin`): cliques repetidos ou simultâneos executam uma vez; `EmExecucao` vira
+  `Incerto` na partida com o estado relido; `/acoes estado <id>` mostra o desfecho gravado, inclusive `Incerto`;
+- quinta ação protegida `github.encaminhar_para_revisao` (`status:in-progress → status:review`), presa à PR que o
+  D.A.N.T.E. abriu para a Issue na mesma execução (abertura `Executada` no ledger) e ao head lido; mesma troca de status
+  do claim (acrescenta antes de remover, releitura, comentário uma vez), token com `issues: write` e
+  `pull_requests: read`. Migration `AcaoDeEncaminharParaRevisao` (só o check das ações), não aplicada no banco canônico.
+
+Testes: `MutacoesDeCodigoPostgreSqlTests.Telegram` (PostgreSQL 17, GitHub simulado e Telegram falso: pedido sem efeito,
+hash, aprovação e execução única, duplo clique, cliques simultâneos, reinício antes e durante a execução, outras
+identidades, fatos e SHA alterados, 429, 401 de credencial recusada, 5xx com e sem efeito, rede no meio do claim,
+comentário no GitHub, encaminhamento para revisão e head alterado) e `MutacoesDeCodigoGitHubTests` (encaminhamento no
+adapter e conjunto fechado de comandos).
 
 ## Ambiente dos agentes (#348, AD-81)
 

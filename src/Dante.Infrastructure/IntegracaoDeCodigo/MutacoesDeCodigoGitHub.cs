@@ -42,6 +42,9 @@ internal sealed class MutacoesDeCodigoGitHub(
         OperacaoDeEscritaDeCodigo.AbrirPullRequest => new Dictionary<string, string>
             { ["contents"] = "read", ["metadata"] = "read", ["pull_requests"] = "write" },
         OperacaoDeEscritaDeCodigo.ComentarRevisao => new Dictionary<string, string> { ["metadata"] = "read", ["pull_requests"] = "write" },
+        // Labels e comentário na Issue; a PR só é relida.
+        OperacaoDeEscritaDeCodigo.EncaminharParaRevisao => new Dictionary<string, string>
+            { ["issues"] = "write", ["metadata"] = "read", ["pull_requests"] = "read" },
         _ => throw new ArgumentOutOfRangeException(nameof(operacao))
     };
 
@@ -73,6 +76,7 @@ internal sealed class MutacoesDeCodigoGitHub(
                 PublicacaoDeBranch push => await PublicarAsync(acesso, push, cancellationToken),
                 AberturaDePullRequest pr => await AbrirPullRequestAsync(acesso, pr, cancellationToken),
                 ComentarioDeRevisao revisao => await ComentarRevisaoAsync(acesso, revisao, cancellationToken),
+                EncaminhamentoParaRevisao encaminhamento => await EncaminharAsync(acesso, encaminhamento, cancellationToken),
                 _ => new DesfechoDaMutacaoDeCodigo.Recusada(null, "Operação de escrita desconhecida.")
             };
         }
@@ -95,7 +99,9 @@ internal sealed class MutacoesDeCodigoGitHub(
             var acesso = new Acesso(conexao, comando.Repositorio, token, Caminho(comando.Repositorio));
             return comando switch
             {
-                ReivindicacaoDeIssue claim => await DescreverClaimAsync(acesso, claim, cancellationToken),
+                ReivindicacaoDeIssue claim => await DescreverTrocaAsync(acesso, Troca(claim), cancellationToken),
+                EncaminhamentoParaRevisao encaminhamento => await DescreverTrocaAsync(acesso, Troca(encaminhamento),
+                    cancellationToken),
                 PublicacaoDeBranch push => $"Branch remota {push.Branch}: " +
                     (await ShaRemotoAsync(acesso, push.Branch, cancellationToken) ?? "ausente") + ".",
                 AberturaDePullRequest pr => await DescreverPullRequestsAsync(acesso, pr, cancellationToken),
@@ -115,9 +121,51 @@ internal sealed class MutacoesDeCodigoGitHub(
         }
     }
 
-    // ---- claim ----
+    // ---- troca de status: claim (#350) e encaminhamento para revisão (#352) ----
 
-    private async Task<DesfechoDaMutacaoDeCodigo> ReivindicarAsync(Acesso acesso, ReivindicacaoDeIssue claim,
+    // A troca de status de uma Issue (número + ID) com o comentário do D.A.N.T.E. Nome entra nas mensagens ("claim",
+    // "encaminhamento"); OutraVia é a recusa quando a Issue já está no destino sem o comentário desta aprovação.
+    private sealed record TrocaDeStatus(int Numero, long IdDaIssue, string Remover, string Adicionar, string Comentario,
+        AutorizacaoDeMutacao Autorizacao, string Nome, string OutraVia);
+
+    private static TrocaDeStatus Troca(ReivindicacaoDeIssue claim) => new(claim.Numero, claim.IdDaIssue, claim.Remover,
+        claim.Adicionar, claim.Comentario, claim.Autorizacao, "claim",
+        $"A Issue #{claim.Numero} já está em andamento por outra via; nada foi escrito.");
+
+    private static TrocaDeStatus Troca(EncaminhamentoParaRevisao encaminhamento) => new(encaminhamento.Issue,
+        encaminhamento.IdDaIssue, encaminhamento.Remover, encaminhamento.Adicionar, encaminhamento.Comentario,
+        encaminhamento.Autorizacao, "encaminhamento",
+        $"A Issue #{encaminhamento.Issue} já está em revisão por outra via; nada foi escrito.");
+
+    private Task<DesfechoDaMutacaoDeCodigo> ReivindicarAsync(Acesso acesso, ReivindicacaoDeIssue claim,
+        CancellationToken cancellationToken) => TrocarStatusAsync(acesso, Troca(claim), cancellationToken);
+
+    // A PR relida agora (mesmo ID, aberta, do repositório, mesmo head) antes de qualquer escrita; depois, a mesma troca
+    // de status do claim, com as mesmas garantias (acrescenta antes de remover, releitura, comentário uma vez).
+    private async Task<DesfechoDaMutacaoDeCodigo> EncaminharAsync(Acesso acesso, EncaminhamentoParaRevisao encaminhamento,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var dados = await LerAsync(acesso, $"{acesso.Caminho}/pulls/{encaminhamento.PullRequest}", cancellationToken) ??
+                throw new FalhaNoProvedorDeCodigoException(MotivoDaFalhaDeCodigo.NaoEncontrado, "A PR não existe mais neste repositório.");
+            var pr = MapeamentoDeCodigoDoGitHub.PullRequest(acesso.Repositorio, encaminhamento.PullRequest, dados);
+            if (pr.IdNoProvedor != encaminhamento.IdDoPullRequest)
+                return Recusada("A PR relida não é a do pedido (ID); nada foi escrito.");
+            if (pr.Estado != EstadoDoPullRequestDeCodigo.Aberto || pr.DeFork)
+                return Recusada($"A PR #{encaminhamento.PullRequest} não está aberta neste repositório; nada foi escrito.");
+            if (pr.ShaDoHead != encaminhamento.Head)
+                return Recusada($"O head da PR mudou depois do pedido (pedido {encaminhamento.Head[..12]}, agora " +
+                                $"{pr.ShaDoHead[..12]}); nada foi escrito.");
+        }
+        catch (FalhaNoProvedorDeCodigoException ex)
+        {
+            return new DesfechoDaMutacaoDeCodigo.Recusada(ex.Motivo, ex.Message);
+        }
+        return await TrocarStatusAsync(acesso, Troca(encaminhamento), cancellationToken);
+    }
+
+    private async Task<DesfechoDaMutacaoDeCodigo> TrocarStatusAsync(Acesso acesso, TrocaDeStatus claim,
         CancellationToken cancellationToken)
     {
         IssueDeCodigoDto antes;
@@ -146,8 +194,10 @@ internal sealed class MutacoesDeCodigoGitHub(
                 return new DesfechoDaMutacaoDeCodigo.Recusada(ex.Motivo, ex.Message);
             }
             return nosso is true
-                ? new DesfechoDaMutacaoDeCodigo.JaAplicada($"Issue #{claim.Numero} já reivindicada por esta aprovação.")
-                : Recusada($"A Issue #{claim.Numero} já está em andamento por outra via; nada foi escrito.");
+                ? new DesfechoDaMutacaoDeCodigo.JaAplicada(claim.Nome == "claim"
+                    ? $"Issue #{claim.Numero} já reivindicada por esta aprovação."
+                    : $"Issue #{claim.Numero} já em {claim.Adicionar} por esta aprovação.")
+                : Recusada(claim.OutraVia);
         }
         if (Status(antes.Labels) is not [var atual] || atual != claim.Remover)
             return Recusada($"As labels de status da Issue #{claim.Numero} mudaram ({string.Join(", ", Status(antes.Labels))}); " +
@@ -158,7 +208,7 @@ internal sealed class MutacoesDeCodigoGitHub(
             new Dictionary<string, object> { ["labels"] = new[] { claim.Adicionar } }, cancellationToken);
         if (adicao.Definitiva && !adicao.Sucesso)
             return new DesfechoDaMutacaoDeCodigo.Recusada(adicao.Motivo,
-                $"O GitHub recusou a label de claim ({adicao.Mensagem}); nada foi escrito.");
+                $"O GitHub recusou a label de {claim.Nome} ({adicao.Mensagem}); nada foi escrito.");
         if (!adicao.Sucesso)
         {
             // Sem resposta: a remoção só segue se a releitura mostra a label nova (nunca uma Issue sem status).
@@ -169,12 +219,12 @@ internal sealed class MutacoesDeCodigoGitHub(
             }
             catch (FalhaNoProvedorDeCodigoException)
             {
-                return new DesfechoDaMutacaoDeCodigo.Incerta("A label de claim foi enviada sem resposta, e a Issue não pôde ser relida.", null);
+                return new DesfechoDaMutacaoDeCodigo.Incerta($"A label de {claim.Nome} foi enviada sem resposta, e a Issue não pôde ser relida.", null);
             }
             if (!relida.Labels.Contains(claim.Adicionar))
                 return Status(relida.Labels) is [var igual] && igual == claim.Remover
-                    ? Recusada($"O claim não teve efeito, conferido na releitura ({adicao.Mensagem}).")
-                    : new DesfechoDaMutacaoDeCodigo.Incerta("As labels mudaram durante o claim.",
+                    ? Recusada($"O {claim.Nome} não teve efeito, conferido na releitura ({adicao.Mensagem}).")
+                    : new DesfechoDaMutacaoDeCodigo.Incerta($"As labels mudaram durante o {claim.Nome}.",
                         $"Labels de status da Issue #{claim.Numero}: {string.Join(", ", Status(relida.Labels))}.");
         }
         var remocao = await EscreverAsync(acesso, RotaDeEscrita.RemoverLabel(claim.Numero, claim.Remover), null,
@@ -187,30 +237,30 @@ internal sealed class MutacoesDeCodigoGitHub(
         }
         catch (FalhaNoProvedorDeCodigoException)
         {
-            return new DesfechoDaMutacaoDeCodigo.Incerta("O claim foi enviado, mas a Issue não pôde ser relida.", null);
+            return new DesfechoDaMutacaoDeCodigo.Incerta($"O {claim.Nome} foi enviado, mas a Issue não pôde ser relida.", null);
         }
         if (!NoDestino(depois.Labels, claim))
         {
             var observado = $"Labels de status da Issue #{claim.Numero}: {string.Join(", ", Status(depois.Labels))}.";
             return Status(depois.Labels) is [var igual] && igual == claim.Remover && !adicao.Sucesso && !remocao.Sucesso
-                ? Recusada($"O claim não teve efeito, conferido na releitura ({adicao.Mensagem}).")
-                : new DesfechoDaMutacaoDeCodigo.Incerta("O claim ficou pela metade e não é repetido.", observado);
+                ? Recusada($"O {claim.Nome} não teve efeito, conferido na releitura ({adicao.Mensagem}).")
+                : new DesfechoDaMutacaoDeCodigo.Incerta($"O {claim.Nome} ficou pela metade e não é repetido.", observado);
         }
 
-        // O comentário é a trilha do claim no GitHub; as labels são o claim. Sem ele, o claim continua feito e o motivo é
+        // O comentário é a trilha da troca no GitHub; as labels são a troca. Sem ele, a troca continua feita e o motivo é
         // relatado no resultado.
         var comentario = await ComentarUmaVezAsync(acesso, claim.Numero, claim.Comentario, claim.Autorizacao, cancellationToken);
         return new DesfechoDaMutacaoDeCodigo.Aplicada($"Issue #{claim.Numero}: {claim.Remover} → {claim.Adicionar}; " +
                                                       comentario.Detalhe + ".");
     }
 
-    private static bool NoDestino(IReadOnlyList<string> labels, ReivindicacaoDeIssue claim) =>
+    private static bool NoDestino(IReadOnlyList<string> labels, TrocaDeStatus claim) =>
         Status(labels) is [var unico] && unico == claim.Adicionar;
 
     private static string[] Status(IReadOnlyList<string> labels) =>
         labels.Where(l => l.StartsWith(PoliticaDaEsteira.PrefixoDeStatus, StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray();
 
-    private async Task<IssueDeCodigoDto> IssueAsync(Acesso acesso, ReivindicacaoDeIssue claim, CancellationToken cancellationToken)
+    private async Task<IssueDeCodigoDto> IssueAsync(Acesso acesso, TrocaDeStatus claim, CancellationToken cancellationToken)
     {
         var dados = await LerAsync(acesso, $"{acesso.Caminho}/issues/{claim.Numero}", cancellationToken) ??
             throw new FalhaNoProvedorDeCodigoException(MotivoDaFalhaDeCodigo.NaoEncontrado, "A Issue não existe mais neste repositório.");
@@ -220,11 +270,11 @@ internal sealed class MutacoesDeCodigoGitHub(
             : throw MapeamentoDeCodigoDoGitHub.Inconsistente("A Issue relida não é a do pedido (número ou ID); nada foi escrito.");
     }
 
-    private async Task<string> DescreverClaimAsync(Acesso acesso, ReivindicacaoDeIssue claim, CancellationToken cancellationToken)
+    private async Task<string> DescreverTrocaAsync(Acesso acesso, TrocaDeStatus claim, CancellationToken cancellationToken)
     {
         var issue = await IssueAsync(acesso, claim, cancellationToken);
         var comentario = await ComentarioExistenteAsync(acesso, claim.Numero, claim.Autorizacao.Marcador, cancellationToken);
-        return $"Issue #{claim.Numero}: status {string.Join(", ", Status(issue.Labels))}; comentário de claim " +
+        return $"Issue #{claim.Numero}: status {string.Join(", ", Status(issue.Labels))}; comentário de {claim.Nome} " +
                (comentario switch { true => "presente", false => "ausente", null => "não conferido (limite)" }) + ".";
     }
 

@@ -13,6 +13,11 @@ public interface IAprovacaoDeAcaoRepository : IRepository<AprovacaoDeAcao>
     Task<IReadOnlyList<AprovacaoDeAcao>> ListarEmAbertoDoDonoAsync(string canal, long idDoDono,
         CancellationToken cancellationToken = default);
 
+    // Os pedidos mais recentes do dono em qualquer estado, mais novos primeiro (#352: consulta do desfecho, inclusive
+    // Incerto, pelo id curto).
+    Task<IReadOnlyList<AprovacaoDeAcao>> ListarRecentesDoDonoAsync(string canal, long idDoDono, int limite,
+        CancellationToken cancellationToken = default);
+
     // Em aberto com o prazo vencido em `agora` (para expirar).
     Task<IReadOnlyList<AprovacaoDeAcao>> ListarVencidasAsync(DateTimeOffset agora, int limite,
         CancellationToken cancellationToken = default);

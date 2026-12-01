@@ -12,7 +12,8 @@ namespace Dante.Infrastructure.IntegracaoDeCodigo;
 //   IntegracaoDeCodigo__Conexoes__<id>__Instalacao   = 7890123
 //   IntegracaoDeCodigo__Conexoes__<id>__ChavePrivada = secret://host/DANTE_GITHUB_APP_<NOME>
 //   IntegracaoDeCodigo__Conexoes__<id>__Repositorios = @alias1,@alias2
-//   IntegracaoDeCodigo__Conexoes__<id>__Escrita      = reivindicar_issue,publicar_branch,abrir_pull_request,comentar_revisao
+//   IntegracaoDeCodigo__Conexoes__<id>__Escrita      = reivindicar_issue,publicar_branch,abrir_pull_request,comentar_revisao,
+//                                                      encaminhar_para_revisao
 //
 // Escrita (#350) é opcional e fechada: sem ela, a conexão só lê, e toda mutação responde NaoConfigurado sem rede.
 // Cada operação listada libera só aquela mutação, sempre por um token dedicado com as permissões exatas dela; nome
@@ -60,7 +61,8 @@ internal sealed class ConexoesDeCodigoAutorizadas
             ["reivindicar_issue"] = OperacaoDeEscritaDeCodigo.ReivindicarIssue,
             ["publicar_branch"] = OperacaoDeEscritaDeCodigo.PublicarBranch,
             ["abrir_pull_request"] = OperacaoDeEscritaDeCodigo.AbrirPullRequest,
-            ["comentar_revisao"] = OperacaoDeEscritaDeCodigo.ComentarRevisao
+            ["comentar_revisao"] = OperacaoDeEscritaDeCodigo.ComentarRevisao,
+            ["encaminhar_para_revisao"] = OperacaoDeEscritaDeCodigo.EncaminharParaRevisao
         };
 
     private static IReadOnlySet<OperacaoDeEscritaDeCodigo> Escrita(string? valor, string conexao)

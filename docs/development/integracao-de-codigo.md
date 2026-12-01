@@ -1,15 +1,19 @@
-# Integração de código: leitura, seleção e escrita pelo gateway (#346, #350)
+# Integração de código: leitura, seleção e escrita pelo gateway (#346, #350, #352)
 
-Integração GitHub da Epic #334, em dois incrementos, **ambos sem ativação**:
+Integração GitHub da Epic #334, em três incrementos, **todos sem ativação**:
 
 - **leitura e seleção** (#346, [AD-80](../context/ARCHITECTURE_DECISIONS.md#ad-80--porta-neutra-somente-leitura-de-código-github-app-dedicada-e-seleção-de-candidatas-por-política-externa-com-hash-346)):
   o D.A.N.T.E. lê repositório, Issues, histórico de labels e PRs do GitHub e seleciona as Issues candidatas da esteira;
 - **escrita** (#350, [AD-82](../context/ARCHITECTURE_DECISIONS.md#ad-82--mutações-no-github-como-ações-protegidas-da-ad-72-por-porta-de-escrita-separada-e-git-fechado-do-host-350)):
   claim, publicação de branch, abertura de PR e comentário de revisão, cada um como ação protegida do gateway da AD-72,
-  com aprovação humana do hash. Ver [Escrita pelo gateway](#escrita-pelo-gateway-350).
+  com aprovação humana do hash. Ver [Escrita pelo gateway](#escrita-pelo-gateway-350);
+- **consumidor pelo Telegram** (#352, [AD-83](../context/ARCHITECTURE_DECISIONS.md#ad-83--consumidor-das-mutações-github-pelo-dono-no-telegram-execução-explícita-e-transição-para-revisão-por-ação-protegida-352)):
+  o dono pede as mutações por `/github`, aprova o hash em `/acoes`, e o consumidor confiável executa a aprovada uma vez;
+  a transição `status:in-progress → status:review` vira a quinta ação protegida. Ver
+  [Pedido e execução pelo Telegram](#pedido-e-execução-pelo-telegram-352).
 
-Nada disso é chamado pelo Worker: os casos de uso existem compostos, sem gatilho, e nenhuma conexão do host tem
-escrita.
+A seleção não tem chamador, e nenhuma conexão do host tem escrita: no homelab, um pedido por `/github` lê e é recusado
+com o motivo, e nenhuma execução escreve.
 
 ## Onde vive
 
@@ -17,9 +21,10 @@ escrita.
 | --- | --- |
 | Application | `IntegracaoDeCodigo/{Contratos, Portas, CasosDeUso, Validacao}`, `SelecaoDeCandidatasAppService` |
 | Infrastructure | `IntegracaoDeCodigo/{ProvedorDeCodigoGitHub, MapeamentoDeCodigoDoGitHub, TokensDeInstalacaoDoGitHubApp, ConexoesDeCodigoAutorizadas, RepositoriosDeCodigoConfigurados, PoliticasDaEsteiraEmArquivo}` |
+| Consumidor (#352) | Application: `Execucoes/ConsumidorDeAcoesAprovadas`; Worker: `Telegram/{TelegramGitHub, TelegramAprovacoesDeAcao}` |
 | Escrita (#350) | Application: `IntegracaoDeCodigo/{MutacoesDeCodigoAppService, ComandosDaAprovacao}`, `Contratos/MutacoesDeCodigo.cs`, `Portas/{IMutacoesDeCodigo, IConferenciaDeMutacaoAutorizada, IInspecaoDePublicacao}`; Infrastructure: `IntegracaoDeCodigo/{MutacoesDeCodigoGitHub, PublicacaoDeBranchesGit}` |
 | Composição | `Composicao/IntegracaoDeCodigoServiceCollectionExtensions.cs`, `Composicao/ServicosDeIntegracaoDeCodigo.cs` |
-| Testes | `ProvedorDeCodigoGitHubTests` (adapter e seleção contra GitHub simulado), `IntegracaoDeCodigoTests`, `MutacoesDeCodigoGitHubTests` e `MutacoesDeCodigoPostgreSqlTests` (escrita) |
+| Testes | `ProvedorDeCodigoGitHubTests` (adapter e seleção contra GitHub simulado), `IntegracaoDeCodigoTests`, `MutacoesDeCodigoGitHubTests` e `MutacoesDeCodigoPostgreSqlTests` (escrita) e `MutacoesDeCodigoPostgreSqlTests.Telegram` (consumidor, #352) |
 
 A porta (`IProvedorDeCodigo`) é separada da porta de CI (AD-76): conexões, credencial e erros próprios. O transporte
 HTTP é o mesmo (`ClienteDaApiDoGitHub`: só GET, timeout, repetição com backoff e jitter, 403 de limite de taxa
@@ -188,9 +193,10 @@ nenhum agente pede, aprova ou executa: as ações não são ferramentas de sess�
 | `github.publicar_branch` | `SolicitarPublicacaoAsync(…, issue, "dante/…")` | branch local no mesmo commit, inspeção sobre a base aprovada, Issue aberta e `status:in-progress` | push da branch nova, sem `--force` | `contents: write` |
 | `github.abrir_pull_request` | `SolicitarPullRequestAsync(…, issue, "dante/…", título?)` | branch remota no commit aprovado, Issue aberta, reivindicada e com o mesmo ID | PR para a branch padrão, `Closes #n`, sem merge | `pull_requests: write`, `contents: read` |
 | `github.comentar_revisao` | `SolicitarComentarioDeRevisaoAsync(…, pr, texto)` | PR aberta, do próprio repositório, mesmo ID e **mesmo head** | um comentário na PR | `pull_requests: write` |
+| `github.encaminhar_para_revisao` (#352) | `SolicitarEncaminhamentoParaRevisaoAsync(…, issue, pr)` | Issue aberta e em `status:in-progress`; PR aberta, mesmo ID e **mesmo head**; a abertura dessa PR pelo D.A.N.T.E. `Executada` no ledger da mesma execução, para a mesma Issue e a mesma branch | `status:in-progress` → `status:review` e um comentário do D.A.N.T.E. | `issues: write`, `pull_requests: read` |
 
-Todas pedem também `metadata: read`. A execução da aprovada é `ExecutarAprovadaAsync(dono, id)`; nenhum adaptador a
-chama ainda.
+Todas pedem também `metadata: read`. A execução da aprovada é `ExecutarAprovadaAsync(dono, id)`, chamada pelo
+consumidor confiável (#352).
 
 **Antes de qualquer rede**, o adapter de escrita confere no ledger que o pedido está `EmExecucao`, é da ação, tem o hash e
 que cada parâmetro do comando é o do payload gravado. Depois confere a conexão (que precisa listar a operação em
@@ -230,6 +236,62 @@ host, pelo Git fechado (`PublicacaoDeBranchesGit`):
 
 A branch remota ausente é criada; no mesmo commit, a publicação já está feita; em outro commit, é recusada.
 
+## Pedido e execução pelo Telegram (#352)
+
+O fluxo inteiro é do dono da execução, por comandos dele, e nenhum agente participa:
+
+```text
+/github claim E42 @exemplo 7          pede; lê os fatos no GitHub; nada é escrito
+        → resumo + hash curto + "/acoes aprovar 1a2b3c4d <hash>"
+/acoes  (botão Aprovar <hash>)        aprova o hash exibido e, na mesma decisão, o consumidor executa uma vez
+        → "✅ Ação 1a2b3c4d executada: …" | "❌ … não teve efeito" | "⚠️ … ficou incerta e não será repetida"
+/acoes estado 1a2b3c4d                consulta o desfecho gravado (inclusive o estado observado de um Incerto)
+/acoes executar 1a2b3c4d              só para um pedido já aprovado que não executou (reinício no meio)
+```
+
+| Comando | Operação |
+| --- | --- |
+| `/github claim <E…\|J…> <@alias> <issue>` | `github.reivindicar_issue`, se a Issue for agora a candidata da esteira |
+| `/github publicar <E…> <@alias> <issue> <branch dante/…>` | `github.publicar_branch` |
+| `/github pr <E…> <@alias> <issue> <branch dante/…> [título]` | `github.abrir_pull_request` |
+| `/github revisao <E…> <@alias> <pr> <texto>` | `github.comentar_revisao`, preso ao head atual |
+| `/github concluir <E…> <@alias> <issue> <pr>` | `github.encaminhar_para_revisao` |
+
+Garantias:
+
+- **sem payload livre**: argumentos posicionais tipados; só o título e o texto da revisão são texto, viram parâmetros do
+  payload e passam pela proteção de segredos;
+- **só o dono**: a execução é resolvida entre as do dono (prefixo do tipo conferido), e `/acoes` só mostra, decide,
+  executa e consulta os pedidos do próprio usuário;
+- **execução só por decisão explícita**: logo depois de aprovar o hash, ou por `/acoes executar`. Listagem, consulta,
+  manutenção e comentários no GitHub nunca executam; um pedido pendente não executa;
+- **uma vez**: o início gravado sob o `xmin` (CAS do gateway) decide entre cliques repetidos ou simultâneos; executado,
+  sem efeito e incerto são terminais;
+- **reinício**: aprovado e não iniciado continua aprovado (executa só por `/acoes executar`); em execução vira `Incerto`
+  na partida, com o estado relido no GitHub, e não se repete.
+
+### Checklist de operação de teste
+
+Para exercitar o fluxo num ambiente de teste, **nunca no serviço do homelab nem num repositório real sem decisão
+humana registrada**:
+
+1. confirmar que é um Worker de teste: banco descartável, `Orquestracao:Habilitada` ligada só nele, outro bot do
+   Telegram, e `deploy/systemd/dante.service`, runner e workflows intocados;
+2. GitHub de teste: uma App própria instalada só num repositório de teste, chave em `DANTE_GITHUB_APP_<NOME>` do
+   ambiente do Worker de teste, política em `~/.dante/esteira/<alias>.json`, e `Escrita` da conexão listando só as
+   operações a exercitar;
+3. conferir que nenhum agente recebe a credencial (AD-81) e que nenhuma sessão de agente está aberta durante o push
+   (risco de `/proc/<pid>/environ` do mesmo UID, AD-82);
+4. Issue de teste com `status:ready`, `esteira:autorizada` aplicada por um autorizador listado e `Nenhuma.` nas
+   dependências; criar uma execução do dono (`/execucoes` mostra o código);
+5. `/github claim`, conferir o hash e os parâmetros, aprovar em `/acoes` e conferir no GitHub as labels e o comentário
+   com o marcador; `/acoes estado` mostra `executada`;
+6. repetir o botão e `/acoes executar`: nenhuma escrita nova;
+7. publicar, abrir a PR e `concluir`, aprovando cada hash; conferir `status:review` só depois da última aprovação;
+8. registrar na Issue de teste as permissões devolvidas na emissão, `performed_via_github_app` nos comentários e a
+   revogação do token, que são pressupostos ainda não confirmados numa App real;
+9. ao terminar: remover `Escrita` da conexão, revogar a chave da App de teste e desligar o Worker de teste.
+
 ## Implantação futura (não feita nestas issues)
 
 Nada abaixo foi executado. Cada passo é operacional e precisa de decisão humana registrada:
@@ -240,9 +302,10 @@ Nada abaixo foi executado. Cada passo é operacional e precisa de decisão human
 3. configurar `IntegracaoDeCodigo:Conexoes:<id>` e escrever a política em `~/.dante/esteira/<alias>.json`;
 4. só então uma issue própria liga algum consumidor da seleção. Até lá, nada chama o caso de uso;
 5. para a escrita (#350): conceder à App `Issues`, `Pull requests` e `Contents` com escrita, listar as operações em
-   `IntegracaoDeCodigo:Conexoes:<id>:Escrita`, decidir se leitura e escrita ficam em Apps separadas (segregação de
-   perfis) e ligar um consumidor que peça as mutações e execute a aprovada depois da decisão em `/acoes`;
+   `IntegracaoDeCodigo:Conexoes:<id>:Escrita` e decidir se leitura e escrita ficam em Apps separadas (segregação de
+   perfis). O consumidor pelo Telegram já existe (#352): com isso feito, `/github` e `/acoes` passam a escrever;
 6. confirmar numa instalação real: as permissões exatas devolvidas na emissão, `performed_via_github_app` nos
    comentários da App, `Contents: read` na rota `git/ref` e a revogação do token;
 7. etapas seguintes, cada uma com issue própria: revisão independente pelo segundo agente, acompanhamento do CI pelo
-   head SHA (AD-77), merge protegido e rollback, transição `status:in-progress → status:review` e a #344.
+   head SHA (AD-77), merge protegido e rollback, a esteira pedindo as mutações (hoje só o dono pede; a transição para
+   `status:review` já é ação protegida, #352) e a #344.

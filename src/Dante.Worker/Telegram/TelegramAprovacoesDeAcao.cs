@@ -17,8 +17,11 @@ public sealed class TelegramAprovacoesDeAcao(IServiceScopeFactory escopos, ITele
     public const string Desabilitado =
         "Aprovações de ação não estão habilitadas neste Worker (dependem do ledger de execuções).";
     public const string Indisponivel = "Aprovações de ação indisponíveis (banco de dados); nada foi decidido. Tente novamente.";
-    internal const string Uso = "Uso: /acoes | /acoes aprovar <id> <hash> | /acoes recusar <id> [motivo]";
+    internal const string Uso = "Uso: /acoes | /acoes aprovar <id> <hash> | /acoes recusar <id> [motivo] | " +
+        "/acoes executar <id> | /acoes estado <id>";
     internal const int TamanhoDoIdCurto = 8;
+    // Quantos pedidos recentes do dono a consulta de estado considera ao resolver um id curto.
+    internal const int PedidosConsultaveis = 50;
 
     private static ProprietarioDaExecucao Dono(long idDoUsuario) => new(LedgerChannel.Telegram, idDoUsuario);
 
@@ -30,6 +33,10 @@ public sealed class TelegramAprovacoesDeAcao(IServiceScopeFactory escopos, ITele
         var partes = argumentos.Trim().Split([' ', '\t', '\n'], 3, StringSplitOptions.RemoveEmptyEntries);
         if (partes.Length == 0) return await ListarAsync(chatId, idDoUsuario, cancellationToken);
         var acao = partes[0].ToLowerInvariant();
+        // Execução explícita de um pedido já aprovado e consulta do estado (#352): um id, nada mais.
+        if (acao is "executar" or "estado")
+            return partes.Length == 2 ? await (acao == "executar" ? ExecutarAprovadaAsync(idDoUsuario, partes[1], cancellationToken)
+                : EstadoAsync(idDoUsuario, partes[1], cancellationToken)) : Uso;
         if (acao is not ("aprovar" or "recusar") || partes.Length < 2 || (acao == "aprovar" && partes.Length < 3))
             return Uso;
         var resto = partes.Length > 2 ? partes[2].Trim() : null;
@@ -57,18 +64,80 @@ public sealed class TelegramAprovacoesDeAcao(IServiceScopeFactory escopos, ITele
             return await DecisaoEExecucaoAsync(servicos, idDoUsuario, decisao, cancellationToken);
         });
 
-    // Depois de uma aprovação, o consumidor da ação a executa (#311, PR 3): hoje só a entrega do artefato responde; para
-    // qualquer outra ação, nulo e nada muda. A Application confere de novo a aprovação, o prazo e o payload.
+    // Depois de uma aprovação, o consumidor confiável a executa (#311, PR 3; #352): a entrega do artefato ou a mutação
+    // de código aprovada. Só a aprovação que esta mesma decisão gravou; decisão repetida (JaDecidida) não executa nada.
+    // A Application confere de novo a aprovação, o prazo e o payload, e o CAS do gateway garante uma execução.
     private static async Task<string> DecisaoEExecucaoAsync(IServiceProvider servicos, long idDoUsuario,
         DecisaoDeAcaoDto decisao, CancellationToken cancellationToken)
     {
         var texto = Decisao(decisao);
         if (decisao.Desfecho != DesfechoDaDecisaoDeAcao.Aprovada || decisao.Aprovacao is not { } aprovada ||
-            servicos.GetService<IEntregaDoArtefatoAppService>() is not { } entregas)
+            servicos.GetService<IConsumidorDeAcoesAprovadas>() is not { } consumidor)
             return texto;
-        return await entregas.ExecutarAprovadaAsync(Dono(idDoUsuario), aprovada.Id, cancellationToken) is { } execucao
+        return await consumidor.ExecutarAsync(Dono(idDoUsuario), aprovada.Id, cancellationToken) is { } execucao
             ? texto + "\n" + Execucao(execucao)
             : texto;
+    }
+
+    // /acoes executar <id> (#352): executa um pedido seu já aprovado e ainda não executado, por exemplo depois de um
+    // reinício entre a aprovação e a execução. O id curto só localiza entre os seus em aberto, e precisa ser único.
+    // Pendente não executa (falta a aprovação do hash); executado, falho ou incerto não se repete.
+    private Task<string> ExecutarAprovadaAsync(long idDoUsuario, string texto, CancellationToken cancellationToken) =>
+        ExecutarAsync(async servicos =>
+        {
+            var aprovacoes = servicos.GetRequiredService<IAprovacoesDeAcaoAppService>();
+            if (await ResolverIdAsync(aprovacoes, idDoUsuario, texto, cancellationToken) is not { } id)
+                return $"Pedido {texto} não encontrado entre os seus em aberto. Veja /acoes ou /acoes estado {texto}.";
+            if (servicos.GetService<IConsumidorDeAcoesAprovadas>() is not { } consumidor) return Desabilitado;
+            return await consumidor.ExecutarAsync(Dono(idDoUsuario), id, cancellationToken) is { } execucao
+                ? Execucao(execucao)
+                : $"Pedido {texto} sem executor neste Worker; nada foi feito.";
+        });
+
+    // /acoes estado <id> (#352): o estado gravado no ledger, em qualquer fase, com motivo e resultado (o estado observado
+    // de uma ação incerta). Só lê: nada é executado, repetido ou decidido.
+    private Task<string> EstadoAsync(long idDoUsuario, string texto, CancellationToken cancellationToken) =>
+        ExecutarAsync(async servicos =>
+        {
+            var aprovacoes = servicos.GetRequiredService<IAprovacoesDeAcaoAppService>();
+            var recentes = await aprovacoes.ListarRecentesAsync(Dono(idDoUsuario), PedidosConsultaveis, cancellationToken);
+            var candidatos = Guid.TryParse(texto, out var completo)
+                ? recentes.Where(a => a.Id == completo).ToArray()
+                : texto.Length < TamanhoDoIdCurto ? []
+                : recentes.Where(a => a.Id.ToString("N", CultureInfo.InvariantCulture)
+                    .StartsWith(texto.ToLowerInvariant(), StringComparison.Ordinal)).ToArray();
+            if (candidatos.Length == 0 && Guid.TryParse(texto, out completo) &&
+                await aprovacoes.ObterAsync(Dono(idDoUsuario), completo, cancellationToken) is { } antigo)
+                candidatos = [antigo];
+            return candidatos.Length == 1 ? Estado(candidatos[0]) : $"Pedido {texto} não encontrado entre os seus.";
+        });
+
+    // O pedido como o ledger o tem: estado, motivo e resultado já redigidos pela Application.
+    internal static string Estado(AprovacaoDeAcaoDto a)
+    {
+        var linhas = new List<string>
+        {
+            $"🔐 Ação {IdCurto(a.Id)}: {a.Descricao}",
+            $"Ação: {a.Acao}{(a.Alvo is null ? "" : $" em {a.Alvo}")}" +
+            (a.CodigoDaExecucao is null ? "" : $", execução {a.CodigoDaExecucao}") + $"; hash {a.HashCurto}",
+            "Estado: " + a.Estado switch
+            {
+                EstadoDaAprovacaoDeAcao.Pendente => $"pendente, aguardando sua decisão até {Momento(a.ExpiraEm)}",
+                EstadoDaAprovacaoDeAcao.Aprovada => $"aprovada, aguardando execução até {Momento(a.ExpiraEm)} " +
+                    $"(/acoes executar {IdCurto(a.Id)})",
+                EstadoDaAprovacaoDeAcao.EmExecucao => "em execução",
+                EstadoDaAprovacaoDeAcao.Executada => "executada",
+                EstadoDaAprovacaoDeAcao.Falhou => "sem efeito",
+                EstadoDaAprovacaoDeAcao.Incerto => "incerta: o efeito não é conhecido e a ação não será repetida",
+                EstadoDaAprovacaoDeAcao.Recusada => "recusada",
+                EstadoDaAprovacaoDeAcao.Expirada => "expirada sem executar",
+                _ => "cancelada sem executar"
+            }
+        };
+        if (a.Motivo is { } motivo) linhas.Add($"Motivo: {motivo}");
+        if (a.Resultado is { } resultado)
+            linhas.Add((a.Estado == EstadoDaAprovacaoDeAcao.Incerto ? "Estado observado: " : "Resultado: ") + resultado);
+        return string.Join('\n', linhas);
     }
 
     // O desfecho de uma execução, como o ledger o registrou (motivo e resultado já redigidos pela Application).
@@ -163,7 +232,7 @@ public sealed class TelegramAprovacoesDeAcao(IServiceScopeFactory escopos, ITele
         linhas.Add($"Hash: {a.HashCurto}");
         linhas.Add(a.Estado == EstadoDaAprovacaoDeAcao.Pendente
             ? $"Aguardando sua decisão até {Momento(a.ExpiraEm)}. Aprovar autoriza uma execução deste conteúdo exato."
-            : $"Aprovada; aguardando execução até {Momento(a.ExpiraEm)}.");
+            : $"Aprovada; aguardando execução até {Momento(a.ExpiraEm)}: /acoes executar {IdCurto(a.Id)}");
         return string.Join('\n', linhas);
     }
 

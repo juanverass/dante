@@ -15,6 +15,7 @@ public static class ComandosDaAprovacao
         OperacaoDeEscritaDeCodigo.PublicarBranch => CatalogoDeAcoes.PublicarBranch,
         OperacaoDeEscritaDeCodigo.AbrirPullRequest => CatalogoDeAcoes.AbrirPullRequest,
         OperacaoDeEscritaDeCodigo.ComentarRevisao => CatalogoDeAcoes.ComentarRevisao,
+        OperacaoDeEscritaDeCodigo.EncaminharParaRevisao => CatalogoDeAcoes.EncaminharParaRevisao,
         _ => throw new ArgumentOutOfRangeException(nameof(operacao))
     };
 
@@ -41,6 +42,9 @@ public static class ComandosDaAprovacao
                 P("branch"), P("commit"), P("base_branch"), P("titulo"), P("corpo")),
             "github.comentar_revisao" => new ComentarioDeRevisao(repositorio, autorizacao, I("pull_request"),
                 L("pull_request_id"), P("head"), P("corpo")),
+            "github.encaminhar_para_revisao" => new EncaminhamentoParaRevisao(repositorio, autorizacao, I("issue"),
+                L("issue_id"), I("pull_request"), L("pull_request_id"), P("head"), P("remover"), P("adicionar"),
+                P("comentario")),
             _ => throw new InvalidOperationException("Ação fora das mutações de código.")
         };
     }

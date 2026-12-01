@@ -909,6 +909,8 @@ Com o mesmo banco e `Orquestracao:Habilitada=true`, cada usuário acompanha e ca
 /execucao E42                  etapas, tentativa, agente, modelo, sessão S…, contexto (@alias), motivo e erro
 /aguardando                    o que espera e por quê: fila, nova tentativa, interrompida, bloqueada
 /acoes                         pedidos de ação protegida aguardando você, com hash curto e botões
+/acoes estado 1a2b3c4d         desfecho de um pedido seu: executado, sem efeito, incerto (com o estado observado)…
+/acoes executar 1a2b3c4d       executa um pedido seu já aprovado que ainda não executou (por exemplo, após reinício)
 /cancel E42 não preciso mais   cancela a tarefa (com motivo opcional, registrado no ledger)
 ```
 
@@ -1384,7 +1386,8 @@ O cancelamento é propagado ao processo e o D.A.N.T.E. encerra a árvore de proc
 | `/execucao <J…\|E…>` | Detalhe de uma execução sua: etapas, estado, sessão `S…` da tarefa, motivo e erro redigido |
 | `/aguardando` | Suas execuções que esperam, e por quê |
 | `/ci [@alias] <PR>` | Andamento do CI do commit atual de um PR, com links; também por "como está o CI do PR 12 do @alias?" |
-| `/acoes` | Pedidos de ação protegida aguardando você (resumo redigido, hash curto, prazo); aprovar exige o hash exibido e autoriza uma execução. `/acoes aprovar\|recusar <id> …` sem botões |
+| `/acoes` | Pedidos de ação protegida aguardando você (resumo redigido, hash curto, prazo); aprovar exige o hash exibido e autoriza uma execução, feita em seguida. `/acoes aprovar\|recusar <id> …` sem botões; `/acoes executar <id>` roda um pedido já aprovado que não executou; `/acoes estado <id>` mostra o desfecho gravado, inclusive incerto |
+| `/github claim\|publicar\|pr\|revisao\|concluir <E…\|J…> <@alias> …` | Pede uma operação no GitHub como ação protegida (claim da Issue candidata, push da branch `dante/…`, PR, comentário de revisão, `status:in-progress → status:review`): lê os fatos e mostra o hash, sem escrever; só executa depois de aprovado em `/acoes`. Exige o ledger e uma conexão de código com `Escrita` no host |
 | `/execucao entregar <E…> [mensagem]` | Pede a entrega do resultado aprovado de um roteiro: um commit local na branch da worktree, sem push, depois de aprovado em `/acoes` (exige `Orquestracao:Entrega:AutorNome`/`AutorEmail`) |
 | `/session start [claude\|codex] [@alias] [manual\|auto\|plan] [model=<modelo>] [effort=<nível>]` | Inicia e seleciona uma sessão interativa; usa agente, contexto e modo selecionados se omitidos |
 | `/session list` | Lista as suas sessões |
