@@ -298,9 +298,10 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
 
 - **Epic #334 — Esteira de entrega segura**: integrados o spike do sandbox do Claude (#335, PR #336), o CI manual
   confiável (#337), a evidência viva da revisão Codex (#338), o sandbox de SO na Infrastructure (#341, PR #342, AD-78) e
-  a governança da escrita como capacidade conferida pelo host (#343, PR #345, AD-79), **sem ativação**. A porta
-  somente leitura de Issues/PRs com GitHub App e a seleção de candidatas por política externa com hash (#346, AD-80)
-  estão em revisão, também sem ativação. Mutação no GitHub pelo gateway da AD-72, a credencial da App no host, CI de PR
+  a governança da escrita como capacidade conferida pelo host (#343, PR #345, AD-79), **sem ativação**, e a porta
+  somente leitura de Issues/PRs com GitHub App e a seleção de candidatas por política externa com hash (#346, PR #347,
+  AD-80), também sem ativação. O ambiente dos agentes por allowlist explícita, com as credenciais do Worker reservadas
+  (#348, AD-81), está em revisão. Mutação no GitHub pelo gateway da AD-72, a credencial da App no host, CI de PR
   automático e merge automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
@@ -1394,3 +1395,22 @@ Primeiro incremento da integração GitHub da Epic #334, **sem ativação**
 Testes: `ProvedorDeCodigoGitHubTests` (adapter e seleção ponta a ponta contra GitHub simulado, com payloads hostis,
 paginação, 403/404/429/5xx, timeouts e credencial além de leitura), `IntegracaoDeCodigoTests` (gramática de
 dependências, gates, contratos, bindings e composição) e `AgentProcessExecutorTests` (ambiente real dos agentes).
+
+## Ambiente dos agentes (#348, AD-81)
+
+Nenhuma credencial do Worker chega a Claude ou Codex, em nenhum modo:
+- todo lançamento (one-shot, sessão interativa, compatibilidade ou scope estrito; General ou Repository Mode, com ou
+  sem bindings) monta o ambiente do zero pela `PoliticaDeAmbienteDosAgentes`: só a allowlist do host (localização,
+  temporários, diretórios de login das CLIs, certificados, proxies sem credencial) e os bindings permitidos;
+- `ANTHROPIC_API_KEY` só vai ao Claude e `OPENAI_API_KEY` só ao Codex, e só se existirem no host;
+- reservadas ao Worker: famílias de credencial `DANTE_*` (GitHub App, CI, Brain, Google, coordenação), seções de
+  configuração do Worker (`Telegram__`, `IntegracaoDeCi__`, `ConnectionStrings__Dante`…), `GITHUB_*`, `GH_*`,
+  `TELEGRAM_*`, `PG*` e toda variável referenciada como `secret://host/NOME` (a credencial de CI de nome livre);
+- o cadastro recusa binding/literal reservado; no lançamento, nome reservado é descartado e valor que carrega uma
+  credencial reservada recusa a sessão, também no sandbox de SO;
+- compatibilidade: em Repository Mode sem bindings, variáveis do host fora da allowlist deixaram de chegar ao agente
+  (inclusive `SSH_AUTH_SOCK`); o que um projeto precisar entra por `/repo env set|bind`.
+
+Testes: `AmbienteDosAgentesTests` (filhos reais com canários de CI, GitHub App, GitHub, Telegram, banco, Brain,
+Google, coordenação, AWS/NPM e agentes SSH/D-Bus; scope estrito e sandbox real como testes opt-in), `AgentProcessExecutorTests`
+e `InteractiveAgentProcessTests`.
