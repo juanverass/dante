@@ -4025,3 +4025,78 @@ Testes:
 * `EscritaPorCapacidadeSandboxRealTests` (`DANTE_TEST_OS_SANDBOX=1`):
   - composição do Worker com bubblewrap real, em que um Claude simulado escreve só na worktree e oito fugas são negadas;
   - Worker morto por SIGKILL, com o scope sobrevivente parado e o estado removido pela reconciliação.
+
+## AD-80 — Porta neutra somente leitura de código, GitHub App dedicada e seleção de candidatas por política externa com hash (#346)
+
+Status: **vigente como mecanismo, sem ativação** (Epic #334, primeiro incremento da integração GitHub). Reaproveita
+AD-07 (cadastro), AD-10 (segredo por binding do host), AD-76 (transporte GET e precedente de porta neutra) e o
+backlog (labels `status:*`, seção de dependências). Nada chama a seleção: nenhuma conexão, política, serviço, runner,
+systemd, workflow ou migration muda, e `Orquestracao:Habilitada` segue desligada. Guia:
+[integração de código](../development/integracao-de-codigo.md).
+
+Contexto: a auditoria #333 apontou que o produto não lê Issues e não tem gateway de GitHub. A Epic #334 decidiu que a
+esteira só despacha Issue com `status:ready` **e** `esteira:autorizada` aplicadas por humano, sem `type:epic`, com
+dependências resolvidas e em ordem determinística (D3). A credencial tem de ser uma GitHub App dedicada por repositório,
+em `secret://host`, sem token pessoal e nunca entregue a agente (D4). A política fica fora das worktrees, versionada e
+com hash. A ausência de label, credencial ou dado nunca autoriza executar.
+
+Decisão:
+
+* **Porta `IProvedorDeCodigo` somente leitura**, separada da porta de CI. Lê o repositório (ID e SHA da branch
+  padrão), Issues abertas por labels, uma Issue, o histórico de labels e um PR (head e base SHA). Nenhum método
+  comenta, muda label, faz claim, cria branch ou PR, revisa ou mescla. Mutação será ação protegida do gateway da AD-72,
+  em issue própria. As falhas distinguem `NaoConfigurado`, `NaoAutorizado`, `SemPermissao`, `NaoEncontrado`,
+  `LimiteDeTaxa`, `Indisponivel`, `Incompleto` e `Inconsistente`.
+* **Adapter GitHub** (`ProvedorDeCodigoGitHub`) sobre o transporte da AD-76: só GET, com timeout, repetição limitada,
+  backoff e jitter. O 403 de limite de taxa é separado do de permissão, e o redirect não é seguido. A paginação vai até
+  o limite e informa se ficou completa. Toda resposta é conferida contra a identidade pedida (repositório por nome e ID,
+  número, ID do item, URL oficial). O que não confere é `Inconsistente` inteiro.
+* **GitHub App como única credencial**: a conexão é uma instalação, com a chave privada em
+  `secret://host/DANTE_GITHUB_APP_*`. A chave assina um JWT de 9 minutos, trocado por um token de instalação **pedido
+  só de leitura e só do repositório consultado**. A resposta da troca é conferida: permissão além de leitura ou outro
+  repositório descartam o token. Essa troca é o único `POST` do adapter e não muda nada no repositório. Não há
+  fallback para `gh`, `GITHUB_TOKEN`, `GH_TOKEN` ou token pessoal: a referência só aceita o prefixo reservado.
+* **A credencial nunca chega a um agente**: o lançamento de Claude e Codex remove `DANTE_GITHUB_APP*` do ambiente,
+  herdado ou passado, e o cadastro recusa o binding dessa variável, também na resolução de um catálogo editado à mão.
+  Era necessário porque, em Repository Mode sem ambiente cadastrado, o agente herda o ambiente inteiro do Worker.
+* **Política da esteira em arquivo do host** (`PoliticasDaEsteiraEmArquivo`, `~/.dante/esteira/<alias>.json`), lida a
+  cada seleção, com o SHA-256 dos bytes. É recusada dentro de repositório cadastrado ou de checkout/worktree (`.git` num
+  ancestral), por link simbólico, com campo desconhecido ou repetido, ou abaixo dos mínimos. Os gates da Epic são fixos
+  no contrato (`PoliticaDaEsteira`): a política só acrescenta labels e lista os autorizadores por **ID numérico**.
+* **Seleção na Application** (`SelecaoDeCandidatasAppService`, sem banco, sempre composta):
+  - a lista só nomeia; cada Issue é relida e decidida pela releitura, em ordem crescente de número;
+  - gates na ordem: labels (todas as exigidas, nenhuma bloqueante, exatamente uma `status:*`), dependências pela
+    gramática fechada, autorização humana pelo histórico completo de labels (a última aplicação de cada label de
+    autorização tem de ser de conta humana listada) e dependências concluídas (Issue `completed` ou PR mesclado);
+  - qualquer falha do provedor encerra a seleção inteira (pular trocaria a ordem); dados incompletos a deixam
+    `Incompleta`. Só uma seleção `Concluida` tem `Proxima`.
+* **Identidade imutável da candidata** (`IdentidadeDaCandidata`): repositório confirmado (alias, conexão, nome e ID),
+  número e ID da Issue, `AtualizadaEm`, branch padrão e SHA lidos no GitHub, e versão e hash da política. Nunca o HEAD do
+  checkout local. Um consumidor futuro confere tudo de novo antes de qualquer efeito.
+* **Texto do GitHub é dado**: o título é sanitizado (`SanitizacaoDeTextoDeCi`, uma linha, até 256 caracteres); o corpo
+  não sai da Application e só fornece números de dependência; labels são comparadas de forma exata.
+
+Alternativas descartadas:
+- reaproveitar a conexão de CI (token de leitura de Actions) para Issues: misturaria credenciais e escopos, e a porta
+  de CI não é de GitHub App;
+- token fine-grained ou `gh` do host: é credencial pessoal, contraria D4;
+- pedir o token de instalação sem `permissions` e `repositories`: o token herdaria tudo o que a App tiver;
+- confiar no filtro de labels da listagem: a lista é paginada e pode estar defasada, por isso a decisão é da releitura;
+- autorizar por login ou pelo autor da Issue: logins mudam, e quem abre a Issue não é quem autoriza;
+- pular a Issue que falhou e seguir para a próxima: troca a ordem em silêncio;
+- política no repositório de trabalho (`.github/esteira.json`): o agente que escreve no repositório mudaria a própria
+  política;
+- interpretar o texto livre de dependências por modelo: inferência não auditável decidindo despacho.
+
+Consequências:
+- a esteira tem uma base de leitura verificável, mas nada a aciona. Ligar exige a App criada e instalada, a chave no
+  host, a política escrita e uma issue que consuma a seleção, cada passo com decisão humana;
+- uma Issue sem a seção de dependências não é candidata até alguém declará-la, mesmo que seja `Nenhuma.`;
+- `Contents: read` está nas permissões mínimas por causa da leitura da ref da branch padrão. Isso precisa ser confirmado
+  na primeira instalação real.
+
+Código: `Dante.Application/IntegracaoDeCodigo/{Contratos, Portas, CasosDeUso, Validacao}`,
+`Dante.Application/IntegracaoDeCodigo/{SelecaoDeCandidatasAppService, ISelecaoDeCandidatasAppService}.cs`,
+`Dante.Infrastructure/IntegracaoDeCodigo/*`, `Dante.Infrastructure/Composicao/IntegracaoDeCodigoServiceCollectionExtensions.cs`,
+`Dante.Infrastructure/Agentes/AgentProcessStartInfo.cs`, `Dante.Infrastructure/Contextos/RepositoryRegistry.cs`. Testes:
+`ProvedorDeCodigoGitHubTests`, `IntegracaoDeCodigoTests`, `AgentProcessExecutorTests` (ambiente dos agentes).

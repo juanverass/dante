@@ -203,6 +203,10 @@ Detalhes de uso: [README](../../README.md).
   mensagem progressivamente não está implementado;
 - a validação real foi feita contra as CLIs instaladas com a API do Telegram simulada; o
   dogfooding pelo Telegram real depende do bot do usuário;
+- leitura de Issues/PRs e seleção de candidatas da esteira (#346, AD-80): mecanismo pronto e testado contra o GitHub
+  simulado, mas **sem App, chave, política nem consumidor no homelab**. Nada chama a seleção, e sem conexão ela
+  responde `NaoConfigurado` sem rede. Não há claim, comentário, label, branch, PR ou merge pelo D.A.N.T.E.; a permissão
+  `Contents: read` da App ainda precisa ser confirmada numa instalação real;
 - CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
@@ -293,10 +297,11 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   entrega do artefato do roteiro por commit local no PR 3 (em revisão).
 
 - **Epic #334 — Esteira de entrega segura**: integrados o spike do sandbox do Claude (#335, PR #336), o CI manual
-  confiável (#337), a evidência viva da revisão Codex (#338) e o sandbox de SO na Infrastructure (#341, PR #342, AD-78).
-  A governança da escrita como capacidade conferida pelo host está em revisão (#343, AD-79), com a composição opt-in do
-  sandbox no Worker e a reconciliação de scopes sobreviventes, **sem ativação**. CI de PR automático, token GitHub e
-  merge automatizado seguem pendentes.
+  confiável (#337), a evidência viva da revisão Codex (#338), o sandbox de SO na Infrastructure (#341, PR #342, AD-78) e
+  a governança da escrita como capacidade conferida pelo host (#343, PR #345, AD-79), **sem ativação**. A porta
+  somente leitura de Issues/PRs com GitHub App e a seleção de candidatas por política externa com hash (#346, AD-80)
+  estão em revisão, também sem ativação. Mutação no GitHub pelo gateway da AD-72, a credencial da App no host, CI de PR
+  automático e merge automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
   somente leitura (#237) em revisão; correlação PR/commit e consulta pelo Telegram (#238) é o próximo.
@@ -1366,3 +1371,26 @@ natureza registrada, sem reescrita de dados. Campos JSON são aditivos, formato 
 Não há migration, reindexação, mudança de ranking, estimador, orçamento ou busca
 semântica; novos campos entram na contagem de tokens existente. Referências tipadas
 do snapshot (#255) permanecem fora do escopo.
+
+## Leitura de Issues/PRs e seleção de candidatas (#346, AD-80)
+
+Primeiro incremento da integração GitHub da Epic #334, **sem ativação**
+([guia](../development/integracao-de-codigo.md)):
+- a porta neutra `IProvedorDeCodigo` é somente leitura e separada da de CI. Lê o repositório (ID e SHA da branch
+  padrão), as Issues abertas por labels, uma Issue, o histórico de labels e um PR (head e base SHA);
+- o adapter GitHub usa o transporte GET da AD-76, com paginação até o limite, repetição limitada, limite de taxa,
+  timeouts e conferência de toda resposta contra a identidade pedida;
+- a credencial é só uma GitHub App dedicada (`secret://host/DANTE_GITHUB_APP_*`). O token de instalação é pedido só
+  de leitura e só do repositório consultado, e é conferido. Não há fallback para `gh` ou `GITHUB_TOKEN`. Claude e Codex
+  nunca recebem a variável: ela é removida do ambiente dos agentes e recusada em bindings de repositório;
+- a política da esteira fica em `~/.dante/esteira/<alias>.json`, fora de qualquer repositório Git, com hash SHA-256.
+  Ela exige sempre `status:ready` e `esteira:autorizada`, bloqueia `type:epic` e lista os autorizadores humanos por ID;
+- a seleção (`SelecaoDeCandidatasAppService`) relê cada Issue em ordem crescente e confere labels, exatamente uma
+  `status:*`, dependências pela gramática fechada, autorização humana pelo histórico e dependências concluídas.
+  Qualquer falha encerra a seleção inteira, e só a `Concluida` tem próxima candidata, com identidade imutável
+  (repositório, Issue, base SHA lida no GitHub, versão e hash da política);
+- não faz claim, comentário, mudança de label nem inicia agente.
+
+Testes: `ProvedorDeCodigoGitHubTests` (adapter e seleção ponta a ponta contra GitHub simulado, com payloads hostis,
+paginação, 403/404/429/5xx, timeouts e credencial além de leitura), `IntegracaoDeCodigoTests` (gramática de
+dependências, gates, contratos, bindings e composição) e `AgentProcessExecutorTests` (ambiente real dos agentes).
