@@ -12,4 +12,6 @@ public sealed record ConfiguracaoDoGrupoDto
     public int RodadasDeRevisaoMaximas { get; init; }
     public IReadOnlyList<string> Repositorios { get; init; } = [];
     public int? DuracaoMaximaEmMinutos { get; init; }
+    // Continuidade por cota dos passos de escrita (#344), só no Roteiro; nula = sem troca de implementador.
+    public PoliticaDeContinuidade? Continuidade { get; init; }
 }

@@ -328,7 +328,8 @@ public sealed class AprovacoesDeAcaoPostgreSqlTests
         var funcoes = "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'orquestracao'";
         var antes = await Escalar(banco, funcoes);
         await contexto.GetService<IMigrator>().MigrateAsync("20261120153457_SinteseDaCoordenacao");
-        Assert.Equal(antes - 1, await Escalar(banco, funcoes));
+        // A das aprovações de ação e a dos checkpoints de continuidade (#344), desfeitas junto.
+        Assert.Equal(antes - 2, await Escalar(banco, funcoes));
         Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'orquestracao' " +
             "AND table_name = 'aprovacoes_de_acao'"));
         await contexto.Database.MigrateAsync();

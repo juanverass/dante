@@ -14,14 +14,25 @@ namespace Dante.Application.Grupos;
 //   revisão precisa do dante_coordenacao, que roda fora do sandbox de SO (AD-78). O papel que revisa nunca escreve
 //   (domínio, ConfiguracaoDoGrupo).
 // * PodeEscrever do participante nunca passa do PodeEscrever da versão do agente.
+// * Implementador da continuidade por cota (#344): capacidade implementar e escrita, como quem implementa. O
+//   confinamento autorizado pelo host é exigido de quem o roteiro põe em implementar/corrigir (o grupo precisa poder
+//   rodar hoje); dos demais implementadores ele é conferido a cada fronteira, e quem não o tem é pulado na troca.
 internal static class ParticipacaoNoRoteiro
 {
     internal static string? Recusa(ParticipanteDoGrupo participante, string handle, ConfiguracaoDoAgente agente,
-        IReadOnlyList<PassoDoRoteiro> roteiro, ConfinamentoDeEscrita confinamento)
+        IReadOnlyList<PassoDoRoteiro> roteiro, ConfinamentoDeEscrita confinamento, PoliticaDeContinuidade? continuidade = null)
     {
         ArgumentNullException.ThrowIfNull(confinamento);
         if (participante.PodeEscrever && !agente.PodeEscrever)
             return $"O agente {handle} não tem escrita; o papel {participante.Papel} não pode escrever.";
+        if (continuidade?.Implementa(participante.Papel) == true)
+        {
+            if (!agente.Capacidades.Contains(CapacidadeDoAgente.Implementar))
+                return $"O agente {handle} não declara a capacidade implementar, exigida na continuidade (papel " +
+                    $"{participante.Papel}).";
+            if (agente.PerfilPadrao == AgentPermissionProfile.Plan)
+                return $"O agente {handle} não tem modo padrão de escrita, exigido na continuidade (papel {participante.Papel}).";
+        }
         foreach (var passo in roteiro.Where(passo => passo.Papel == participante.Papel))
         {
             var (capacidade, acao) = passo.Tipo switch

@@ -25,7 +25,9 @@ public sealed class RoteirosAppService(
     IVereditoRegistradoRepository vereditos,
     IUnitOfWorkDaOrquestracao unidade,
     Dante.Application.Mapeamento.IMapsterTypeAdapter mapper,
-    IGerenciadorDeWorktrees gerenciador) : IRoteirosAppService
+    IGerenciadorDeWorktrees gerenciador,
+    IContinuidadeDaExecucaoRepository continuidades,
+    ICheckpointDeContinuidadeRepository checkpointsDeContinuidade) : IRoteirosAppService
 {
     public const string ObjetivoProtegido = "[conteúdo protegido]";
 
@@ -66,7 +68,8 @@ public sealed class RoteirosAppService(
             grupo.Versao.HashDaConfiguracao, configuracao.Roteiro, configuracao.Politica.RodadasDeRevisaoMaximas, snapshot,
             redigido, alterado, RoteiroDaExecucao.HashDoObjetivo(execucao.Id, objetivo));
         var inicio = ProgressaoDoRoteiro.Inicio();
-        var primeira = Etapa(execucao, 1, inicio.Passo!.Value, inicio.Rodada, roteiro, snapshot, grupo, agora);
+        var primeira = Etapa(execucao, 1, inicio.Passo!.Value, inicio.Rodada, roteiro, snapshot, grupo, agora,
+            configuracao.Continuidade);
         await execucoes.AdicionarAsync(execucao, cancellationToken);
         foreach (var participante in snapshot) await participantes.AdicionarAsync(participante, cancellationToken);
         await roteiros.AdicionarAsync(roteiro, cancellationToken);
@@ -119,7 +122,12 @@ public sealed class RoteirosAppService(
             Etapas = lista.Where(e => e.Passo is not null).OrderBy(e => e.Numero)
                 .Select(e => new PassoExecutadoDto(e.Id, e.Numero, e.Passo!.Value, e.Rodada!.Value, e.Papel, e.Estado,
                     e.Tentativa)).ToArray(),
-            Pedidos = (await pedidos.ListarDaExecucaoAsync(idExecucao, cancellationToken)).Select(Dto).ToArray()
+            Pedidos = (await pedidos.ListarDaExecucaoAsync(idExecucao, cancellationToken)).Select(Dto).ToArray(),
+            Continuidade = await ContinuidadeDoRoteiroAppService.ConsultarAsync(
+                (await versoesDeGrupo.ObterComParticipantesAsync(roteiro.IdVersaoDoGrupo, cancellationToken)) is
+                { } versaoDoGrupo && versaoDoGrupo.HashDaConfiguracao == roteiro.HashDaVersaoDoGrupo
+                    ? versaoDoGrupo.Configuracao?.Continuidade : null,
+                idExecucao, continuidades, checkpointsDeContinuidade, cancellationToken)
         };
     }
 
@@ -617,11 +625,14 @@ public sealed class RoteirosAppService(
                     participante.VersaoDoAgente.Configuracao, contexto));
     }
 
+    // Com continuidade por cota (#344), o primeiro passo de escrita nasce com o implementador preferido; a fronteira
+    // confere a cota antes de qualquer processo e troca se preciso.
     private static EtapaDaExecucao Etapa(Execucao execucao, int numero, TipoDePassoDoRoteiro passo, int rodada,
         RoteiroDaExecucao roteiro, IReadOnlyList<ParticipanteDaExecucao> snapshot, ResolucaoDeGrupoDto grupo,
-        DateTimeOffset agora)
+        DateTimeOffset agora, PoliticaDeContinuidade? continuidade)
     {
-        var papel = roteiro.Passos.First(p => p.Tipo == passo).Papel!;
+        var papel = continuidade is not null && new PassoDoRoteiro(passo).Escreve ? continuidade.Implementadores[0]
+            : roteiro.Passos.First(p => p.Tipo == passo).Papel!;
         var participante = snapshot.Single(p => p.Papel == papel);
         var configuracao = grupo.Participantes.Single(p => p.Papel == papel).VersaoDoAgente.Configuracao;
         return EtapaDaExecucao.DoRoteiro(execucao, numero, passo, rodada, agora, papel, participante.IdVersaoDoAgente,
@@ -640,6 +651,13 @@ public sealed class RoteirosAppService(
         else
         {
             var papel = roteiro.Passos.First(p => p.Tipo == passo).Papel!;
+            // Continuidade por cota (#344): o passo de escrita seguinte nasce com o implementador ativo (ou o
+            // preferido); a fronteira dele confere a cota de novo.
+            if (new PassoDoRoteiro(passo).Escreve &&
+                (await versoesDeGrupo.ObterComParticipantesAsync(roteiro.IdVersaoDoGrupo, cancellationToken))?.Configuracao
+                    ?.Continuidade is { } politica)
+                papel = (await continuidades.ObterDaExecucaoAsync(execucao.Id, cancellationToken))?.PapelAtivo is { } ativo &&
+                    politica.Implementa(ativo) ? ativo : politica.Implementadores[0];
             var participante = (await participantes.ListarDaExecucaoAsync(execucao.Id, cancellationToken))
                 .Single(p => p.Papel == papel);
             var versao = await versoesDeAgente.ObterPorIdAsync(participante.IdVersaoDoAgente, cancellationToken) ??

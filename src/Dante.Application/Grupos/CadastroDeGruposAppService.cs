@@ -43,7 +43,7 @@ public sealed class CadastroDeGruposAppService(
         var modo = entrada.PapelDoCoordenador is null ? ModoDeCoordenacao.Roteiro : ModoDeCoordenacao.Coordenador;
         var configuracao = Dominio(() => new ConfiguracaoDoGrupo(modo, participantes.Select(p => p.Participante),
             entrada.Roteiro, new PoliticaDoGrupo(entrada.RodadasDeRevisaoMaximas, 1, entrada.Repositorios,
-                entrada.DuracaoMaximaEmMinutos), entrada.PapelDoCoordenador));
+                entrada.DuracaoMaximaEmMinutos), entrada.PapelDoCoordenador, entrada.Continuidade));
         ConferirParticipantes(configuracao, participantes);
         var agora = relogio.GetUtcNow();
         var grupo = Dominio(() => new GrupoDeAgentes(nome, novo.Descricao, novo.IdDoAutor, agora));
@@ -101,7 +101,7 @@ public sealed class CadastroDeGruposAppService(
         var configuracao = Dominio(() => new ConfiguracaoDoGrupo(atual.Modo,
             participantes.Select(p => p.Participante), roteiro,
             new PoliticaDoGrupo(rodadas, 1, alteracao.Repositorios ?? atual.Politica.RepositoriosPermitidos, duracao),
-            coordenador));
+            coordenador, alteracao.SemContinuidade ? null : alteracao.Continuidade ?? atual.Continuidade));
         if (configuracao.Hash() == atual.Hash())
             throw new InvalidOperationException($"Nada mudou na configuração de {grupo.Nome}; nenhuma versão criada.");
         ConferirParticipantes(configuracao, participantes);
@@ -275,7 +275,7 @@ public sealed class CadastroDeGruposAppService(
             var lido = lidos.First(item => item.Participante.IdAgente == participante.IdAgente &&
                 string.Equals(item.Participante.Papel.Trim(), participante.Papel, StringComparison.OrdinalIgnoreCase));
             if (ParticipacaoNoRoteiro.Recusa(participante, lido.Agente.Handle, lido.Versao.Configuracao,
-                    configuracao.Roteiro, confinamento) is { } recusa)
+                    configuracao.Roteiro, confinamento, configuracao.Continuidade) is { } recusa)
                 throw new InvalidOperationException(recusa);
         }
         // Coordenador (AD-75): cada unidade do plano é uma consulta.v1 a outro participante; sem ninguém capaz de

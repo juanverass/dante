@@ -13,4 +13,7 @@ public sealed record AlteracaoDoGrupoDto
     public int? RodadasDeRevisaoMaximas { get; init; }
     public IReadOnlyList<string>? Repositorios { get; init; }
     public int? DuracaoMaximaEmMinutos { get; init; }
+    // Continuidade (#344): nula herda; SemContinuidade remove a política.
+    public PoliticaDeContinuidade? Continuidade { get; init; }
+    public bool SemContinuidade { get; init; }
 }

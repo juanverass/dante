@@ -38,6 +38,8 @@ public sealed record RoteiroDaExecucaoDto
     public IReadOnlyList<ParticipanteDaExecucaoDto> Participantes { get; init; } = [];
     public IReadOnlyList<PassoExecutadoDto> Etapas { get; init; } = [];
     public IReadOnlyList<PedidoDeAprovacaoDto> Pedidos { get; init; } = [];
+    // Continuidade por cota dos passos de escrita (#344), da versão congelada do grupo; nula sem a política.
+    public ContinuidadeDoRoteiroDto? Continuidade { get; init; }
 
     public PedidoDeAprovacaoDto? PedidoPendente => Pedidos.SingleOrDefault(p => p.Estado == EstadoDoPedidoDeAprovacao.Pendente);
 

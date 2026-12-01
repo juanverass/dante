@@ -26,6 +26,9 @@ internal static class OrquestracaoServiceCollectionExtensions
         services.AddScoped<IReservaDeWorktreeRepository, ReservaDeWorktreeRepository>();
         // Roteiro de grupo (#308): snapshot, participantes congelados e gate humano.
         services.AddScoped<IRoteiroDaExecucaoRepository, RoteiroDaExecucaoRepository>();
+        // Continuidade por cota do Roteiro (#344): estado por execução e checkpoints imutáveis.
+        services.AddScoped<IContinuidadeDaExecucaoRepository, ContinuidadeDaExecucaoRepository>();
+        services.AddScoped<ICheckpointDeContinuidadeRepository, CheckpointDeContinuidadeRepository>();
         services.AddScoped<IParticipanteDaExecucaoRepository, ParticipanteDaExecucaoRepository>();
         services.AddScoped<IPedidoDeAprovacaoRepository, PedidoDeAprovacaoRepository>();
         services.AddScoped<IVereditoRegistradoRepository, VereditoRegistradoRepository>();
