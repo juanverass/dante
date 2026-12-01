@@ -71,6 +71,9 @@ public sealed class AgentProcessExecutorTests
     [InlineData("ConnectionStrings__Dante")]
     [InlineData("DANTE_BRAIN_CONNECTION")]
     [InlineData("PGPASSWORD")]
+    // Credencial da GitHub App da porta de código (#346): nem herdada, nem por ambiente do repositório.
+    [InlineData("DANTE_GITHUB_APP_DANTE")]
+    [InlineData("dante_github_app_minusculo")]
     public async Task DatabaseConnectionIsNeverInheritedByAgents(string name)
     {
         var previous = Environment.GetEnvironmentVariable(name);

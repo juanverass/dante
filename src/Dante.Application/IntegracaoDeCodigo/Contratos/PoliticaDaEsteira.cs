@@ -1,0 +1,57 @@
+namespace Dante.Application.IntegracaoDeCodigo;
+
+// Política da esteira de um repositório (#346, Epic #334): guardada pelo dono do host fora de qualquer repositório de
+// trabalho, versionada e identificada pelo SHA-256 dos bytes lidos. Toda seleção registra versão e hash, para que uma
+// decisão futura possa provar sob qual política foi tomada.
+//
+// Os gates da Epic não são configuráveis para menos: status:ready e esteira:autorizada são sempre exigidas e type:epic
+// é sempre bloqueante. A política só acrescenta labels e diz quem (por ID numérico de conta humana) pode autorizar.
+public sealed record PoliticaDaEsteira
+{
+    public const string LabelPronta = "status:ready";
+    public const string LabelAutorizada = "esteira:autorizada";
+    public const string LabelEpic = "type:epic";
+    public const string PrefixoDeStatus = "status:";
+    public const int MaximoDeAutorizadores = 20;
+    public const int MaximoDeLabels = 10;
+
+    public PoliticaDaEsteira(string alias, string nomeCompleto, int versao, IEnumerable<string> labelsExigidas,
+        IEnumerable<string> labelsBloqueantes, IEnumerable<long> autorizadores, int maximoDeCandidatasAvaliadas, string hash)
+    {
+        Alias = CodigoValidator.ExigirAlias(alias);
+        NomeCompleto = CodigoValidator.ExigirNomeCompleto(nomeCompleto);
+        Versao = versao >= 1 ? versao : throw new ArgumentOutOfRangeException(nameof(versao), "Versão da política deve ser positiva.");
+        LabelsExigidas = CodigoValidator.ExigirLabels(labelsExigidas, nameof(labelsExigidas));
+        LabelsBloqueantes = CodigoValidator.ExigirLabels(labelsBloqueantes, nameof(labelsBloqueantes));
+        if (!LabelsExigidas.Contains(LabelPronta) || !LabelsExigidas.Contains(LabelAutorizada))
+            throw new ArgumentException($"A política precisa exigir {LabelPronta} e {LabelAutorizada}.", nameof(labelsExigidas));
+        if (!LabelsBloqueantes.Contains(LabelEpic))
+            throw new ArgumentException($"A política precisa bloquear {LabelEpic}.", nameof(labelsBloqueantes));
+        if (LabelsExigidas.Count > MaximoDeLabels || LabelsBloqueantes.Count > MaximoDeLabels)
+            throw new ArgumentException($"A política aceita no máximo {MaximoDeLabels} labels por lista.", nameof(labelsExigidas));
+        if (LabelsExigidas.Intersect(LabelsBloqueantes, StringComparer.Ordinal).Any())
+            throw new ArgumentException("Uma label não pode ser exigida e bloqueante ao mesmo tempo.", nameof(labelsBloqueantes));
+        if (LabelsExigidas.Any(l => l.StartsWith(PrefixoDeStatus, StringComparison.Ordinal) && l != LabelPronta))
+            throw new ArgumentException($"A única label de status exigível é {LabelPronta}.", nameof(labelsExigidas));
+        Autorizadores = (autorizadores ?? throw new ArgumentNullException(nameof(autorizadores)))
+            .Select(id => CodigoValidator.ExigirPositivo(id, nameof(autorizadores))).Distinct().Order().ToArray();
+        if (Autorizadores.Count is 0 or > MaximoDeAutorizadores)
+            throw new ArgumentException($"A política precisa de 1 a {MaximoDeAutorizadores} autorizadores.", nameof(autorizadores));
+        MaximoDeCandidatasAvaliadas = maximoDeCandidatasAvaliadas is >= 1 and <= 100
+            ? maximoDeCandidatasAvaliadas
+            : throw new ArgumentOutOfRangeException(nameof(maximoDeCandidatasAvaliadas), "Avaliação limitada a 1–100 Issues.");
+        Hash = CodigoValidator.ExigirHash(hash);
+    }
+
+    public string Alias { get; }
+    public string NomeCompleto { get; }
+    public int Versao { get; }
+    public IReadOnlyList<string> LabelsExigidas { get; }
+    public IReadOnlyList<string> LabelsBloqueantes { get; }
+    public IReadOnlyList<long> Autorizadores { get; }
+    public int MaximoDeCandidatasAvaliadas { get; }
+    public string Hash { get; }
+
+    // Labels cuja última aplicação precisa ser de um autorizador humano.
+    public static IReadOnlyList<string> LabelsDeAutorizacao { get; } = [LabelAutorizada, LabelPronta];
+}

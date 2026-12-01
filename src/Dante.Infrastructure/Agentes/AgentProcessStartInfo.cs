@@ -66,8 +66,10 @@ internal static class AgentProcessStartInfo
                 startInfo.Environment[name] = value;
         }
 
-        // A conexão do host não pertence ao ambiente dos agentes, inclusive em Repository Mode.
+        // A conexão do host não pertence ao ambiente dos agentes, inclusive em Repository Mode. Nem a credencial da
+        // GitHub App da porta de código (#346): Claude e Codex nunca recebem DANTE_GITHUB_APP_*, herdada ou por binding.
         foreach (var name in startInfo.Environment.Keys.Where(name =>
+                     Dante.Application.IntegracaoDeCodigo.ConexaoDeCodigo.VariavelReservada(name) ||
                      name.Equals("ConnectionStrings__Dante", StringComparison.OrdinalIgnoreCase) ||
                      name.StartsWith("DANTE_BRAIN", StringComparison.OrdinalIgnoreCase) ||
                      name.StartsWith("PG", StringComparison.OrdinalIgnoreCase) ||
