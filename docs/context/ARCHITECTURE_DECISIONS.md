@@ -3378,8 +3378,8 @@ Decisão:
   repositório. No caminho ainda em execução, o `Incerto` do commit é descrito pela âncora já aberta, sem reabrir pelo
   nome; se o nome já não aponta para ela, isso também é dito. Nada é repetido nem desfeito, e um pedido novo de entrega da execução é recusado com esse estado.
 
-Fora desta decisão: push/PR (Issue própria), Brain e planilhas atrás do gateway (Issue própria, depois da ativação
-operacional) e a auditoria das approvals nativas da CLI.
+Fora desta decisão: push/PR (Issue própria; *feito pela AD-82, #350*), Brain e planilhas atrás do gateway (Issue
+própria, depois da ativação operacional) e a auditoria das approvals nativas da CLI.
 
 Código: `Dante.Domain/Execucoes/{AprovacaoDeAcao, CatalogoDeAcoes, PayloadDaAcao}.cs`,
 `Dante.Application/Execucoes/Portas/IAprovacaoDeAcaoRepository.cs`, `Dante.Infrastructure/Modulos/Execucoes/AprovacaoDeAcao*`,
@@ -4048,7 +4048,8 @@ Decisão:
 * **Porta `IProvedorDeCodigo` somente leitura**, separada da porta de CI. Lê o repositório (ID e SHA da branch
   padrão), Issues abertas por labels, uma Issue, o histórico de labels e um PR (head e base SHA). Nenhum método
   comenta, muda label, faz claim, cria branch ou PR, revisa ou mescla. Mutação será ação protegida do gateway da AD-72,
-  em issue própria. As falhas distinguem `NaoConfigurado`, `NaoAutorizado`, `SemPermissao`, `NaoEncontrado`,
+  em issue própria. *(Feito pela AD-82, #350, por uma porta de escrita separada; esta porta ganhou só a leitura do SHA
+  de uma branch.)* As falhas distinguem `NaoConfigurado`, `NaoAutorizado`, `SemPermissao`, `NaoEncontrado`,
   `LimiteDeTaxa`, `Indisponivel`, `Incompleto` e `Inconsistente`.
 * **Adapter GitHub** (`ProvedorDeCodigoGitHub`) sobre o transporte da AD-76: só GET, com timeout, repetição limitada,
   backoff e jitter. O 403 de limite de taxa é separado do de permissão, e o redirect não é seguido. A paginação vai até
@@ -4178,3 +4179,117 @@ Código: `Dante.Infrastructure/Agentes/PoliticaDeAmbienteDosAgentes.cs`, `Dante.
 `Dante.Infrastructure/DependencyInjection.cs`. Testes: `AmbienteDosAgentesTests` (processos filhos reais em one-shot,
 sessão interativa, scope estrito e sandbox real, com canários de todos os serviços internos), `AgentProcessExecutorTests`,
 `InteractiveAgentProcessTests`.
+
+## AD-82 — Mutações no GitHub como ações protegidas da AD-72, por porta de escrita separada e Git fechado do host (#350)
+
+Status: **vigente como mecanismo, sem ativação** (Epic #334, segundo incremento da integração GitHub). Amplia AD-72
+(novas ações protegidas) e AD-80 (mesma GitHub App, porta separada), reaproveita AD-71 (Git fechado) e depende de AD-81
+(nenhuma credencial do Worker chega aos agentes). Nada chama as mutações: nenhuma conexão tem `Escrita`, nenhum comando
+do Telegram as pede, e `Orquestracao:Habilitada`, serviço, runner, systemd e workflows não mudam. Migration
+`AcoesDoProvedorDeCodigo` (só a lista de ações protegidas aceitas pelo banco), não aplicada no banco canônico. Guia:
+[integração de código](../development/integracao-de-codigo.md#escrita-pelo-gateway-350).
+
+Contexto: a esteira da Epic #334 precisa fazer claim de Issue, publicar o trabalho, abrir PR e comentar revisão, sem
+que Claude ou Codex tenham credencial GitHub ou agente SSH, e sem que uma retentativa ou uma corrida duplique um efeito
+externo. A AD-72 já dava a aprovação de exatamente uma execução de exatamente um payload, e a AD-80 a leitura
+conferida; faltavam a escrita, a credencial de escrita e o push.
+
+Decisão:
+
+* **Quatro ações protegidas no catálogo**, todas `EfeitoExterno` e `Sempre`, com alvo `@alias`:
+  `github.reivindicar_issue`, `github.publicar_branch`, `github.abrir_pull_request` e `github.comentar_revisao`. Os
+  parâmetros prendem o pedido ao objeto exato (ID do repositório, número **e** ID da Issue ou PR) e aos fatos lidos
+  (base SHA, versão e hash da política, commit, head). Tipo novo de parâmetro `Inteiro`. **Nenhuma autorização prévia**
+  nesta etapa: a política de toda mutação é a aprovação humana do hash, pelo dono da execução raiz.
+* **Quem pede é o dono, por comando dele** (`IMutacoesDeCodigoAppService`), sob uma execução dele. O payload é remontado
+  com `SolicitanteDaAcao.Dono`: um pedido de agente nunca remonta igual e é cancelado. Agente nenhum alcança as ações:
+  elas não são ferramentas de sessão, e o gateway de ferramentas só executa política `Nunca`.
+* **TOCTOU na execução**: o gateway remonta o payload com os fatos de agora e compara o hash antes do CAS:
+  - claim: a Issue tem de ser **hoje** a candidata da seleção (`ISelecaoDeCandidatasAppService.ReavaliarAsync`, os
+    mesmos gates da AD-80), com o mesmo ID, a mesma base SHA da branch padrão e a mesma política (versão e hash);
+  - publicação: a branch local `dante/…` no mesmo commit, inspecionada de novo sobre a base aprovada; a Issue aberta e
+    `status:in-progress`;
+  - PR: a branch remota no commit aprovado; a Issue aberta, reivindicada e com o mesmo ID;
+  - revisão: a PR aberta, do próprio repositório, com o mesmo ID e o mesmo head (divergência entre revisão e head
+    cancela).
+* **Porta de escrita separada** (`IMutacoesDeCodigo`), com comandos tipados (`ReivindicacaoDeIssue`,
+  `PublicacaoDeBranch`, `AberturaDePullRequest`, `ComentarioDeRevisao`) e nenhum método com caminho, método HTTP ou
+  payload livres. O adapter GitHub usa rotas fechadas (`RotaDeEscrita`) montadas de valores conferidos.
+* **Autorização conferida no ledger pelo adapter, antes de qualquer rede** (`IConferenciaDeMutacaoAutorizada`): o
+  pedido existe, está `EmExecucao`, é da ação, tem o hash da autorização (recalculado sobre o payload gravado), o alvo é
+  o alias e cada parâmetro do comando é o do payload. Chamar a porta por fora do gateway, ou com um comando adulterado,
+  é recusado sem emitir token. Sem ledger, recusa tudo.
+* **Credencial de escrita por operação**: a mesma App da AD-80, mas um token **dedicado** por mutação, pedido com
+  exatamente as permissões da operação (`issues:write`; `contents:write`; `pull_requests:write` + `contents:read`;
+  `pull_requests:write`, sempre com `metadata:read`) e só do repositório; fora do cache, nunca o de leitura, e revogado
+  ao fim (`DELETE /installation/token`). A resposta da emissão é conferida: permissão não pedida, nível acima do pedido
+  ou outro repositório descartam o token. A conexão precisa liberar a operação
+  (`IntegracaoDeCodigo:Conexoes:<id>:Escrita`); sem isso, `NaoConfigurado` sem rede. O token de leitura continua só de
+  leitura.
+* **Escrita nunca repetida às cegas**. Sem resposta conclusiva (tempo limite, rede, 5xx), o adapter relê e decide pelo
+  estado relido: aplicada, sem efeito comprovado ou `Incerta` (com o estado observado). Idempotência pelo estado, nunca
+  por memória:
+  - claim: acrescenta `status:in-progress` antes de remover `status:ready` (no meio, dois status: nenhuma seleção a
+    escolhe); a remoção só segue com a label nova confirmada; comentário com o marcador `<!-- dante:acao:<hash> -->`,
+    que só conta em comentário da própria App;
+  - publicação: branch remota ausente → push; no mesmo commit → já aplicada; em outro commit → recusa (sem `--force`);
+  - PR: uma PR da mesma branch de origem, aberta e no mesmo head, é o efeito;
+  - revisão: o marcador num comentário da App.
+  O `Incerto` continua terminal (AD-72): o observador das mutações relê o alvo com o token de leitura, e o estado vai
+  ao ledger (o gateway passa a ter um único observador composto, `ObservadoresDasAcoesProtegidas`, com a entrega e as
+  mutações; `IObservadorDeAcaoProtegida.Acoes` diz quais ações cada um descreve); um pedido novo do mesmo efeito esbarra nos gates (a Issue já não é candidata) ou na idempotência.
+* **Git fechado da publicação no host** (`PublicacaoDeBranchesGit`): a CLI só deixa alterações na worktree (AD-71); o
+  commit local é a entrega da AD-72; o push é do D.A.N.T.E.:
+  - inspeção sobre objetos: a base (SHA da branch padrão lido no GitHub no pedido) é commit local e ancestral, histórico
+    linear (sem merge), até 100 commits e 1000 arquivos, e nenhum commit do intervalo toca submódulo ou `.gitmodules`,
+    link simbólico, componente `.git`, `.github/workflows/` ou `.github/actions/`;
+  - o push roda num repositório bare temporário e privado, com os objetos do repositório cadastrado por `alternates`:
+    a configuração e os hooks do repositório de trabalho (`url.*.insteadOf`, `http.*`, `core.hooksPath`) não alcançam o
+    push; sistema e global desligados; ambiente montado do zero (nenhum `GIT_*`, `SSH_AUTH_SOCK` ou token herdado);
+    só `https`, sem redirect, sem credential helper e sem askpass;
+  - `push --porcelain --no-verify <url> <commit aprovado>:refs/heads/<branch>`: nunca `--force`, refspec com `+`,
+    deleção, `--mirror` ou `--tags`, e só branches `dante/…`;
+  - o token vai no cabeçalho de autorização por `GIT_CONFIG_COUNT/KEY/VALUE` do processo: nunca no argv, num arquivo de
+    configuração, numa URL persistida ou em log.
+
+Alternativas descartadas:
+- método genérico de API (`POST <caminho>`) ou payload livre: qualquer chamador escreveria qualquer coisa;
+- reaproveitar o token de leitura, ou um token com a união das permissões: um vazamento valeria mais que a operação;
+- `git push` do próprio checkout ou do diretório Git comum: leria a configuração e os hooks do repositório de trabalho,
+  que um agente com escrita nele poderia ter mudado;
+- token na URL (`https://x-access-token:…@github.com`) ou num `credential.helper`: fica no argv, em `.git/config` ou em
+  arquivo;
+- `--force-with-lease`: é uma forma de força; a publicação só cria a branch (ou a encontra no mesmo commit);
+- remover `status:ready` antes de acrescentar `status:in-progress`: uma queda no meio deixaria a Issue sem status;
+- repetir a escrita depois de um 5xx: o GitHub pode ter aplicado; a releitura decide;
+- autorização prévia da esteira para o claim: nesta etapa, nenhuma; ela só pode vir com política explícita, presa a
+  objeto e hashes, em decisão própria.
+
+Consequências:
+- uma PR de desenvolvimento pode ser aberta pelo D.A.N.T.E. com quatro aprovações humanas (claim, publicação, PR,
+  revisão), cada uma presa ao objeto e aos SHAs; sem merge, sem CI de PR, sem execução da fila;
+- a base da publicação é a branch padrão lida no GitHub **no pedido**: o checkout precisa tê-la, e uma worktree
+  baseada em commit que o GitHub não tem é recusada;
+- risco residual do push: enquanto ele roda, um processo do mesmo usuário fora de namespace de PID próprio pode ler
+  `/proc/<pid>/environ` (o token é de minutos, de uma operação, de um repositório, e revogado logo depois); agentes no
+  sandbox de SO (AD-78) não veem o processo;
+- entre a releitura do head e o `POST` do comentário de revisão há uma janela de milissegundos que a API do GitHub não
+  permite fechar (não há escrita condicional por SHA nessa rota);
+- `performed_via_github_app` como prova de autoria do comentário e as permissões exatas da emissão precisam ser
+  confirmados na primeira instalação real.
+
+Pendente (decisão e issues próprias): instalação da App com escrita e a chave no host; `Escrita` na conexão; um
+consumidor que peça as mutações (Telegram ou esteira) e execute a aprovada depois da decisão em `/acoes`; segregação de
+perfis (App de leitura separada da de escrita, se a operação exigir); revisão independente pelo segundo agente;
+acompanhamento do CI pelo head SHA (AD-77) antes do merge; merge protegido e rollback; transição `status:in-progress →
+status:review` pela esteira; a #344 (handoff bidirecional) antes de exigir continuidade ininterrupta.
+
+Código: `Dante.Domain/Execucoes/{CatalogoDeAcoes, PayloadDaAcao}.cs`,
+`Dante.Application/IntegracaoDeCodigo/{MutacoesDeCodigoAppService, IMutacoesDeCodigoAppService, ComandosDaAprovacao,
+SelecaoDeCandidatasAppService}.cs`, `Dante.Application/IntegracaoDeCodigo/Contratos/MutacoesDeCodigo.cs`,
+`Dante.Application/IntegracaoDeCodigo/Portas/{IMutacoesDeCodigo, IConferenciaDeMutacaoAutorizada, IInspecaoDePublicacao}.cs`,
+`Dante.Infrastructure/IntegracaoDeCodigo/{MutacoesDeCodigoGitHub, PublicacaoDeBranchesGit, TokensDeInstalacaoDoGitHubApp,
+ConexoesDeCodigoAutorizadas}.cs`, `Dante.Infrastructure/Composicao/IntegracaoDeCodigoServiceCollectionExtensions.cs`,
+`Dante.Application/Composicao/ServicosDeIntegracaoDeCodigo.cs`, migration `AcoesDoProvedorDeCodigo`.
+Testes: `MutacoesDeCodigoGitHubTests` (adapter contra o GitHub simulado com estado e Git real com remoto local),
+`MutacoesDeCodigoPostgreSqlTests` (gateway, ledger e as quatro operações ponta a ponta), `GitHubSimulado`.

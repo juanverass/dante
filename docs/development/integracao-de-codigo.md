@@ -1,10 +1,15 @@
-# Leitura de Issues/PRs e seleção de candidatas (#346)
+# Integração de código: leitura, seleção e escrita pelo gateway (#346, #350)
 
-Primeiro incremento da integração GitHub da Epic #334 ([AD-80](../context/ARCHITECTURE_DECISIONS.md#ad-80--porta-neutra-somente-leitura-de-código-github-app-dedicada-e-seleção-de-candidatas-por-política-externa-com-hash-346)):
-o D.A.N.T.E. **lê** repositório, Issues, histórico de labels e PRs do GitHub e **seleciona** as Issues candidatas da
-esteira. Nada aqui escreve no GitHub, faz claim, comenta, muda label, inicia agente ou é chamado pelo Worker: a
-seleção existe como caso de uso composto, sem nenhum gatilho. Mutação no GitHub será ação protegida do gateway da
-AD-72, em issue própria.
+Integração GitHub da Epic #334, em dois incrementos, **ambos sem ativação**:
+
+- **leitura e seleção** (#346, [AD-80](../context/ARCHITECTURE_DECISIONS.md#ad-80--porta-neutra-somente-leitura-de-código-github-app-dedicada-e-seleção-de-candidatas-por-política-externa-com-hash-346)):
+  o D.A.N.T.E. lê repositório, Issues, histórico de labels e PRs do GitHub e seleciona as Issues candidatas da esteira;
+- **escrita** (#350, [AD-82](../context/ARCHITECTURE_DECISIONS.md#ad-82--mutações-no-github-como-ações-protegidas-da-ad-72-por-porta-de-escrita-separada-e-git-fechado-do-host-350)):
+  claim, publicação de branch, abertura de PR e comentário de revisão, cada um como ação protegida do gateway da AD-72,
+  com aprovação humana do hash. Ver [Escrita pelo gateway](#escrita-pelo-gateway-350).
+
+Nada disso é chamado pelo Worker: os casos de uso existem compostos, sem gatilho, e nenhuma conexão do host tem
+escrita.
 
 ## Onde vive
 
@@ -12,8 +17,9 @@ AD-72, em issue própria.
 | --- | --- |
 | Application | `IntegracaoDeCodigo/{Contratos, Portas, CasosDeUso, Validacao}`, `SelecaoDeCandidatasAppService` |
 | Infrastructure | `IntegracaoDeCodigo/{ProvedorDeCodigoGitHub, MapeamentoDeCodigoDoGitHub, TokensDeInstalacaoDoGitHubApp, ConexoesDeCodigoAutorizadas, RepositoriosDeCodigoConfigurados, PoliticasDaEsteiraEmArquivo}` |
+| Escrita (#350) | Application: `IntegracaoDeCodigo/{MutacoesDeCodigoAppService, ComandosDaAprovacao}`, `Contratos/MutacoesDeCodigo.cs`, `Portas/{IMutacoesDeCodigo, IConferenciaDeMutacaoAutorizada, IInspecaoDePublicacao}`; Infrastructure: `IntegracaoDeCodigo/{MutacoesDeCodigoGitHub, PublicacaoDeBranchesGit}` |
 | Composição | `Composicao/IntegracaoDeCodigoServiceCollectionExtensions.cs`, `Composicao/ServicosDeIntegracaoDeCodigo.cs` |
-| Testes | `ProvedorDeCodigoGitHubTests` (adapter e seleção contra GitHub simulado), `IntegracaoDeCodigoTests` |
+| Testes | `ProvedorDeCodigoGitHubTests` (adapter e seleção contra GitHub simulado), `IntegracaoDeCodigoTests`, `MutacoesDeCodigoGitHubTests` e `MutacoesDeCodigoPostgreSqlTests` (escrita) |
 
 A porta (`IProvedorDeCodigo`) é separada da porta de CI (AD-76): conexões, credencial e erros próprios. O transporte
 HTTP é o mesmo (`ClienteDaApiDoGitHub`: só GET, timeout, repetição com backoff e jitter, 403 de limite de taxa
@@ -29,6 +35,7 @@ IntegracaoDeCodigo__Conexoes__<id>__AppId        = <ID numérico da App>
 IntegracaoDeCodigo__Conexoes__<id>__Instalacao   = <ID numérico da instalação>
 IntegracaoDeCodigo__Conexoes__<id>__ChavePrivada = secret://host/DANTE_GITHUB_APP_<NOME>
 IntegracaoDeCodigo__Conexoes__<id>__Repositorios = @alias1,@alias2
+IntegracaoDeCodigo__Conexoes__<id>__Escrita      = (opcional, #350) reivindicar_issue,publicar_branch,abrir_pull_request,comentar_revisao
 IntegracaoDeCodigo__DiretorioDasPoliticas        = /caminho/absoluto/fora/de/repositorios   (padrão ~/.dante/esteira)
 ```
 
@@ -43,7 +50,8 @@ A variável `DANTE_GITHUB_APP_<NOME>` guarda a chave privada da App em PEM, ou e
   e o cadastro recusa `/repo env bind` dessa variável. Um catálogo editado à mão é recusado na resolução.
 
 O token de instalação fica só em memória, por conexão, instalação e repositório, até 5 minutos antes de expirar. Um
-401 o descarta. A troca do JWT é o **único** `POST` do adapter e não altera nada no repositório.
+401 o descarta. A troca do JWT é o **único** `POST` do adapter de leitura e não altera nada no repositório. A escrita
+(#350) pede outros tokens, dedicados e revogados ao fim; o de leitura nunca escreve.
 
 Sem seção `IntegracaoDeCodigo:Conexoes`, o adapter existe e responde `NaoConfigurado` sem rede. Configuração
 malformada impede a composição, como na porta de CI.
@@ -60,11 +68,11 @@ organização ou de conta.
 | Pull requests | Read-only | ler um PR (head e base SHA) |
 | Contents | Read-only | SHA atual da branch padrão (`git/ref/heads/{branch}`) |
 
-Nada de escrita, `Workflows`, `Administration`, `Actions`, `Checks` ou `Secrets`. A leitura de CI continua na conexão
-própria da porta de CI (AD-76). Escrita (`Issues: write` para claim e labels, `Pull requests: write`, `Contents:
-write`) só existirá com o gateway de mutação da AD-72, em issue própria, e com a decisão humana correspondente. Mesmo que
-a App receba mais do que isso, o token emitido pelo D.A.N.T.E. é rebaixado a leitura. Se a App não tiver essas
-permissões, a emissão responde `SemPermissao` (422), sem leitura nenhuma.
+Nada de `Workflows`, `Administration`, `Actions`, `Checks` ou `Secrets`. A leitura de CI continua na conexão própria
+da porta de CI (AD-76). A escrita da #350 precisa, na instalação futura, de `Issues: write`, `Pull requests: write` e
+`Contents: write` (tabela em [Escrita pelo gateway](#escrita-pelo-gateway-350)); mesmo com elas, o token de leitura
+continua rebaixado a leitura, e cada mutação pede só a permissão dela. Se a App não tiver as permissões pedidas, a
+emissão responde `SemPermissao` (422), sem leitura nem escrita.
 
 `Contents: read` está na tabela pela rota `git/ref` (documentação do GitHub para "Get a reference"). Ela deve ser
 confirmada na primeira instalação real. Sem ela, a seleção falha fechada (`SemPermissao`) e nunca usa outra base.
@@ -167,7 +175,62 @@ Título, corpo, labels, logins e mensagens de erro do GitHub são dados escritos
   com controle invalida a resposta;
 - quem abriu a Issue não autoriza nada. Só o histórico de labels, por ID de conta humana listada na política.
 
-## Implantação futura (não feita nesta issue)
+## Escrita pelo gateway (#350)
+
+Toda mutação no GitHub é uma ação protegida da AD-72: o dono da execução raiz pede, vê o resumo e o hash em `/acoes`,
+aprova uma vez, e o D.A.N.T.E. executa exatamente aquele payload uma vez. Não existe autorização prévia nesta etapa, e
+nenhum agente pede, aprova ou executa: as ações não são ferramentas de sessão, e Claude e Codex nunca recebem
+`DANTE_GITHUB_APP_*`, token ou `SSH_AUTH_SOCK` (AD-81).
+
+| Ação | Pedido (`IMutacoesDeCodigoAppService`) | Conferido de novo na execução | Efeito | Token |
+| --- | --- | --- | --- | --- |
+| `github.reivindicar_issue` | `SolicitarReivindicacaoAsync(dono, execução, @alias, issue)` | a Issue é hoje a candidata da seleção (todos os gates), mesmo ID, mesma base SHA, mesma política (versão e hash) | `status:ready` → `status:in-progress` e um comentário do D.A.N.T.E. | `issues: write` |
+| `github.publicar_branch` | `SolicitarPublicacaoAsync(…, issue, "dante/…")` | branch local no mesmo commit, inspeção sobre a base aprovada, Issue aberta e `status:in-progress` | push da branch nova, sem `--force` | `contents: write` |
+| `github.abrir_pull_request` | `SolicitarPullRequestAsync(…, issue, "dante/…", título?)` | branch remota no commit aprovado, Issue aberta, reivindicada e com o mesmo ID | PR para a branch padrão, `Closes #n`, sem merge | `pull_requests: write`, `contents: read` |
+| `github.comentar_revisao` | `SolicitarComentarioDeRevisaoAsync(…, pr, texto)` | PR aberta, do próprio repositório, mesmo ID e **mesmo head** | um comentário na PR | `pull_requests: write` |
+
+Todas pedem também `metadata: read`. A execução da aprovada é `ExecutarAprovadaAsync(dono, id)`; nenhum adaptador a
+chama ainda.
+
+**Antes de qualquer rede**, o adapter de escrita confere no ledger que o pedido está `EmExecucao`, é da ação, tem o hash e
+que cada parâmetro do comando é o do payload gravado. Depois confere a conexão (que precisa listar a operação em
+`Escrita`) e o cadastro, e só então pede o token dedicado: exatamente as permissões da tabela, só o repositório, fora do
+cache. A emissão é conferida (permissão não pedida, nível acima do pedido ou outro repositório descartam o token), e o
+token é revogado ao fim (`DELETE /installation/token`).
+
+**Escrita sem resposta nunca é repetida.** Tempo limite, rede ou 5xx levam à releitura, e o desfecho é o estado relido:
+
+| Desfecho do adapter | No gateway | Quando |
+| --- | --- | --- |
+| aplicada / já aplicada | `Executada` | o estado relido é o pedido (o efeito já existia: mesma branch no mesmo commit, PR aberta da branch no head, marcador num comentário da App) |
+| recusada | `Falhou` (sem efeito) | conferência, permissão, conflito, 4xx ou releitura que comprova que nada mudou |
+| incerta | `Incerto` (terminal) | a escrita pode ter tido efeito e a releitura não decidiu, ou o claim ficou com dois status |
+
+O claim acrescenta `status:in-progress` **antes** de remover `status:ready`: uma queda no meio deixa dois status, e
+nenhuma seleção escolhe a Issue. O marcador `<!-- dante:acao:<hash> -->` só conta em comentário feito pela própria App
+(`performed_via_github_app`), então um texto copiado por outra pessoa não engana a idempotência.
+
+### Publicação de branch
+
+A CLI deixa as alterações na worktree, sem credencial nem push (AD-71); o commit local é a entrega da AD-72. O push é do
+host, pelo Git fechado (`PublicacaoDeBranchesGit`):
+
+- **inspeção** sobre objetos, no pedido e de novo antes do push: a base (SHA da branch padrão lido no GitHub no pedido)
+  existe localmente e é ancestral do commit; o histórico é linear; até 100 commits e 1000 arquivos; e nenhum commit do
+  intervalo toca submódulo ou `.gitmodules`, link simbólico, componente `.git`, `.github/workflows/` ou
+  `.github/actions/`;
+- **isolamento**: o push roda num repositório bare temporário e privado que enxerga os objetos do repositório
+  cadastrado por `alternates`. Configuração e hooks do repositório de trabalho não chegam ao push; sistema e global
+  estão desligados; o ambiente é montado do zero; só `https`, sem redirect, sem credential helper;
+- **comando**: `push --porcelain --no-verify <url> <commit>:refs/heads/dante/…`, nunca `--force`, `+`, deleção ou
+  outra branch;
+- **credencial**: cabeçalho de autorização por `GIT_CONFIG_COUNT/KEY/VALUE` do processo, nunca argv, arquivo, URL ou
+  log. Enquanto o push roda, um processo do mesmo usuário fora de namespace de PID próprio poderia ler
+  `/proc/<pid>/environ`; o token é de minutos, de uma operação e de um repositório, e é revogado logo depois.
+
+A branch remota ausente é criada; no mesmo commit, a publicação já está feita; em outro commit, é recusada.
+
+## Implantação futura (não feita nestas issues)
 
 Nada abaixo foi executado. Cada passo é operacional e precisa de decisão humana registrada:
 
@@ -175,4 +238,11 @@ Nada abaixo foi executado. Cada passo é operacional e precisa de decisão human
 2. guardar a chave privada numa variável `DANTE_GITHUB_APP_<NOME>` do ambiente do serviço, fora do repositório e com
    permissão restrita ao usuário do serviço;
 3. configurar `IntegracaoDeCodigo:Conexoes:<id>` e escrever a política em `~/.dante/esteira/<alias>.json`;
-4. só então uma issue própria liga algum consumidor da seleção. Até lá, nada chama o caso de uso.
+4. só então uma issue própria liga algum consumidor da seleção. Até lá, nada chama o caso de uso;
+5. para a escrita (#350): conceder à App `Issues`, `Pull requests` e `Contents` com escrita, listar as operações em
+   `IntegracaoDeCodigo:Conexoes:<id>:Escrita`, decidir se leitura e escrita ficam em Apps separadas (segregação de
+   perfis) e ligar um consumidor que peça as mutações e execute a aprovada depois da decisão em `/acoes`;
+6. confirmar numa instalação real: as permissões exatas devolvidas na emissão, `performed_via_github_app` nos
+   comentários da App, `Contents: read` na rota `git/ref` e a revogação do token;
+7. etapas seguintes, cada uma com issue própria: revisão independente pelo segundo agente, acompanhamento do CI pelo
+   head SHA (AD-77), merge protegido e rollback, transição `status:in-progress → status:review` e a #344.
