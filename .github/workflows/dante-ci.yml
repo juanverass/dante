@@ -37,11 +37,14 @@ jobs:
           dotnet --info
           dotnet --list-sdks
 
+      # -m:1 explícito na linha de comando de restore/build/test (#357): o .NET do pacote Ubuntu aborta com
+      # "Internal CLR error (0x80131506)" ao conectar nós MSBuild recém-criados (#355). Mitiga o gatilho no CI; a causa
+      # (libunwind do host) continua. Directory.Build.rsp não serve: os nós out-of-proc continuam nascendo.
       - name: Restore dependencies
-        run: dotnet restore Dante.sln
+        run: dotnet restore Dante.sln -m:1
 
       - name: Build solution
-        run: dotnet build Dante.sln --configuration Release --no-restore
+        run: dotnet build Dante.sln --configuration Release --no-restore -m:1
 
       # Cluster próprio do job, sem Docker e sem root; exporta DANTE_TEST_POSTGRES com a senha mascarada.
       - name: Start disposable PostgreSQL 17
@@ -52,7 +55,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          dotnet test Dante.sln --configuration Release --no-build --no-restore \
+          dotnet test Dante.sln --configuration Release --no-build --no-restore -m:1 \
             --blame-hang --blame-hang-timeout 5m --blame-hang-dump-type none \
             --logger "console;verbosity=normal" 2>&1 | tee "$RUNNER_TEMP/dante-tests.log"
 
