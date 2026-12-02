@@ -24,5 +24,18 @@ internal static class ServicosDeIntegracaoDeCodigo
                 ? new Dante.Application.IntegracaoDeCodigo.ConferenciaDeMutacaoAutorizada(aprovacoes)
                 : null!);
         // O observador de uma mutação Incerta entra no observador composto do gateway (ServicosDeExecucoes).
+
+        // Plano Sombra da esteira (#359): só leitura, sempre composto e sem chamador no host. Sem banco, o cadastro de
+        // grupos fica de fora e agentes e revisão saem não configurados; sem leitor de cota ou identidade de CI, os
+        // gates respectivos saem indeterminados ou não configurados.
+        services.TryAddScoped<Dante.Application.IntegracaoDeCodigo.IPlanoDaEsteiraAppService>(provider =>
+            new Dante.Application.IntegracaoDeCodigo.PlanoDaEsteiraAppService(
+                provider.GetRequiredService<Dante.Application.IntegracaoDeCodigo.ISelecaoDeCandidatasAppService>(),
+                provider.GetRequiredService<Dante.Application.Agentes.ConfinamentoDeEscrita>(),
+                provider.GetService<Dante.Application.Grupos.IGrupoDeAgentesRepository>() is null ? null
+                    : provider.GetRequiredService<Dante.Application.Grupos.ICadastroDeGruposAppService>(),
+                provider.GetService<Dante.Application.Uso.IUsageQuotaReader>(),
+                provider.GetService<Dante.Application.IntegracaoDeCi.IRepositoriosDeCi>(),
+                provider.GetService<TimeProvider>()));
     }
 }
