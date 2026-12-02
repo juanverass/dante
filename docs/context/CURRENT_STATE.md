@@ -216,7 +216,11 @@ Detalhes de uso: [README](../../README.md).
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
   isolado (Epic #334, D5), então a validação de PR continua local; testes opt-in de CLI real, laboratório e embedding
-  continuam ignorados no CI;
+  continuam ignorados no CI. O `dotnet restore/build/test` do host ainda aborta de forma intermitente com
+  `Internal CLR error (0x80131506)` (#355): o .NET do pacote Ubuntu desenrola exceções pela libunwind do sistema
+  (dotnet/runtime#130577), que falha sob as exceções concorrentes do MSBuild ao conectar nós novos (todo job do runner
+  começa sem nós). A causa é do host, e a mitigação (`-m:1` no workflow ou SDK oficial da Microsoft) aguarda decisão;
+  até lá, abort antes de `Total de testes` é repetido no mesmo SHA, não lido como falha do PR;
 - planilhas (#224): só Google Sheets; o servidor MCP só entra em sessões iniciadas depois de conectar a conta; one-shot
   (`/claude`, `/codex`) não recebe as ferramentas; o link de `/google connect` só funciona no navegador do próprio
   computador; sem exclusão de linhas/abas, formatação, gráficos ou descoberta pelo Drive; a validação real com a conta e a

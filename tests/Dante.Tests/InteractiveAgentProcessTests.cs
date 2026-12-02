@@ -320,7 +320,11 @@ public sealed class InteractiveAgentProcessTests
         Assert.True(HasExited(process.ProcessId));
         await Assert.ThrowsAsync<TimeoutException>(() => process.DisposeAsync().AsTask());
         await process.DisposeAsync();
-        await ReadToEndAsync(process).WaitAsync(Timeout);
+        // A saída precisa terminar após o descarte, mas o desfecho depende de quem completa o canal primeiro: o EOF
+        // dos pumps (o filho que segura os pipes acabou de ser encerrado) ou a falha da limpeza. Sob carga a falha
+        // pode chegar antes do EOF (#355); nos dois casos a leitura termina, e só pode falhar com a própria falha.
+        var falhaDaLeitura = await Record.ExceptionAsync(() => ReadToEndAsync(process).WaitAsync(Timeout));
+        if (falhaDaLeitura is not null) Assert.Same(error, falhaDaLeitura);
     }
 
     [Fact]
