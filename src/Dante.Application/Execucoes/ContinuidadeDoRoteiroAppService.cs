@@ -312,34 +312,8 @@ public sealed class ContinuidadeDoRoteiroAppService(
         return confinamento.Recusa(versao.Driver) is { } recusa ? $"{participante.HandleDoAgente}: {recusa}" : null;
     }
 
-    private async Task<LeituraDeCota> LerAsync(AgentKind driver, int limiar, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var relatorio = await cotas.ReadAsync(driver, cancellationToken);
-            var janelas = new List<JanelaDeCota>();
-            var faltam = new List<string>();
-            Janela("sessão", relatorio.Session);
-            Janela("semana", relatorio.Weekly);
-            foreach (var adicional in relatorio.Additional)
-                janelas.Add(new JanelaDeCota(adicional.Label ?? "outra janela", adicional.UsedPercent, adicional.ResetsAt));
-            return LeituraDeCota.Avaliar(janelas, faltam, relatorio.QueriedAt, fila.Agora, limiar);
-
-            void Janela(string nome, QuotaMetric metrica)
-            {
-                if (metrica.Window is { } janela) janelas.Add(new JanelaDeCota(nome, janela.UsedPercent, janela.ResetsAt));
-                else faltam.Add(nome);
-            }
-        }
-        catch (UsageQueryException exception)
-        {
-            return LeituraDeCota.Indisponivel(exception.Failure.ToString());
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            return LeituraDeCota.Indisponivel(exception.GetType().Name);
-        }
-    }
+    private Task<LeituraDeCota> LerAsync(AgentKind driver, int limiar, CancellationToken cancellationToken) =>
+        LeituraDeCotaDoAgente.LerAsync(cotas, driver, limiar, () => fila.Agora, cancellationToken);
 
     private async Task<ResumoDaWorktreeDto?> ResumirWorktreeAsync(Guid idExecucao, CancellationToken cancellationToken)
     {

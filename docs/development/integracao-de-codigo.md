@@ -1,4 +1,4 @@
-# Integração de código: leitura, seleção e escrita pelo gateway (#346, #350, #352)
+# Integração de código: leitura, seleção, escrita pelo gateway e plano Sombra (#346, #350, #352, #359)
 
 Integração GitHub da Epic #334, em três incrementos, **todos sem ativação**:
 
@@ -12,7 +12,11 @@ Integração GitHub da Epic #334, em três incrementos, **todos sem ativação**
   a transição `status:in-progress → status:review` vira a quinta ação protegida. Ver
   [Pedido e execução pelo Telegram](#pedido-e-execução-pelo-telegram-352).
 
-A seleção não tem chamador, e nenhuma conexão do host tem escrita: no homelab, um pedido por `/github` lê e é recusado
+- **plano Sombra** (#359, [AD-85](../context/ARCHITECTURE_DECISIONS.md#ad-85--plano-sombra-da-esteira-composição-somente-leitura-da-seleção-do-grupo-das-cotas-e-do-ci-com-gates-explícitos-359)):
+  o primeiro ensaio integrado da esteira, só por leitura: da seleção ao plano auditável de agentes, revisão, cotas,
+  mutações e CI, com os gates da execução supervisionada. Ver [Plano Sombra da esteira](#plano-sombra-da-esteira-359).
+
+A seleção e o plano não têm chamador, e nenhuma conexão do host tem escrita: no homelab, um pedido por `/github` lê e é recusado
 com o motivo, e nenhuma execução escreve.
 
 ## Onde vive
@@ -23,8 +27,9 @@ com o motivo, e nenhuma execução escreve.
 | Infrastructure | `IntegracaoDeCodigo/{ProvedorDeCodigoGitHub, MapeamentoDeCodigoDoGitHub, TokensDeInstalacaoDoGitHubApp, ConexoesDeCodigoAutorizadas, RepositoriosDeCodigoConfigurados, PoliticasDaEsteiraEmArquivo}` |
 | Consumidor (#352) | Application: `Execucoes/ConsumidorDeAcoesAprovadas`; Worker: `Telegram/{TelegramGitHub, TelegramAprovacoesDeAcao}` |
 | Escrita (#350) | Application: `IntegracaoDeCodigo/{MutacoesDeCodigoAppService, ComandosDaAprovacao}`, `Contratos/MutacoesDeCodigo.cs`, `Portas/{IMutacoesDeCodigo, IConferenciaDeMutacaoAutorizada, IInspecaoDePublicacao}`; Infrastructure: `IntegracaoDeCodigo/{MutacoesDeCodigoGitHub, PublicacaoDeBranchesGit}` |
+| Plano Sombra (#359) | Application: `IntegracaoDeCodigo/{PlanoDaEsteiraAppService, IPlanoDaEsteiraAppService}`, `Contratos/{PlanoDaEsteiraDto, PedidoDoPlanoDaEsteiraDto, GateDaEsteira*, EtapaPrevistaDto, AgenteDoPlanoDto, IssueDoPlanoDto, …}`, `Execucoes/LeituraDeCotaDoAgente` |
 | Composição | `Composicao/IntegracaoDeCodigoServiceCollectionExtensions.cs`, `Composicao/ServicosDeIntegracaoDeCodigo.cs` |
-| Testes | `ProvedorDeCodigoGitHubTests` (adapter e seleção contra GitHub simulado), `IntegracaoDeCodigoTests`, `MutacoesDeCodigoGitHubTests` e `MutacoesDeCodigoPostgreSqlTests` (escrita) e `MutacoesDeCodigoPostgreSqlTests.Telegram` (consumidor, #352) |
+| Testes | `ProvedorDeCodigoGitHubTests` (adapter e seleção contra GitHub simulado), `IntegracaoDeCodigoTests`, `MutacoesDeCodigoGitHubTests` e `MutacoesDeCodigoPostgreSqlTests` (escrita), `MutacoesDeCodigoPostgreSqlTests.Telegram` (consumidor, #352) e `PlanoDaEsteiraPostgreSqlTests` (plano Sombra, #359) |
 
 A porta (`IProvedorDeCodigo`) é separada da porta de CI (AD-76): conexões, credencial e erros próprios. O transporte
 HTTP é o mesmo (`ClienteDaApiDoGitHub`: só GET, timeout, repetição com backoff e jitter, 403 de limite de taxa
@@ -291,6 +296,116 @@ humana registrada**:
 8. registrar na Issue de teste as permissões devolvidas na emissão, `performed_via_github_app` nos comentários e a
    revogação do token, que são pressupostos ainda não confirmados numa App real;
 9. ao terminar: remover `Escrita` da conexão, revogar a chave da App de teste e desligar o Worker de teste.
+
+## Plano Sombra da esteira (#359)
+
+Primeiro ensaio integrado da esteira em modo Sombra (dry-run): **o plano é dado, não comando**. O caso de uso
+`IPlanoDaEsteiraAppService.PlanejarAsync(new PedidoDoPlanoDaEsteiraDto(alias, grupo, numero, shaBaseEsperado))` é
+independente de Telegram, provider e host, e só compõe o que já existe:
+
+| Parte do plano | Fonte (sem regra paralela) |
+| --- | --- |
+| política (versão e hash), Issue + ID, URL oficial, branch e SHA base do GitHub, labels, dependências, autorizadores, exclusões | `ISelecaoDeCandidatasAppService` (AD-80): `SelecionarAsync` sem número, `ReavaliarAsync` com número |
+| grupo, versão e hash; participantes com versão e hash do agente | `ICadastroDeGruposAppService.ResolverParaExecucaoAsync` (AD-69), o mesmo de uma execução nova |
+| confinamento de escrita por driver | `ConfinamentoDeEscrita` do host (AD-79) e `ParticipacaoNoRoteiro` |
+| quem implementaria | `DecisaoDeContinuidade.Decidir` (AD-84) na primeira fronteira (nenhum ativo, nenhuma troca); sem continuidade, o papel do passo implementar |
+| cotas | `LeituraDeCotaDoAgente`, a mesma leitura classificada da continuidade (uma leitura por driver; falha é indeterminada) |
+| CI | `IRepositoriosDeCi.Resolver` (AD-77), sem rede |
+| mutações | `CatalogoDeAcoes.DoProvedorDeCodigo` (AD-72/82/83): todas `Sempre`, `EfeitoExterno` |
+
+O que o plano **não** faz, em nenhum caminho: claim, comentário, label, push, branch remota, PR, execução, etapa ou
+trabalho na fila, worktree, sessão ou processo de agente, migration, token de escrita (só o token de leitura da AD-80),
+start de workflow, pedido de aprovação ou alteração de configuração. Sem App, política, banco, grupo, conexão de CI ou
+leitura de cota, o gate respectivo sai `NaoConfigurado` ou `Indeterminado`, **nunca** `Satisfeito`.
+
+A leitura de cota abre, em produção, o processo efêmero da própria CLI que a AD-31 usa para `/uso` e a AD-84 usa em
+cada fronteira (sem sessão, sem turno, sem custo de modelo). Não é execução de agente; nos testes, o leitor é falso e
+o lançador de processos recusa e conta chamadas.
+
+### Saída
+
+`PlanoDaEsteiraDto`:
+
+- `Situacao`: `Bloqueado` (algum gate verificável agora não está satisfeito) ou `AguardandoAutorizacaoHumana` (só
+  restam os gates de decisão humana ou operacional). Não existe "executável";
+- `Selecao`: o resultado inteiro da AD-80; `Issue`: a candidata com a `IdentidadeDaCandidata` (nunca o checkout local);
+- `Grupo`, `VersaoDoGrupo`, `HashDoGrupo`, `Agentes` (papel, handle, driver, versão e hash, escrita, passos, se
+  implementa na continuidade, origem do confinamento, recusa e cota lida), `Implementador`, `Revisor`;
+- `Etapas`: claim → implementar → revisar → (corrigir → revisar, até N rodadas) → aprovação humana do roteiro →
+  publicar branch → abrir PR → CI manual no head → comentar revisão → encaminhar para revisão, cada uma com a ação
+  protegida e os gates que exige. O merge não é etapa: é sempre humano;
+- `Gates` (a–h), `Bloqueadores` (os que bloqueiam), `Riscos`;
+- `HashDaIdentidade`: SHA-256 de repositório, conexão, política, branch e SHA base, Issue (número, ID e versão lida),
+  grupo e versões dos agentes, sem instantes nem cotas. Consultas repetidas e reinícios sobre o mesmo estado dão o mesmo
+  hash; qualquer desses fatos mudando muda o hash.
+
+| Gate | Satisfeito quando | Senão |
+| --- | --- | --- |
+| (a) `GitHubAppDeLeitura` | a seleção leu o repositório (ID, branch e SHA) pela conexão | falha da AD-80 por motivo: `NaoConfigurado`; limite, indisponível ou incompleto: `Indeterminado`; demais: `Bloqueado` |
+| (b) `PoliticaEIssueAutorizada` | seleção `Concluida` com a candidata e, se pedido, o mesmo SHA base | sem candidata ou SHA base diferente: `Bloqueado`; seleção incompleta: `Indeterminado` |
+| (c) `AgenteEscritor` | o implementador decidido tem confinamento do host e cota `Disponivel` | sem grupo: `NaoConfigurado`; cota indeterminada: `Indeterminado`; recusa ou saturação: `Bloqueado` |
+| (d) `RevisorIndependente` | passo de revisão com papel sem escrita, diferente de quem implementa, revisão confinada (Codex) e cota `Disponivel` | idem |
+| (e) `CiNoHeadExato` | nunca por leitura: `Pendente` com a conexão de CI do alias | sem conexão: `NaoConfigurado`; alias fora do cadastro ou outro repositório: `Bloqueado` |
+| (f) `AprovacaoDeCadaMutacao` | nunca: `Pendente` (o dono aprova o hash de cada mutação) | catálogo sem aprovação `Sempre`: `Bloqueado` |
+| (g) `ProtecaoDaCredencialDoPush` | nunca: `Pendente` até a evidência da mitigação do `/proc/<pid>/environ` (AD-82) | — |
+| (h) `AutorizacaoOperacional` | nunca: `Pendente` (migrations canônicas, serviço, runner, sandbox, orquestração) | — |
+
+Exemplo (GitHub simulado, grupo `eng` com `dev=codex-dev` implementando e `rev=codex-rev` revisando, cotas a 10%):
+
+```text
+Situacao: AguardandoAutorizacaoHumana   Sombra: true
+Issue: #7 (ID 7007) dono/app (ID 42) — main @ 1111111111111111111111111111111111111111 — política v1 (hash do arquivo)
+Grupo: eng v1 — Implementador: dev (codex-dev, Codex, SandboxDaCli) — Revisor: rev (codex-rev, Codex, somente leitura)
+(a) Satisfeito  (b) Satisfeito  (c) Satisfeito  (d) Satisfeito
+(e) Pendente    (f) Pendente    (g) Pendente    (h) Pendente
+Etapas: 1 github.reivindicar_issue · 2 implementar dev · 3 revisar rev · 4 corrigir dev (1 rodada) · 5 revisar rev ·
+        6 aprovação humana · 7 github.publicar_branch · 8 github.abrir_pull_request · 9 CI manual no head ·
+        10 github.comentar_revisao · 11 github.encaminhar_para_revisao
+```
+
+Sem App no host, o mesmo pedido dá `Bloqueado`, (a) `NaoConfigurado` e (b) `Indeterminado`, sem nenhuma requisição.
+Com Claude e Codex saturados, (c) `Bloqueado` com o reset mais próximo. Com o SHA base de um plano anterior em
+`ShaBaseEsperado` e a branch padrão tendo andado, (b) `Bloqueado` ("O SHA base mudou") e outro `HashDaIdentidade`.
+
+Não há comando no Telegram nem outro chamador no host nesta etapa: o caso de uso é composto e só os testes o chamam.
+
+### Dependências para a próxima etapa
+
+Cada item é decisão humana ou operacional com issue própria; o plano mostra qual gate cada um destrava:
+
+1. GitHub App de leitura criada, instalada só no repositório escolhido, chave em `secret://host/DANTE_GITHUB_APP_*`,
+   conexão em `IntegracaoDeCodigo:Conexoes` e política em `~/.dante/esteira/<alias>.json` → (a) e (b);
+2. grupo Roteiro ativado no banco do Worker que vai planejar (implementador com confinamento do host, revisor Codex
+   somente leitura) e leitura de cota funcional dos drivers usados → (c) e (d). A leitura do Claude continua
+   experimental (AD-31): sem ela, o Claude nunca é o escritor;
+3. um consumidor do plano: comando somente leitura do dono no Telegram (por exemplo `/esteira plano @alias <grupo>
+   [#n]`, resumo sanitizado), em issue própria, sem transformar nenhum texto do GitHub em instrução de agente;
+4. evidência da proteção da credencial do push (namespace de PID próprio ou equivalente) → (g);
+5. autorização operacional para aplicar as migrations pendentes no banco canônico e para ligar orquestração, sandbox
+   e o Worker de teste → (h);
+6. só depois, uma issue que deixe a esteira pedir as mutações (hoje só o dono pede) e o CI de PR automático, que exige
+   runner isolado.
+
+### Checklist do primeiro dogfood supervisionado
+
+Num Worker de teste (nunca o serviço do homelab), com decisão humana registrada na Issue de teste:
+
+1. confirmar o ambiente de teste: banco descartável com as migrations, `Orquestracao:Habilitada` só nele, outro bot,
+   `deploy/systemd/dante.service`, runner e workflows intocados;
+2. App de leitura do repositório de teste, chave no ambiente do Worker de teste e política com o ID numérico do
+   autorizador; **nenhuma** `Escrita` na conexão;
+3. Issue de teste com `status:ready`, `esteira:autorizada` aplicadas pelo autorizador e `Nenhuma.` em dependências;
+4. agentes e grupo Roteiro cadastrados e ativados pelo hash; conferir `/grupo ver`;
+5. gerar o plano duas vezes e conferir: mesmo `HashDaIdentidade`, SHA base igual ao da branch padrão no GitHub, gates
+   (a)–(d) satisfeitos, (e)–(h) pendentes, `Etapas` com papéis e agentes esperados;
+6. conferir que nada mudou: labels e comentários da Issue, branches remotas, PRs, `orquestracao.*` no banco, nenhum
+   processo de agente além do leitor de cota, nenhum workflow iniciado;
+7. mover a branch padrão (commit de teste) e refazer o plano com `ShaBaseEsperado`: (b) tem de bloquear;
+8. remover `esteira:autorizada` ou aplicá-la com outra conta: (b) bloqueia com o motivo;
+9. registrar na Issue de teste o plano (JSON), os hashes e o que faltou; desligar o Worker de teste e revogar a chave.
+
+Só depois deste checklist, e com os gates (e)–(h) resolvidos por decisão própria, faz sentido uma execução supervisionada
+com as mutações pedidas e aprovadas pelo dono (#352).
 
 ## Implantação futura (não feita nestas issues)
 

@@ -212,6 +212,10 @@ Detalhes de uso: [README](../../README.md).
   aprovadas em `/acoes` e executadas uma vez pelo consumidor, testadas contra o GitHub simulado, Git real e
   PostgreSQL 17, mas **sem escrita na conexão e sem App com escrita no homelab**: um pedido lê e é recusado, e nenhuma
   execução escreve. A esteira não pede mutações (só o dono). Sem merge pelo D.A.N.T.E.;
+- plano Sombra da esteira (#359, AD-85): caso de uso somente leitura que monta o plano auditável (Issue e SHA base,
+  agentes, cotas, etapas, gates a–h), testado contra o GitHub simulado e PostgreSQL 17, mas **sem chamador no host**
+  (nenhum comando do Telegram) e, no homelab, sem App, política nem grupo: o plano sairia `Bloqueado` com os gates não
+  configurados;
 - CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
@@ -315,8 +319,10 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   AD-80), também sem ativação, e o ambiente dos agentes por allowlist explícita, com as credenciais do Worker
   reservadas (#348, PR #349, AD-81), e as mutações no GitHub pelo gateway da AD-72 (#350, PR #351, AD-82). O pedido
   das mutações pelo dono no Telegram, o consumidor da aprovada e a transição para `status:review` (#352, AD-83) estão
-  integrados, sem ativação. A continuidade por cota bidirecional nos passos de escrita do roteiro (#344, AD-84) está em
-  revisão, sem ativação. A credencial da App no host, a esteira como solicitante, CI de PR automático e merge
+  integrados, sem ativação. A continuidade por cota bidirecional nos passos de escrita do roteiro (#344, PR #354,
+  AD-84) e a estabilização do CI manual (#355/#357, PRs #356/#358, `-m:1`) estão integradas. O plano Sombra da esteira
+  (#359, AD-85), que conecta a seleção aos agentes, à revisão, às cotas, às mutações e ao CI sem nenhum efeito, está em
+  revisão. A credencial da App no host, um consumidor do plano, a esteira como solicitante, CI de PR automático e merge
   automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
@@ -1476,6 +1482,28 @@ hash, aprovação e execução única, duplo clique, cliques simultâneos, rein�
 identidades, fatos e SHA alterados, 429, 401 de credencial recusada, 5xx com e sem efeito, rede no meio do claim,
 comentário no GitHub, encaminhamento para revisão e head alterado) e `MutacoesDeCodigoGitHubTests` (encaminhamento no
 adapter e conjunto fechado de comandos).
+
+## Plano Sombra da esteira (#359, AD-85)
+
+Primeiro ensaio integrado da Epic #334, **sem efeitos e sem chamador no host**
+([guia](../development/integracao-de-codigo.md#plano-sombra-da-esteira-359)):
+- `IPlanoDaEsteiraAppService.PlanejarAsync(alias, grupo?, issue?, shaBaseEsperado?)` compõe a seleção da AD-80, a
+  resolução do grupo Roteiro (AD-69) com o confinamento do host (AD-79), a decisão da continuidade por cota na primeira
+  fronteira (AD-84, leitura de cota compartilhada em `LeituraDeCotaDoAgente`), a identidade de CI (AD-77) e o catálogo
+  das mutações (AD-72/82/83);
+- devolve um plano determinístico: Issue com a identidade presa ao SHA base do GitHub, grupo e agentes com versões e
+  hashes, implementador e revisor, etapas (claim → implementar → revisar → corrigir → revisar → gate humano →
+  publicar → PR → CI manual no head → comentar revisão → encaminhar para revisão), os gates a–h, riscos e o
+  `HashDaIdentidade`;
+- situação `Bloqueado` ou `AguardandoAutorizacaoHumana`, nunca "executável"; CI, mutações, proteção do push e ativação
+  ficam sempre `Pendente`; falta de App, política, banco, grupo, conexão ou cota dá `NaoConfigurado`/`Indeterminado`;
+- nada é gravado, pedido ou lançado: nem claim, label, comentário, push, PR, execução, worktree, processo de agente,
+  token de escrita, workflow ou configuração.
+
+Testes: `PlanoDaEsteiraPostgreSqlTests` (21 casos: candidata válida, nenhuma Issue, labels/autorização ausentes,
+dependência pendente, política inválida, App ausente, cota que falha, Claude e Codex saturados, sandbox sem
+autorização, revisão indisponível, SHA base modificado, consulta repetida e reinício, composição sem banco; em todos,
+nenhuma escrita no GitHub, banco idêntico e nenhum processo lançado).
 
 ## Ambiente dos agentes (#348, AD-81)
 

@@ -4476,3 +4476,76 @@ RoteirosAppService}.cs`, `Dante.Application/Grupos/{ParticipacaoNoRoteiro, Cadas
 `CadastroDeGruposAppServiceTests.ContinuidadeExigeImplementadoresCapazesEEntraNoHashDaVersao` e, contra PostgreSQL,
 `RoteiroPelaFilaEndToEndTests` (Claude → Codex na fronteira, Codex → Claude por erro real de limite, ambos saturados com
 retomada, retomada depois de reinício na mesma worktree e leitura indisponível).
+
+## AD-85 — Plano Sombra da esteira: composição somente leitura da seleção, do grupo, das cotas e do CI, com gates explícitos (#359)
+
+Status: **vigente como mecanismo, sem ativação e sem chamador no host** (Epic #334, primeiro ensaio integrado da
+esteira). Compõe AD-80 (seleção), AD-69 (grupo e roteiro), AD-79 (capacidade de escrita do host), AD-84 (continuidade
+por cota), AD-77 (identidade de CI) e o catálogo da AD-72 com as ações das AD-82/83, sem alterar nenhuma delas. Sem
+migration, tabela, configuração, comando do Telegram, serviço, runner ou workflow novos. Guia:
+[plano Sombra](../development/integracao-de-codigo.md#plano-sombra-da-esteira-359).
+
+Contexto: as peças da esteira existem e foram testadas isoladamente (seleção, mutações protegidas, sandbox e escrita
+por capacidade, continuidade por cota, CI manual estabilizado na #355/#357), mas nada as conecta. Antes de qualquer
+execução supervisionada é preciso ver, para uma Issue real, o que a esteira faria, com quais agentes, sob quais
+condições e o que ainda falta, sem que essa visão produza efeito. A credencial real da App e a leitura de cota do
+Claude continuam bloqueios.
+
+Decisão:
+
+* **Caso de uso neutro na Application** (`IPlanoDaEsteiraAppService.PlanejarAsync`, `PlanoDaEsteiraAppService`), sempre
+  composto, sem banco próprio: recebe alias, grupo Roteiro, número da Issue e SHA base esperado (os três últimos
+  opcionais) e devolve `PlanoDaEsteiraDto`. Não há chamador no host; o consumidor (por exemplo um comando somente leitura
+  do dono) é issue própria.
+* **Composição, nunca regra paralela.** Issue, política e base pela `ISelecaoDeCandidatasAppService` (seleção inteira ou
+  reavaliação de uma Issue, os mesmos gates da AD-80); grupo pela `ResolverParaExecucaoAsync` (a mesma conferência de
+  uma execução nova); recusa de implementador pela `ParticipacaoNoRoteiro` e pelo `ConfinamentoDeEscrita` do host; quem
+  implementaria pela `DecisaoDeContinuidade.Decidir` na primeira fronteira (nenhum ativo, nenhuma troca); cotas pela
+  leitura classificada da continuidade, extraída para `LeituraDeCotaDoAgente` e usada pelos dois (uma leitura por
+  driver); CI pela `IRepositoriosDeCi`, sem rede; mutações pelo `CatalogoDeAcoes.DoProvedorDeCodigo`.
+* **Oito gates explícitos** (a–h): App de leitura; política e Issue autorizada (com o SHA base esperado, se informado);
+  escritor com confinamento e cota conhecida; revisor independente (papel sem escrita, diferente de quem implementa,
+  revisão confinada e cota conhecida); CI no head exato; aprovação humana de cada mutação; proteção da credencial do push;
+  autorização operacional. Os quatro últimos nunca são satisfeitos por leitura: ficam `Pendente`. A situação do plano é
+  `Bloqueado` ou `AguardandoAutorizacaoHumana`; não existe estado "executável".
+* **Fail-closed.** Falta de App, política, banco, grupo, conexão de CI ou leitor de cota dá `NaoConfigurado`; leitura
+  que falha ou vem incompleta dá `Indeterminado`; nenhum dos dois conta como satisfeito. Sem conexão, nenhuma requisição
+  é feita.
+* **Identidade auditável**: `HashDaIdentidade` é o SHA-256 de repositório (nome, ID, conexão), política (versão e
+  hash), branch e SHA base do GitHub, Issue (número, ID e versão lida), grupo (nome, versão e hash) e versão e hash de
+  cada agente, sem instantes nem cotas. Mesma entrada, mesmo hash, também depois de reinício; a base andando muda o hash
+  e, com o SHA esperado, bloqueia.
+* **Texto do GitHub continua dado**: só o título sanitizado da AD-80 entra no plano; corpo, comentários e labels nunca
+  viram instrução nem texto livre do plano. Motivos de gate são textos do próprio D.A.N.T.E.
+
+Alternativas descartadas:
+- persistir o plano no ledger (tabela ou execução "sombra"): seria escrita, contrariando o modo Sombra; o hash e o
+  próprio DTO bastam para auditoria nesta etapa;
+- avaliar elegibilidade, capacidade ou cota com regra própria do plano: divergiria do que a seleção, a resolução do
+  grupo e a fronteira da continuidade decidem de fato;
+- pular a leitura de cota e assumir "disponível": contraria a AD-84 (indeterminado nunca autoriza escrita);
+- comando no Telegram nesta issue: opcional na Issue; fica para a issue do consumidor, junto com a decisão de onde o
+  dono vê o plano;
+- marcar CI, mutações, push e ativação como satisfeitos quando a configuração existe: nenhuma leitura prova uma
+  aprovação humana futura.
+
+Consequências:
+- o plano lê a cota dos drivers do grupo, o que em produção abre o processo efêmero da CLI usado pela AD-31/AD-84 (sem
+  sessão, turno nem custo de modelo); nenhum processo de agente é lançado;
+- o plano reflete o banco do processo que o monta: os grupos e agentes precisam estar no banco desse Worker;
+- uma política de outro repositório é lida (versão e hash), e a recusa aparece no gate (a), com o (b) indeterminado,
+  porque a seleção a confere depois de ler a política;
+- ligar a esteira continua exigindo, cada um com decisão própria: a App real com a chave no host, um consumidor do
+  plano, a evidência da proteção do push, a autorização operacional (migrations, serviço, orquestração) e um runner
+  isolado para CI de PR.
+
+Código: `Dante.Application/IntegracaoDeCodigo/{IPlanoDaEsteiraAppService, PlanoDaEsteiraAppService}.cs`,
+`Dante.Application/IntegracaoDeCodigo/Contratos/{PlanoDaEsteiraDto, PedidoDoPlanoDaEsteiraDto, IssueDoPlanoDto,
+AgenteDoPlanoDto, EtapaPrevistaDto, TipoDeEtapaPrevista, GateDaEsteira, GateDaEsteiraDto, SituacaoDoGateDaEsteira,
+SituacaoDoPlanoDaEsteira}.cs`, `Dante.Application/Execucoes/{LeituraDeCotaDoAgente, ContinuidadeDoRoteiroAppService}.cs`,
+`Dante.Application/Composicao/ServicosDeIntegracaoDeCodigo.cs`. Testes: `PlanoDaEsteiraPostgreSqlTests` (GitHub
+simulado com a App de leitura, PostgreSQL 17 com agentes e grupos reais, cotas e lançador falsos: candidata válida,
+nenhuma Issue, labels e autorização ausentes, dependência pendente, política inválida, App ausente, cota que falha,
+Claude e Codex saturados, sandbox sem autorização, revisão indisponível, SHA base modificado, consulta repetida e
+reinício; em todos, nenhuma escrita no GitHub, banco idêntico e nenhum processo lançado; e a composição sem banco nem
+App).
