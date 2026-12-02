@@ -213,9 +213,12 @@ Detalhes de uso: [README](../../README.md).
   PostgreSQL 17, mas **sem escrita na conexão e sem App com escrita no homelab**: um pedido lê e é recusado, e nenhuma
   execução escreve. A esteira não pede mutações (só o dono). Sem merge pelo D.A.N.T.E.;
 - plano Sombra da esteira (#359, AD-85): caso de uso somente leitura que monta o plano auditável (Issue e SHA base,
-  agentes, cotas, etapas, gates a–h), testado contra o GitHub simulado e PostgreSQL 17, mas **sem chamador no host**
-  (nenhum comando do Telegram) e, no homelab, sem App, política nem grupo: o plano sairia `Bloqueado` com os gates não
-  configurados;
+  agentes, cotas, etapas, gates a–h), testado contra o GitHub simulado e PostgreSQL 17. O único consumidor é a CLI
+  `dante esteira plano` em modo local (#361, AD-86); nenhum comando do Telegram. No homelab, sem App, política nem
+  grupo, o plano sai `Bloqueado` com os gates não configurados;
+- CLI `dante` (#361, AD-86): só **modo local** (no próprio host, com a configuração de quem executa). Não há modo
+  remoto: a WebApi não tem endpoint autenticado, e o transporte remoto de leitura restrita é a #362. A CLI não foi
+  validada num Windows real nem em PowerShell (CI só Linux); os testes não dependem de shell;
 - CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
@@ -321,9 +324,10 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   das mutações pelo dono no Telegram, o consumidor da aprovada e a transição para `status:review` (#352, AD-83) estão
   integrados, sem ativação. A continuidade por cota bidirecional nos passos de escrita do roteiro (#344, PR #354,
   AD-84) e a estabilização do CI manual (#355/#357, PRs #356/#358, `-m:1`) estão integradas. O plano Sombra da esteira
-  (#359, AD-85), que conecta a seleção aos agentes, à revisão, às cotas, às mutações e ao CI sem nenhum efeito, está em
-  revisão. A credencial da App no host, um consumidor do plano, a esteira como solicitante, CI de PR automático e merge
-  automatizado seguem pendentes.
+  (#359, PR #360, AD-85), que conecta a seleção aos agentes, à revisão, às cotas, às mutações e ao CI sem nenhum efeito,
+  está integrado. A CLI nativa com `dante esteira plano` (#361, AD-86), primeiro consumidor do plano e primeira
+  interface fora do Telegram, está em revisão. A credencial da App no host, o transporte remoto autenticado da CLI
+  (#362), a esteira como solicitante, CI de PR automático e merge automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
   somente leitura (#237) em revisão; correlação PR/commit e consulta pelo Telegram (#238) é o próximo.
@@ -1485,7 +1489,7 @@ adapter e conjunto fechado de comandos).
 
 ## Plano Sombra da esteira (#359, AD-85)
 
-Primeiro ensaio integrado da Epic #334, **sem efeitos e sem chamador no host**
+Primeiro ensaio integrado da Epic #334, **sem efeitos**, consultável pela CLI em modo local (#361)
 ([guia](../development/integracao-de-codigo.md#plano-sombra-da-esteira-359)):
 - `IPlanoDaEsteiraAppService.PlanejarAsync(alias, grupo?, issue?, shaBaseEsperado?)` compõe a seleção da AD-80, a
   resolução do grupo Roteiro (AD-69) com o confinamento do host (AD-79), a decisão da continuidade por cota na primeira
@@ -1504,6 +1508,24 @@ Testes: `PlanoDaEsteiraPostgreSqlTests` (21 casos: candidata válida, nenhuma Is
 dependência pendente, política inválida, App ausente, cota que falha, Claude e Codex saturados, sandbox sem
 autorização, revisão indisponível, SHA base modificado, consulta repetida e reinício, composição sem banco; em todos,
 nenhuma escrita no GitHub, banco idêntico e nenhum processo lançado).
+
+## CLI do D.A.N.T.E. (#361, AD-86)
+
+Primeiro adaptador de interface fora do Telegram ([guia](../development/cli.md)); o Telegram segue inalterado:
+- `src/Dante.Cli`, executável `dante` (.NET 10, Linux/macOS/Windows), referencia só Application e Infrastructure; sem
+  Worker, Host, hosted service, polling, fila, sessão ou Telegram;
+- `dante esteira plano --repo <alias> --grupo <nome> [--issue <n>] [--sha <sha>] [--json]` chama
+  `IPlanoDaEsteiraAppService.PlanejarAsync` sem regra própria; `--help`, `--version`, parser fechado e credencial por
+  argumento recusada sem eco do valor;
+- stdout só com dados, stderr só com erros de texto fixo; códigos 0 (aguardando autorização humana), 1 (falha
+  interna), 2 (uso inválido), 3 (bloqueado), 4 (configuração inválida), 130 (interrompido); JSON
+  `dante.esteira.plano/v1` estável e em ASCII; texto e JSON sanitizados;
+- modo local: a mesma composição dos hosts com `appsettings.json` ao lado do executável e variáveis de ambiente; o
+  confinamento de escrita vem da mesma `ComposicaoDoSandboxDeSo` do Worker. Fail-closed sem banco, App, política ou
+  grupo, sem rede. Modo remoto inexistente até a #362.
+
+Testes: `CliDoDanteTests` e `PlanoDaEsteiraPostgreSqlTests.Cli` (PostgreSQL 17 e GitHub simulado pela composição
+local; nenhuma escrita no GitHub, banco idêntico e nenhum processo).
 
 ## Ambiente dos agentes (#348, AD-81)
 

@@ -34,6 +34,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Dante.WebApi/Dante.WebApi.csproj" />
     <ProjectReference Include="../../src/Dante.Worker/Dante.Worker.csproj" />
+    <ProjectReference Include="../../src/Dante.Cli/Dante.Cli.csproj" />
     <ProjectReference Include="../Dante.ProcessProbe/Dante.ProcessProbe.csproj" />
   </ItemGroup>
 

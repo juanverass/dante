@@ -4479,10 +4479,11 @@ retomada, retomada depois de reinício na mesma worktree e leitura indisponível
 
 ## AD-85 — Plano Sombra da esteira: composição somente leitura da seleção, do grupo, das cotas e do CI, com gates explícitos (#359)
 
-Status: **vigente como mecanismo, sem ativação e sem chamador no host** (Epic #334, primeiro ensaio integrado da
-esteira). Compõe AD-80 (seleção), AD-69 (grupo e roteiro), AD-79 (capacidade de escrita do host), AD-84 (continuidade
-por cota), AD-77 (identidade de CI) e o catálogo da AD-72 com as ações das AD-82/83, sem alterar nenhuma delas. Sem
-migration, tabela, configuração, comando do Telegram, serviço, runner ou workflow novos. Guia:
+Status: **vigente como mecanismo, sem ativação** (Epic #334, primeiro ensaio integrado da esteira). Consumidor:
+somente leitura pela CLI `dante esteira plano` em modo local (#361, AD-86); nenhum outro chamador no host. Compõe
+AD-80 (seleção), AD-69 (grupo e roteiro), AD-79 (capacidade de escrita do host), AD-84 (continuidade por cota), AD-77
+(identidade de CI) e o catálogo da AD-72 com as ações das AD-82/83, sem alterar nenhuma delas. Sem migration, tabela,
+configuração, comando do Telegram, serviço, runner ou workflow novos. Guia:
 [plano Sombra](../development/integracao-de-codigo.md#plano-sombra-da-esteira-359).
 
 Contexto: as peças da esteira existem e foram testadas isoladamente (seleção, mutações protegidas, sandbox e escrita
@@ -4549,3 +4550,66 @@ nenhuma Issue, labels e autorização ausentes, dependência pendente, política
 Claude e Codex saturados, sandbox sem autorização, revisão indisponível, SHA base modificado, consulta repetida e
 reinício; em todos, nenhuma escrita no GitHub, banco idêntico e nenhum processo lançado; e a composição sem banco nem
 App).
+
+## AD-86 — CLI nativa multiplataforma como adaptador de interface: modo local por composição e transporte remoto só autenticado (#361)
+
+Status: **vigente** (Epic #334). Primeiro adaptador de interface fora do Telegram e primeiro consumidor do plano Sombra
+(AD-85), sem alterar a AD-85, o Worker, a WebApi, migrations, configuração, serviço, runner ou workflow. Guia:
+[CLI do D.A.N.T.E.](../development/cli.md).
+
+Contexto: o dono decidiu (02/12/2026) que o Telegram deixa de ser a interface preferencial. O plano Sombra existia só
+na Application, sem chamador; a issue pedia um consumidor no terminal utilizável em Bash e PowerShell, sem duplicar
+regra, sem segredo por argumento e sem expor API não autenticada. A `Dante.WebApi` só tem `/health`, sem autenticação.
+
+Decisão:
+
+* **Projeto próprio `Dante.Cli`** (executável `dante`), referenciando só Application e Infrastructure. Não referencia o
+  Worker nem a WebApi; não usa `Host`, hosted service, polling, fila, sessão nem Telegram. Parser próprio e fechado
+  (sem pacote novo de linha de comando): opções nomeadas, `--opcao valor` ou `--opcao=valor`, valores validados pelas
+  regras do cadastro (`RepositoryRegistry.NormalizeAlias`, `GrupoDeAgentes.ValidarNome`) e SHA completo. O `@` do alias
+  é opcional, porque no PowerShell `@nome` sem aspas é *splatting*: `--repo dante` vale em todos os shells.
+* **Reuso integral da Application**: `dante esteira plano` chama `IPlanoDaEsteiraAppService.PlanejarAsync` com o
+  mesmo `PedidoDoPlanoDaEsteiraDto`; seleção, grupo, cotas, gates e hash continuam na AD-85. A CLI só formata.
+* **Transporte como porta da CLI** (`IFonteDoPlanoDaEsteira`). A única implementação é a **local**
+  (`FonteLocalDoPlanoDaEsteira`): a mesma composição dos hosts (`AddApplication().AddInfrastructure(configuração)`),
+  configuração por `appsettings.json` ao lado do executável e variáveis de ambiente (nunca argumentos), confinamento de
+  escrita pela mesma `ComposicaoDoSandboxDeSo` do Worker (só a lista autorizada; o sandbox não é composto). Quem pode
+  consultar é quem lê a configuração do host; a CLI não eleva nada.
+* **Remoto só autenticado**: sem endpoint autenticado de escopo mínimo, não há modo remoto. Nenhum endpoint, porta,
+  Tailscale ou firewall novo, e nenhuma chave da App, connection string ou segredo do Worker vai para outra máquina.
+  O transporte remoto e sua autenticação são a #362.
+* **Contrato de saída**: stdout só com dados, stderr só com erros de texto fixo; códigos estáveis (0 aguardando
+  autorização humana, 1 falha interna, 2 uso inválido, 3 bloqueado, 4 configuração inválida, 130 interrompido); JSON
+  `dante.esteira.plano/v1`, contrato próprio mapeado do DTO, ASCII puro, campos sempre presentes; texto legível não é
+  contrato. Toda string sai sanitizada (controles, ANSI, bidi, quebras; formas de token, Bearer, PEM e senha
+  redigidas). Credencial por argumento (`--connection-string`, `--github-token`, `--secret`…) é recusada, e nenhum
+  erro ecoa valor recebido, exceção ou configuração.
+
+Alternativas descartadas:
+- comando no Telegram (escopo anterior da #361): substituído pela decisão do dono de sair do Telegram como interface;
+- referenciar o Worker para reaproveitar `WorkerComposition`: arrastaria Telegram, fila e hosted services para a CLI;
+  a composição do sandbox já está na Infrastructure e a CLI usa só a lista de escrita autorizada;
+- chamar a WebApi atual ou criar endpoint sem autenticação para o Windows: exporia o plano (e, depois, operações) a
+  qualquer um na rede; contraria a issue;
+- copiar a configuração do Worker (chave da App, banco) para o Windows: espalharia segredo do host;
+- `System.CommandLine` ou outro pacote de parser: dependência nova para seis opções; o parser fechado é menor e
+  testável;
+- serializar o `PlanoDaEsteiraDto` direto no `--json`: amarraria scripts à forma interna da Application e exporia a
+  referência da credencial da conexão.
+
+Consequências:
+- o plano pela CLI reflete o banco e a configuração de quem executa; para ver o que o serviço veria, usa-se a
+  configuração do serviço com o mesmo usuário (o guia mostra o subshell com o `dante.env`);
+- a composição da Infrastructure garante `~/.dante/workspaces/general`, como no Worker; nenhum outro efeito local;
+- a CLI no Windows hoje só valida argumentos e mostra ajuda; um plano ali sai `Bloqueado` com a configuração local
+  vazia. Validação Windows real e smoke PowerShell ficam registrados como pendentes até haver máquina ou runner;
+- comandos de consulta do Telegram (`/uso`, `/execucao`, `/acoes`, `/grupo`, `/github`) migram para a CLI em issues
+  próprias; comandos que mudam estado exigem antes identidade e autorização do operador na CLI.
+
+Código: `src/Dante.Cli/{Program, AplicacaoDaCli, CodigosDeSaida, TextosDeAjuda}.cs`,
+`Argumentos/AnalisadorDeArgumentos.cs`, `Transporte/{IFonteDoPlanoDaEsteira, FonteLocalDoPlanoDaEsteira}.cs`,
+`Saida/{PlanoDaEsteiraJson, PlanoDaEsteiraTexto, Sanitizacao}.cs`. Testes: `CliDoDanteTests` (parser, códigos,
+stdout/stderr, texto, JSON v1, sanitização, configuração inválida, falha interna, Ctrl+C, composição local sem banco nem
+App e o executável real como processo filho) e `PlanoDaEsteiraPostgreSqlTests.Cli` (PostgreSQL 17 e GitHub simulado
+pela composição local: texto e JSON, mesmo hash da Application, SHA base mudado, grupo inexistente e Issue não
+autorizada; nenhuma escrita no GitHub, banco idêntico e nenhum processo).
