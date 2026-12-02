@@ -1,4 +1,5 @@
 using System.Reflection;
+using Dante.Application.IntegracaoDeCodigo;
 using Dante.Cli.Argumentos;
 using Dante.Cli.Saida;
 using Dante.Cli.Transporte;
@@ -6,17 +7,34 @@ using Dante.Cli.Transporte;
 namespace Dante.Cli;
 
 // Execução de um comando da CLI (#361): analisa os argumentos, consulta a fonte do plano e escreve o resultado.
-// stdout recebe só dados (ajuda, versão, plano em texto ou JSON); stderr, só erros, sempre com texto fixo da CLI: nunca
-// a mensagem de uma exceção, um valor de configuração ou um argumento recebido. O código de saída segue CodigosDeSaida.
-public sealed class AplicacaoDaCli(IFonteDoPlanoDaEsteira fonte, TextWriter saida, TextWriter erros)
+// stdout recebe só dados (ajuda, versão, plano em texto ou JSON, hash de uma credencial gerada); stderr, só erros e
+// avisos, sempre com texto fixo da CLI: nunca a mensagem de uma exceção, um valor de configuração, um token ou um
+// argumento recebido. O código de saída segue CodigosDeSaida.
+// Modo (#362): --modo vence DANTE_MODO; sem nenhum, local. A fonte do modo escolhido é a única consultada: falha do
+// remoto não cai para o local, e vice-versa.
+public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> fontes, TextWriter saida, TextWriter erros,
+    Func<string, string?>? ambiente = null, Func<ICofreDaCredencialRemota>? cofre = null)
 {
+    // Uma fonte só, qualquer que seja o modo (testes do formato e da composição local).
+    public AplicacaoDaCli(IFonteDoPlanoDaEsteira fonte, TextWriter saida, TextWriter erros)
+        : this(_ => fonte, saida, erros)
+    {
+    }
+
+    private readonly Func<string, string?> variaveis = ambiente ?? (_ => null);
+
     public async Task<int> ExecutarAsync(IReadOnlyList<string> args, CancellationToken cancellationToken = default)
     {
         var comando = AnalisadorDeArgumentos.Analisar(args);
         switch (comando)
         {
             case ComandoDaCli.Ajuda ajuda:
-                saida.Write(ajuda.Topico is null ? TextosDeAjuda.Geral : TextosDeAjuda.EsteiraPlano);
+                saida.Write(ajuda.Topico switch
+                {
+                    null => TextosDeAjuda.Geral,
+                    AnalisadorDeArgumentos.TopicoRemoto => TextosDeAjuda.Remoto,
+                    _ => TextosDeAjuda.EsteiraPlano
+                });
                 return CodigosDeSaida.Sucesso;
             case ComandoDaCli.Versao:
                 saida.WriteLine($"dante {Versao()}");
@@ -27,6 +45,8 @@ public sealed class AplicacaoDaCli(IFonteDoPlanoDaEsteira fonte, TextWriter said
                 return CodigosDeSaida.UsoInvalido;
             case ComandoDaCli.PlanoDaEsteira plano:
                 return await PlanoAsync(plano, cancellationToken);
+            case ComandoDaCli.GerarCredencialRemota:
+                return GerarCredencial();
             default:
                 erros.WriteLine("erro: comando não suportado.");
                 return CodigosDeSaida.UsoInvalido;
@@ -35,10 +55,22 @@ public sealed class AplicacaoDaCli(IFonteDoPlanoDaEsteira fonte, TextWriter said
 
     private async Task<int> PlanoAsync(ComandoDaCli.PlanoDaEsteira comando, CancellationToken cancellationToken)
     {
-        Application.IntegracaoDeCodigo.PlanoDaEsteiraDto plano;
+        var modo = comando.Modo;
+        if (modo is null && variaveis(ConfiguracaoDoModoRemoto.VariavelDoModo) is { Length: > 0 } doAmbiente)
+        {
+            modo = AnalisadorDeArgumentos.LerModo(doAmbiente);
+            if (modo is null)
+            {
+                erros.WriteLine($"erro: {ConfiguracaoDoModoRemoto.VariavelDoModo} inválida: use local ou remoto.");
+                erros.WriteLine($"Use: dante {AnalisadorDeArgumentos.TopicoEsteiraPlano} --help");
+                return CodigosDeSaida.UsoInvalido;
+            }
+        }
+
+        PlanoDaEsteiraJson.PlanoJson plano;
         try
         {
-            plano = await fonte.PlanejarAsync(comando.Pedido, cancellationToken);
+            plano = await fontes(modo ?? ModoDeConexao.Local).PlanejarAsync(comando.Pedido, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -51,6 +83,10 @@ public sealed class AplicacaoDaCli(IFonteDoPlanoDaEsteira fonte, TextWriter said
                 "serviço (dante.env/appsettings); o mesmo problema impediria o Worker de subir. Nada foi lido.");
             return CodigosDeSaida.ConfiguracaoInvalida;
         }
+        catch (FalhaDoModoRemotoException falha)
+        {
+            return Remoto(falha);
+        }
         catch (Exception)
         {
             erros.WriteLine("erro: falha interna ao montar o plano; nada foi executado. Detalhes não são exibidos para " +
@@ -60,15 +96,81 @@ public sealed class AplicacaoDaCli(IFonteDoPlanoDaEsteira fonte, TextWriter said
 
         if (comando.Json) saida.WriteLine(PlanoDaEsteiraJson.Serializar(plano));
         else PlanoDaEsteiraTexto.Escrever(plano, saida);
-        return plano.Situacao == Application.IntegracaoDeCodigo.SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana
+        return plano.Situacao == nameof(SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana)
             ? CodigosDeSaida.Sucesso
             : CodigosDeSaida.PlanoBloqueado;
+    }
+
+    // O token nasce aqui, vai direto para o cofre e só o hash sai no stdout, para o operador declarar no host.
+    private int GerarCredencial()
+    {
+        try
+        {
+            var destino = cofre?.Invoke() ?? ConfiguracaoDoModoRemoto.Cofre(variaveis);
+            var token = CredencialRemota.Gerar();
+            destino.Gravar(token);
+            saida.WriteLine(CredencialRemota.Hash(token));
+            erros.WriteLine($"Credencial gravada ({destino.Descricao}). Declare o hash acima no host " +
+                "(CliRemota:Clientes:<cliente>:HashDoToken); o token não é exibido.");
+            return CodigosDeSaida.Sucesso;
+        }
+        catch (FalhaDoModoRemotoException falha)
+        {
+            return Remoto(falha);
+        }
+    }
+
+    private int Remoto(FalhaDoModoRemotoException falha)
+    {
+        var origem = falha.Origem ?? "cofre de credenciais";
+        var (codigo, mensagem) = falha.Falha switch
+        {
+            FalhaDoModoRemoto.ConfiguracaoInvalida => (CodigosDeSaida.ConfiguracaoInvalida,
+                $"configuração do modo remoto inválida ({falha.Origem ?? ConfiguracaoDoModoRemoto.VariavelDaUrl}). Use " +
+                "https://host[:porta]/ (http:// só para localhost), sem usuário, senha, query ou fragmento, e caminho " +
+                "absoluto para o arquivo do token. Nada foi enviado."),
+            FalhaDoModoRemoto.CredencialAusente => (CodigosDeSaida.AutenticacaoRecusada,
+                $"credencial do modo remoto não encontrada ({origem}). Gere com: dante remoto credencial gerar. " +
+                "Nada foi enviado."),
+            FalhaDoModoRemoto.CredencialInsegura => (CodigosDeSaida.AutenticacaoRecusada,
+                $"a credencial do modo remoto ({origem}) pode ser lida por outros usuários; restrinja ao dono (chmod 600). " +
+                "Nada foi enviado."),
+            FalhaDoModoRemoto.CredencialMalformada => (CodigosDeSaida.AutenticacaoRecusada,
+                $"o conteúdo da credencial ({origem}) não é um token da CLI. Nada foi enviado."),
+            FalhaDoModoRemoto.CredencialJaExiste => (CodigosDeSaida.ConfiguracaoInvalida,
+                $"já existe uma credencial ({origem}); nada foi sobrescrito. Para trocar, remova-a e revogue o hash " +
+                "antigo no host (veja dante remoto --help)."),
+            FalhaDoModoRemoto.CofreIndisponivel => (CodigosDeSaida.ConfiguracaoInvalida,
+                $"não foi possível usar o cofre da credencial ({origem}). Nada foi enviado."),
+            FalhaDoModoRemoto.NaoAutenticado => (CodigosDeSaida.AutenticacaoRecusada,
+                "o host recusou a credencial (desconhecida ou revogada). Nada foi lido."),
+            FalhaDoModoRemoto.AcessoNegado => (CodigosDeSaida.AutenticacaoRecusada,
+                "o host negou o acesso: a credencial não tem permissão para este repositório ou operação. Nada foi lido."),
+            FalhaDoModoRemoto.EndpointIndisponivel => (CodigosDeSaida.FalhaRemota,
+                "o host não oferece o endpoint remoto da CLI (desabilitado por padrão). Nada foi lido."),
+            FalhaDoModoRemoto.LimiteDeTaxa => (CodigosDeSaida.FalhaRemota,
+                "limite de consultas do cliente atingido no host; tente de novo em um minuto."),
+            FalhaDoModoRemoto.PedidoRecusado => (CodigosDeSaida.FalhaRemota,
+                "o host recusou o pedido como inválido (versões diferentes da CLI e do host?). Nada foi lido."),
+            FalhaDoModoRemoto.FalhaNoHost => (CodigosDeSaida.FalhaRemota,
+                "falha interna no host ao montar o plano. Nada foi executado."),
+            FalhaDoModoRemoto.Rede => (CodigosDeSaida.FalhaRemota,
+                "não foi possível falar com o host remoto (rede, nome ou porta)."),
+            FalhaDoModoRemoto.Tls => (CodigosDeSaida.FalhaRemota,
+                "conexão TLS recusada: o certificado do host não é confiável para este endereço. Nada foi enviado."),
+            FalhaDoModoRemoto.TempoEsgotado => (CodigosDeSaida.FalhaRemota,
+                "o host remoto não respondeu a tempo."),
+            _ => (CodigosDeSaida.FalhaRemota,
+                "resposta do host fora do contrato dante.esteira.plano/v1; nada foi exibido.")
+        };
+        erros.WriteLine($"erro: {mensagem}");
+        return codigo;
     }
 
     public static string Versao()
     {
         var informada = typeof(AplicacaoDaCli).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion;
-        return string.IsNullOrWhiteSpace(informada) ? "0.0.0" : Sanitizacao.Texto(informada);
+        return string.IsNullOrWhiteSpace(informada) ? "0.0.0" : SanitizacaoDoPlano.Texto(informada);
     }
 }

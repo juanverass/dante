@@ -4480,7 +4480,8 @@ retomada, retomada depois de reinício na mesma worktree e leitura indisponível
 ## AD-85 — Plano Sombra da esteira: composição somente leitura da seleção, do grupo, das cotas e do CI, com gates explícitos (#359)
 
 Status: **vigente como mecanismo, sem ativação** (Epic #334, primeiro ensaio integrado da esteira). Consumidor:
-somente leitura pela CLI `dante esteira plano` em modo local (#361, AD-86); nenhum outro chamador no host. Compõe
+somente leitura pela CLI `dante esteira plano` em modo local (#361, AD-86) e remoto, pelo endpoint autenticado da
+WebApi (#362, AD-87); nenhum outro chamador no host. Compõe
 AD-80 (seleção), AD-69 (grupo e roteiro), AD-79 (capacidade de escrita do host), AD-84 (continuidade por cota), AD-77
 (identidade de CI) e o catálogo da AD-72 com as ações das AD-82/83, sem alterar nenhuma delas. Sem migration, tabela,
 configuração, comando do Telegram, serviço, runner ou workflow novos. Guia:
@@ -4554,7 +4555,9 @@ App).
 ## AD-86 — CLI nativa multiplataforma como adaptador de interface: modo local por composição e transporte remoto só autenticado (#361)
 
 Status: **vigente** (Epic #334). Primeiro adaptador de interface fora do Telegram e primeiro consumidor do plano Sombra
-(AD-85), sem alterar a AD-85, o Worker, a WebApi, migrations, configuração, serviço, runner ou workflow. Guia:
+(AD-85), sem alterar a AD-85, o Worker, a WebApi, migrations, configuração, serviço, runner ou workflow. Complementada
+pela AD-87 (#362): o transporte remoto autenticado existe, a porta passou a devolver o contrato v1, que foi para a
+Application, e os códigos 5 e 6 foram acrescentados; o resto continua valendo. Guia:
 [CLI do D.A.N.T.E.](../development/cli.md).
 
 Contexto: o dono decidiu (02/12/2026) que o Telegram deixa de ser a interface preferencial. O plano Sombra existia só
@@ -4613,3 +4616,102 @@ stdout/stderr, texto, JSON v1, sanitização, configuração inválida, falha in
 App e o executável real como processo filho) e `PlanoDaEsteiraPostgreSqlTests.Cli` (PostgreSQL 17 e GitHub simulado
 pela composição local: texto e JSON, mesmo hash da Application, SHA base mudado, grupo inexistente e Issue não
 autorizada; nenhuma escrita no GitHub, banco idêntico e nenhum processo).
+
+## AD-87 — Transporte remoto da CLI: endpoint somente leitura desabilitado por padrão, token de cliente gerado no cliente e TLS obrigatório (#362)
+
+Status: **vigente como mecanismo, sem ativação** (Epic #334). Segundo transporte da CLI (AD-86) e primeiro endpoint
+funcional da `Dante.WebApi`, sem alterar a AD-85, o Worker, migrations, serviço, porta, firewall ou Tailscale. A
+`Dante.WebApi` não roda como serviço no homelab; ligar o endpoint e expor o host são decisões operacionais próprias.
+Guia: [CLI do D.A.N.T.E.](../development/cli.md#modo-remoto-362).
+
+Contexto: o dono decidiu usar a CLI no Windows/PowerShell contra o DANTE do homelab, com o Telegram deixando de ser a
+interface principal. A AD-86 deixou o transporte como porta (`IFonteDoPlanoDaEsteira`) e proibiu endpoint sem
+autenticação e cópia de segredo do host. Auditoria do HEAD: a `Dante.WebApi` só tinha `/health`, sem autenticação,
+sem HTTPS configurado e sem processo em execução; a CLI só tinha a fonte local; o contrato `dante.esteira.plano/v1`
+vivia dentro da CLI; o plano (`IPlanoDaEsteiraAppService`) já era composto pela WebApi via `AddApplication()`.
+
+Decisão:
+
+* **Autenticação: token de cliente opaco, gerado no cliente, com só o hash no host.** `dante remoto credencial gerar`
+  cria no próprio cliente um token de 256 bits (`dcli_` + base64url), grava-o no cofre do usuário e imprime **só** o
+  `sha256:<hex>`, que o operador declara no host em `CliRemota:Clientes:<id>:HashDoToken`. O segredo nunca existe no
+  host nem atravessa canal algum além do próprio pedido autenticado; vazar a configuração do host não permite se passar
+  pelo cliente. Por cliente: `Repositorios` (aliases permitidos, sem curinga), `Permissoes` (hoje só
+  `esteira.plano.ler`) e `Revogado`. Comparação em tempo constante; revogar é `Revogado=true` (ou remover a entrada),
+  lido a cada requisição (`IOptionsMonitor`): com recarga de configuração, a revogação vale na requisição seguinte.
+* **Cofre do cliente explícito, sem alternância silenciosa.** Windows: Gerenciador de Credenciais (credencial genérica
+  `dante-cli`, protegida por DPAPI do usuário, persistência local, sem roaming). Linux/macOS:
+  `${XDG_CONFIG_HOME:-~/.config}/dante/token-remoto`, criado com 600 e recusado se grupo ou outros tiverem qualquer
+  permissão. `DANTE_REMOTO_TOKEN_ARQUIVO` escolhe um arquivo explicitamente (em qualquer sistema). Uma origem por
+  execução: se ela não tem a credencial, o comando falha (código 5); nunca tenta outra origem, variável de ambiente,
+  argumento ou requisição anônima. Token por argumento continua recusado (AD-86).
+* **Comunicação segura.** O cliente só aceita `https://`; `http://` apenas para `localhost`/loopback (túnel local). Sem
+  opção de ignorar certificado, sem seguir redirecionamento (o token não vai a outro destino), sem credencial na URL. O
+  servidor recusa (403, antes de avaliar o token) requisição ao endpoint que não seja HTTPS nem venha de loopback, o
+  que cobre um proxy TLS local (como Tailscale Serve) sem confiar em cabeçalho `X-Forwarded-*`. Certificado e
+  exposição de rede ficam para a decisão operacional.
+* **Endpoint restrito e desabilitado por padrão.** `GET /api/cli/v1/esteira/plano?repo=&grupo=&issue=&sha=` só é
+  mapeado com `CliRemota:Habilitada=true`; sem isso, nem o endpoint nem o esquema de autenticação existem (404, como
+  rota inexistente). Habilitado, a configuração é conferida na partida (pelo menos um cliente, hash, aliases,
+  permissões conhecidas, hash não repetido) e inválida impede a WebApi de subir. Gramática fechada: parâmetro
+  desconhecido ou repetido, alias, grupo, Issue ou SHA fora das regras do cadastro dão 400 sem eco. Autorização por
+  permissão e por repositório (403). Limite de taxa por cliente autenticado (`CliRemota:LimitePorMinuto`, padrão 30;
+  429). Erros em ProblemDetails sem detalhe interno; `Cache-Control: no-store`.
+* **Reuso da Application, sem regra no transporte.** O endpoint chama `IPlanoDaEsteiraAppService.PlanejarAsync` com o
+  mesmo `PedidoDoPlanoDaEsteiraDto`, com o mesmo confinamento de escrita do host (`ComposicaoDoSandboxDeSo`, como a
+  CLI local), e devolve o mesmo `dante.esteira.plano/v1`. O contrato v1 e a sanitização saíram da
+  CLI para a Application (`PlanoDaEsteiraJson`, `SanitizacaoDoPlano`), sem mudança de forma, para que os dois adaptadores
+  produzam o mesmo JSON. A `FonteRemotaDoPlanoDaEsteira` só transporta: desserializa estritamente (campos obrigatórios,
+  nulabilidade, membro desconhecido recusado, 1 MiB no máximo), exige `formato` v1 e o pedido ecoado igual ao enviado,
+  e sanitiza de novo cada texto antes do terminal. A porta da CLI passou a devolver o contrato v1 (a fonte local mapeia
+  o DTO; a remota lê o JSON), e o `--json` remoto é byte a byte o que a fonte local produz.
+* **Seleção explícita de modo.** `--modo local|remoto` ou `DANTE_MODO`; a opção vence a variável; sem nenhuma, local
+  (compatível com a AD-86). Valor inválido é uso inválido. Falha do remoto (configuração, credencial, rede, TLS,
+  resposta) nunca cai para o modo local, e o modo local nunca lê a credencial remota.
+* **Códigos novos**: 5 autenticação ou autorização recusada (credencial ausente, insegura ou malformada no cliente,
+  401 ou 403); 6 falha do transporte remoto (rede, TLS, tempo, endpoint desabilitado, limite de taxa, erro do host ou
+  resposta inválida). O código 4 passa a cobrir também a configuração do modo remoto (URL). Os demais não mudam.
+* **Auditoria sem segredo**: a WebApi registra plano servido (cliente, repositório, Issue, situação, hash da
+  identidade), credencial recusada (ausente, malformada, desconhecida ou revogada, com o IP de origem) e acesso negado
+  por repositório, nunca o token nem o hash.
+
+Alternativas descartadas:
+- mTLS com certificado de cliente: identidade forte, mas exige CA, emissão e renovação de certificado no Windows e
+  configuração do Kestrel com certificado de servidor antes de qualquer uso; o ganho sobre um token de 256 bits por
+  TLS não compensa nesta etapa;
+- identidade da rede privada (Tailscale) como autenticação: amarra a segurança à decisão de rede, que é operacional e
+  ainda não foi tomada; o token vale com qualquer exposição e pode ser combinado com ela;
+- token emitido no host e copiado para o Windows: o segredo passaria por um canal manual e ficaria no host;
+- JWT/OIDC: emissor, chaves e expiração para um único cliente pessoal sem ganho de segurança;
+- token em variável de ambiente no cliente: herdado por todo processo filho e visível em diagnósticos; argumento de
+  linha de comando: fica no histórico e na lista de processos (já recusado pela AD-86);
+- cair para o modo local (ou outra origem de credencial) quando o remoto falha: mostraria um plano de outra máquina
+  como se fosse o do host;
+- servir o `PlanoDaEsteiraDto` direto ou um contrato HTTP separado do v1: exporia a forma interna (com a referência da
+  credencial da conexão) ou criaria dois contratos para a mesma leitura;
+- persistir clientes no banco: exigiria migration e serviço ativo para revogar; a configuração do host basta para um
+  operador;
+- aceitar `X-Forwarded-Proto` para decidir HTTPS: confiaria em cabeçalho forjável sem proxy configurado.
+
+Consequências:
+- nada fica acessível até alguém, com autorização operacional: subir a `Dante.WebApi` (hoje sem serviço), dar a ela a
+  configuração do plano (a mesma do Worker), habilitar `CliRemota`, declarar o hash do cliente e expor o host com TLS.
+  Essa ativação e qualquer exposição de rede continuam pendentes;
+- o plano remoto reflete o banco e a configuração do processo da WebApi, como o local reflete os de quem executa;
+- revogação depende de recarga da configuração (arquivo `appsettings` recarrega sozinho; variável de ambiente exige
+  reinício do processo);
+- tentativas com token inválido não entram no limite de taxa (o token tem 256 bits; ficam na auditoria);
+- o código do Gerenciador de Credenciais do Windows (P/Invoke `CredReadW`/`CredWriteW`) e o smoke em PowerShell não
+  foram executados num Windows real; ficam pendentes até haver máquina ou runner Windows.
+
+Código: `src/Dante.Application/IntegracaoDeCodigo/Contratos/PlanoDaEsteiraJson.cs`,
+`src/Dante.Application/IntegracaoDeCodigo/CasosDeUso/SanitizacaoDoPlano.cs`,
+`src/Dante.WebApi/CliRemota/{ConfiguracaoDaCliRemota, OpcoesDaCliRemota, AutenticacaoDaCliRemota}.cs`,
+`src/Dante.Cli/Transporte/{FonteRemotaDoPlanoDaEsteira, ConfiguracaoDoModoRemoto, CredencialRemota,
+FalhaDoModoRemotoException}.cs`. Testes: `CliRemotaTests` (endpoint desabilitado por padrão, sem credencial,
+malformada, desconhecida, revogada e revogada em tempo de execução, sem permissão, outro repositório, HTTP fora de
+loopback, gramática fechada, limite de taxa, erro interno sem detalhe, configuração inválida impede a partida,
+auditoria sem token; a CLI remota contra a WebApi em memória com o mesmo JSON da fonte local, códigos 5 e 6 para
+cada falha, sem fallback, sanitização da resposta, URL insegura e o cofre em arquivo) e
+`PlanoDaEsteiraPostgreSqlTests.Cli` (PostgreSQL 17 e GitHub simulado: o mesmo plano pela fonte local e pela remota,
+sem nenhum efeito).

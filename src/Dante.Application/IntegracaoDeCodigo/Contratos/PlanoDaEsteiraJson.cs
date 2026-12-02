@@ -1,14 +1,19 @@
+using System.Collections;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Dante.Application.IntegracaoDeCodigo;
+using System.Text.RegularExpressions;
+using Dante.Domain.Grupos;
 
-namespace Dante.Cli.Saida;
+namespace Dante.Application.IntegracaoDeCodigo;
 
-// Formato JSON estável do plano na CLI (#361), versão 1: "formato" identifica o contrato e muda só com versão nova.
-// É um contrato próprio da interface, mapeado do PlanoDaEsteiraDto, para que scripts Bash/PowerShell não dependam da
-// forma interna da Application. Nomes em camelCase; enums como texto; datas em ISO 8601 (UTC); campos ausentes saem
-// null, nunca somem. Nenhum segredo: a referência da credencial da conexão, o corpo e os comentários da Issue e os
-// valores de configuração não fazem parte do formato. Toda string passa pela Sanitizacao.
+// Formato JSON estável do plano (#361), versão 1: "formato" identifica o contrato e muda só com versão nova. É um
+// contrato próprio das interfaces, mapeado do PlanoDaEsteiraDto, para que scripts Bash/PowerShell não dependam da forma
+// interna da Application. Nasceu na CLI; desde a #362 (AD-87) vive aqui, sem mudança de forma, porque dois adaptadores
+// o produzem: a CLI local e o endpoint remoto da WebApi, cuja resposta a CLI remota lê de volta (Desserializar).
+// Nomes em camelCase; enums como texto; datas em ISO 8601 (UTC); campos ausentes saem null, nunca somem. Nenhum
+// segredo: a referência da credencial da conexão, o corpo e os comentários da Issue e os valores de configuração não
+// fazem parte do formato. Toda string passa pela SanitizacaoDoPlano.
 // Escape padrão do System.Text.Json: a saída é ASCII puro, legível igual no Windows PowerShell 5.1 (página de código
 // OEM), no PowerShell 7 e nos shells Unix (ConvertFrom-Json e jq decodificam os \uXXXX).
 public static class PlanoDaEsteiraJson
@@ -22,7 +27,65 @@ public static class PlanoDaEsteiraJson
         DefaultIgnoreCondition = JsonIgnoreCondition.Never
     };
 
-    public static string Serializar(PlanoDaEsteiraDto plano) => JsonSerializer.Serialize(Mapear(plano), Opcoes);
+    // Leitura do v1 recebido de outro processo (CLI remota): estrita (campos obrigatórios e nulabilidade respeitados,
+    // membro desconhecido recusado, nenhum elemento nulo em lista) e com cada texto sanitizado de novo, porque a resposta
+    // vem da rede. Formato diferente de v1 é recusado. Qualquer violação lança JsonException.
+    private static readonly JsonSerializerOptions OpcoesDeLeitura = new(Opcoes)
+    {
+        RespectNullableAnnotations = true,
+        RespectRequiredConstructorParameters = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = 16,
+        Converters = { new TextoSanitizado() }
+    };
+
+    public static string Serializar(PlanoDaEsteiraDto plano) => Serializar(Mapear(plano));
+
+    public static string Serializar(PlanoJson plano) => JsonSerializer.Serialize(plano, Opcoes);
+
+    public static PlanoJson Desserializar(ReadOnlySpan<byte> utf8)
+    {
+        var plano = JsonSerializer.Deserialize<PlanoJson>(utf8, OpcoesDeLeitura)
+            ?? throw new JsonException("Plano ausente.");
+        if (!string.Equals(plano.Formato, Formato, StringComparison.Ordinal))
+            throw new JsonException("Formato do plano diferente de v1.");
+        ExigirElementos(plano);
+        return plano;
+    }
+
+    private static readonly Regex Alias = new("^@[a-z][a-z0-9_]*$", RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex NumeroDaIssue = new("^[1-9][0-9]{0,9}$", RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex Sha = new("^(?:[0-9a-f]{40}|[0-9a-f]{64})$", RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
+
+    // Pedido recebido de fora do processo (a query do endpoint remoto, #362), já na forma normalizada que a CLI envia:
+    // alias do cadastro com @ e minúsculo, grupo pela regra do GrupoDeAgentes, Issue positiva e SHA completo minúsculo.
+    // As mesmas regras do parser da CLI; nada é corrigido nem completado. Fora delas, null.
+    public static PedidoDoPlanoDaEsteiraDto? LerPedido(string? repositorio, string? grupo, string? issue, string? sha)
+    {
+        if (repositorio is null || !Alias.IsMatch(repositorio) || grupo is null) return null;
+        try
+        {
+            GrupoDeAgentes.ValidarNome(grupo);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+        int? numero = null;
+        if (issue is not null)
+        {
+            if (!NumeroDaIssue.IsMatch(issue) || !int.TryParse(issue, NumberStyles.None, CultureInfo.InvariantCulture,
+                    out var lido)) return null;
+            numero = lido;
+        }
+        if (sha is not null && !Sha.IsMatch(sha)) return null;
+        return new PedidoDoPlanoDaEsteiraDto(repositorio, grupo, numero, sha);
+    }
 
     public static PlanoJson Mapear(PlanoDaEsteiraDto plano)
     {
@@ -82,9 +145,43 @@ public static class PlanoDaEsteiraJson
         _ => gate.ToString()
     };
 
-    private static string S(string valor) => Sanitizacao.Texto(valor);
+    private static string S(string valor) => SanitizacaoDoPlano.Texto(valor);
 
-    private static string? SN(string? valor) => Sanitizacao.TextoOuNulo(valor);
+    private static string? SN(string? valor) => SanitizacaoDoPlano.TextoOuNulo(valor);
+
+    // A nulabilidade respeitada na leitura vale para membros, não para elementos de lista: um [null] em agentes, gates
+    // ou textos é recusado aqui, em vez de virar falha no meio da saída.
+    private static void ExigirElementos(object? valor)
+    {
+        switch (valor)
+        {
+            case null or string:
+                return;
+            case IEnumerable lista:
+                foreach (var item in lista)
+                {
+                    if (item is null) throw new JsonException("Elemento nulo no plano.");
+                    ExigirElementos(item);
+                }
+                return;
+            default:
+                if (valor.GetType().DeclaringType != typeof(PlanoDaEsteiraJson)) return;
+                foreach (var propriedade in valor.GetType().GetProperties())
+                    if (propriedade.GetIndexParameters().Length == 0) ExigirElementos(propriedade.GetValue(valor));
+                return;
+        }
+    }
+
+    private sealed class TextoSanitizado : JsonConverter<string>
+    {
+        public override string Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.String
+                ? SanitizacaoDoPlano.Texto(reader.GetString())
+                : throw new JsonException("Texto esperado.");
+
+        public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(value);
+    }
 
     public sealed record PlanoJson(string Formato, bool Sombra, string Situacao, DateTimeOffset ObtidoEm, PedidoJson Pedido,
         string HashDaIdentidade, RepositorioJson? Repositorio, PoliticaJson? Politica, SelecaoJson Selecao,

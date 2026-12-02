@@ -3,7 +3,8 @@ using Dante.Cli.Transporte;
 namespace Dante.Cli;
 
 // Ponto de entrada do executável "dante" (#361). Nenhum Host, hosted service, polling ou Telegram: um comando, uma
-// saída, um código. Ctrl+C cancela a consulta em andamento e sai com 130.
+// saída, um código. O modo remoto (#362) é escolhido por --modo ou DANTE_MODO. Ctrl+C cancela a consulta em
+// andamento e sai com 130.
 public static class Program
 {
     public static async Task<int> Main(string[] args)
@@ -14,14 +15,20 @@ public static class Program
             evento.Cancel = true;
             cancelamento.Cancel();
         };
-        var aplicacao = new AplicacaoDaCli(new FonteLocalPreguicosa(), Console.Out, Console.Error);
+        // A fonte só é criada para o modo escolhido, dentro da consulta: a remota lê DANTE_REMOTO_URL e o cofre; a local,
+        // a configuração do host. Nenhuma das duas é tentada quando a outra falha.
+        var aplicacao = new AplicacaoDaCli(
+            modo => modo == ModoDeConexao.Remoto
+                ? FonteRemotaDoPlanoDaEsteira.DoAmbiente(Environment.GetEnvironmentVariable)
+                : new FonteLocalPreguicosa(),
+            Console.Out, Console.Error, Environment.GetEnvironmentVariable);
         return await aplicacao.ExecutarAsync(args, cancelamento.Token);
     }
 
     // Ajuda, versão e uso inválido não leem configuração nenhuma: a fonte local só é criada quando um plano é pedido.
     private sealed class FonteLocalPreguicosa : IFonteDoPlanoDaEsteira
     {
-        public Task<Application.IntegracaoDeCodigo.PlanoDaEsteiraDto> PlanejarAsync(
+        public Task<Application.IntegracaoDeCodigo.PlanoDaEsteiraJson.PlanoJson> PlanejarAsync(
             Application.IntegracaoDeCodigo.PedidoDoPlanoDaEsteiraDto pedido, CancellationToken cancellationToken)
         {
             FonteLocalDoPlanoDaEsteira fonte;

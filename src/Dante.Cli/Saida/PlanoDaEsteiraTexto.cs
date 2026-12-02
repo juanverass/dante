@@ -11,11 +11,17 @@ public static class PlanoDaEsteiraTexto
     public static void Escrever(PlanoDaEsteiraDto plano, TextWriter saida)
     {
         ArgumentNullException.ThrowIfNull(plano);
+        Escrever(PlanoDaEsteiraJson.Mapear(plano), saida);
+    }
+
+    // A partir do contrato v1 (#362): o mesmo texto para o plano montado aqui e para o recebido do host remoto.
+    public static void Escrever(PlanoDaEsteiraJson.PlanoJson dados, TextWriter saida)
+    {
+        ArgumentNullException.ThrowIfNull(dados);
         ArgumentNullException.ThrowIfNull(saida);
-        var dados = PlanoDaEsteiraJson.Mapear(plano);
 
         saida.WriteLine("D.A.N.T.E. - plano Sombra da esteira (somente leitura: nada foi executado, gravado ou enviado)");
-        saida.WriteLine($"Situação:            {Situacao(plano.Situacao)}");
+        saida.WriteLine($"Situação:            {Situacao(dados.Situacao)}");
         saida.WriteLine($"Obtido em:           {Data(dados.ObtidoEm)}");
         saida.WriteLine();
 
@@ -86,9 +92,10 @@ public static class PlanoDaEsteiraTexto
         }
     }
 
-    private static string Situacao(SituacaoDoPlanoDaEsteira situacao) => situacao switch
+    // Só a situação exata de espera é mostrada como tal; qualquer outro valor (inclusive desconhecido) é bloqueio.
+    private static string Situacao(string situacao) => situacao switch
     {
-        SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana => "AGUARDANDO AUTORIZAÇÃO HUMANA (nada executável)",
+        nameof(SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana) => "AGUARDANDO AUTORIZAÇÃO HUMANA (nada executável)",
         _ => "BLOQUEADO"
     };
 

@@ -22,10 +22,12 @@ review — sem depender de o usuário estar no terminal.
 
 A solução possui Domain/Application/Infrastructure, os hosts Worker/WebApi e a CLI `dante` (`Dante.Cli`, AD-86),
 com dependências para o núcleo (AD-35). A CLI é um adaptador de interface que compõe Application e Infrastructure
-no próprio host (modo local), sem Worker nem Telegram; o modo remoto depende de endpoint autenticado (#362). A migração do legado é incremental:
+no próprio host (modo local), sem Worker nem Telegram, ou consulta o endpoint autenticado e somente leitura da WebApi
+(modo remoto, AD-87, desabilitado por padrão). A migração do legado é incremental:
 o comportamento Telegram permanece em `Dante.Worker` (Generic Host .NET),
-com Brain opcional PostgreSQL e adapter de conversa natural. A WebApi é scaffold
-independente com health, sem endpoints funcionais Brain.
+com Brain opcional PostgreSQL e adapter de conversa natural. A WebApi é host
+independente com health e, opcionalmente, o endpoint somente leitura da CLI remota (AD-87); sem endpoints funcionais
+Brain.
 Código novo do núcleo usa PT-BR e Guid Id (AD-36). Fluxo legado:
 
 ```text
@@ -61,7 +63,8 @@ vivo que recebe todos os turnos. O one-shot continua disponível por comando exp
 | Componente | Arquivo | Responsabilidade |
 | --- | --- | --- |
 | Composição | `src/Dante.Worker/Program.cs` | Registro de DI e hosted services. |
-| CLI `dante` | `src/Dante.Cli/` | Adaptador de terminal (Bash e PowerShell): `dante esteira plano` sobre a Application, modo local, saída texto/JSON e códigos estáveis (AD-86). |
+| CLI `dante` | `src/Dante.Cli/` | Adaptador de terminal (Bash e PowerShell): `dante esteira plano` sobre a Application, modo local ou remoto explícito, saída texto/JSON e códigos estáveis (AD-86, AD-87). |
+| CLI remota | `src/Dante.WebApi/CliRemota/` | Endpoint `GET /api/cli/v1/esteira/plano`, desabilitado por padrão: token do cliente por hash, revogação, autorização por repositório, TLS ou loopback, limite de taxa e auditoria sem segredo (AD-87). |
 | `TelegramPollingService` | `Telegram/` | Long polling, parsing de comandos, respostas, disparo de jobs. |
 | `TelegramBotApi` | `Telegram/` | Cliente HTTP da Bot API (`getUpdates`, `sendMessage`, `sendChatAction`). |
 | `TelegramDeliveryService` | `Telegram/` | Agrupa, formata, redige e entrega eventos de sessão e resultados de jobs, com retry, `/resend` e indicador de digitação. |

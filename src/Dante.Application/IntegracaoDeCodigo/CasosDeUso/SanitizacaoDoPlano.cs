@@ -1,15 +1,17 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Dante.Cli.Saida;
+namespace Dante.Application.IntegracaoDeCodigo;
 
-// Toda string que sai da CLI passa por aqui (#361), no texto e no JSON. Duas defesas, além da sanitização do título
-// pela AD-80 e de os motivos dos gates serem texto do próprio D.A.N.T.E.:
+// Toda string do plano que sai para um adaptador passa por aqui (#361; na Application desde a #362, para que a CLI e o
+// endpoint remoto produzam o mesmo contrato v1): no texto, no JSON servido e de novo no JSON recebido pela CLI remota.
+// Idempotente. Duas defesas, além da sanitização do título pela AD-80 e de os motivos dos gates serem texto do próprio
+// D.A.N.T.E.:
 // * terminal: remove caracteres de controle (C0, C1, ESC das sequências ANSI), controles bidirecionais e de largura
 //   zero; quebras de linha e tabulações viram espaço, então nenhum dado forja linhas, cores ou cursor no terminal;
 // * credenciais: redige formas reconhecíveis de segredo (tokens do GitHub e de providers, Bearer, chave privada PEM,
-//   senha em connection string) caso alguma apareça por engano num texto lido.
-public static class Sanitizacao
+//   senha em connection string, token de cliente da CLI remota) caso alguma apareça por engano num texto lido.
+public static class SanitizacaoDoPlano
 {
     public const string Redigido = "[redigido]";
 
@@ -21,6 +23,7 @@ public static class Sanitizacao
             RegexOptions.CultureInvariant, Limite), Redigido),
         (new(@"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})", RegexOptions.CultureInvariant, Limite), Redigido),
         (new(@"\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}", RegexOptions.CultureInvariant, Limite), Redigido),
+        (new(@"\bdcli_[A-Za-z0-9_-]{16,}", RegexOptions.CultureInvariant, Limite), Redigido),
         (new(@"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}", RegexOptions.CultureInvariant, Limite), "Bearer " + Redigido),
         (new(@"(?i)\b(password|pwd|senha)(\s*=\s*)[^;\s""']+", RegexOptions.CultureInvariant, Limite), "$1$2" + Redigido)
     ];

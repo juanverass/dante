@@ -214,11 +214,14 @@ Detalhes de uso: [README](../../README.md).
   execução escreve. A esteira não pede mutações (só o dono). Sem merge pelo D.A.N.T.E.;
 - plano Sombra da esteira (#359, AD-85): caso de uso somente leitura que monta o plano auditável (Issue e SHA base,
   agentes, cotas, etapas, gates a–h), testado contra o GitHub simulado e PostgreSQL 17. O único consumidor é a CLI
-  `dante esteira plano` em modo local (#361, AD-86); nenhum comando do Telegram. No homelab, sem App, política nem
+  `dante esteira plano`, em modo local (#361, AD-86) ou remoto (#362, AD-87); nenhum comando do Telegram. No homelab, sem App, política nem
   grupo, o plano sai `Bloqueado` com os gates não configurados;
-- CLI `dante` (#361, AD-86): só **modo local** (no próprio host, com a configuração de quem executa). Não há modo
-  remoto: a WebApi não tem endpoint autenticado, e o transporte remoto de leitura restrita é a #362. A CLI não foi
-  validada num Windows real nem em PowerShell (CI só Linux); os testes não dependem de shell;
+- CLI `dante` (#361, AD-86): modo local (no próprio host, com a configuração de quem executa) e **modo remoto
+  implementado sem ativação** (#362, AD-87): o endpoint autenticado da WebApi vem desabilitado, a WebApi não roda
+  como serviço no homelab e nenhuma porta, certificado, Tailscale ou firewall foi configurado. Usar a CLI no Windows
+  contra o homelab exige, com autorização operacional: subir a WebApi com a configuração do plano, habilitar
+  `CliRemota`, declarar o hash do cliente e expor o host com TLS. A CLI, o Gerenciador de Credenciais e o smoke em
+  PowerShell não foram validados num Windows real (CI só Linux); os testes não dependem de shell;
 - CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
@@ -326,8 +329,9 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   AD-84) e a estabilização do CI manual (#355/#357, PRs #356/#358, `-m:1`) estão integradas. O plano Sombra da esteira
   (#359, PR #360, AD-85), que conecta a seleção aos agentes, à revisão, às cotas, às mutações e ao CI sem nenhum efeito,
   está integrado. A CLI nativa com `dante esteira plano` (#361, AD-86), primeiro consumidor do plano e primeira
-  interface fora do Telegram, está em revisão. A credencial da App no host, o transporte remoto autenticado da CLI
-  (#362), a esteira como solicitante, CI de PR automático e merge automatizado seguem pendentes.
+  interface fora do Telegram, está integrada (PR #363); o transporte remoto autenticado e somente leitura da CLI
+  (#362, AD-87) está em revisão, sem ativação. A credencial da App no host, a ativação do endpoint remoto e a
+  exposição do host, a esteira como solicitante, CI de PR automático e merge automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
   somente leitura (#237) em revisão; correlação PR/commit e consulta pelo Telegram (#238) é o próximo.
@@ -1489,7 +1493,7 @@ adapter e conjunto fechado de comandos).
 
 ## Plano Sombra da esteira (#359, AD-85)
 
-Primeiro ensaio integrado da Epic #334, **sem efeitos**, consultável pela CLI em modo local (#361)
+Primeiro ensaio integrado da Epic #334, **sem efeitos**, consultável pela CLI em modo local (#361) ou remoto (#362)
 ([guia](../development/integracao-de-codigo.md#plano-sombra-da-esteira-359)):
 - `IPlanoDaEsteiraAppService.PlanejarAsync(alias, grupo?, issue?, shaBaseEsperado?)` compõe a seleção da AD-80, a
   resolução do grupo Roteiro (AD-69) com o confinamento do host (AD-79), a decisão da continuidade por cota na primeira
@@ -1509,23 +1513,33 @@ dependência pendente, política inválida, App ausente, cota que falha, Claude 
 autorização, revisão indisponível, SHA base modificado, consulta repetida e reinício, composição sem banco; em todos,
 nenhuma escrita no GitHub, banco idêntico e nenhum processo lançado).
 
-## CLI do D.A.N.T.E. (#361, AD-86)
+## CLI do D.A.N.T.E. (#361, AD-86; modo remoto #362, AD-87)
 
 Primeiro adaptador de interface fora do Telegram ([guia](../development/cli.md)); o Telegram segue inalterado:
 - `src/Dante.Cli`, executável `dante` (.NET 10, Linux/macOS/Windows), referencia só Application e Infrastructure; sem
   Worker, Host, hosted service, polling, fila, sessão ou Telegram;
-- `dante esteira plano --repo <alias> --grupo <nome> [--issue <n>] [--sha <sha>] [--json]` chama
+- `dante esteira plano --repo <alias> --grupo <nome> [--issue <n>] [--sha <sha>] [--json] [--modo local|remoto]` chama
   `IPlanoDaEsteiraAppService.PlanejarAsync` sem regra própria; `--help`, `--version`, parser fechado e credencial por
   argumento recusada sem eco do valor;
 - stdout só com dados, stderr só com erros de texto fixo; códigos 0 (aguardando autorização humana), 1 (falha
-  interna), 2 (uso inválido), 3 (bloqueado), 4 (configuração inválida), 130 (interrompido); JSON
-  `dante.esteira.plano/v1` estável e em ASCII; texto e JSON sanitizados;
+  interna), 2 (uso inválido), 3 (bloqueado), 4 (configuração inválida), 5 (autenticação remota recusada), 6 (falha
+  do transporte remoto), 130 (interrompido); JSON `dante.esteira.plano/v1` estável e em ASCII, hoje na Application
+  (`PlanoDaEsteiraJson`) porque a CLI e o endpoint remoto o produzem; texto e JSON sanitizados;
 - modo local: a mesma composição dos hosts com `appsettings.json` ao lado do executável e variáveis de ambiente; o
   confinamento de escrita vem da mesma `ComposicaoDoSandboxDeSo` do Worker. Fail-closed sem banco, App, política ou
-  grupo, sem rede. Modo remoto inexistente até a #362.
+  grupo, sem rede;
+- modo remoto (#362): `--modo remoto` ou `DANTE_MODO=remoto`, sem fallback para o local; `DANTE_REMOTO_URL` só
+  `https://` (ou `http://` em loopback); token do cliente gerado no cliente por `dante remoto credencial gerar`,
+  guardado no Gerenciador de Credenciais do Windows ou em `~/.config/dante/token-remoto` (600), com só o hash no host;
+  resposta lida estritamente no v1 e sanitizada de novo;
+- endpoint `GET /api/cli/v1/esteira/plano` na WebApi, **desabilitado por padrão** (`CliRemota:Habilitada`): token
+  por hash com revogação relida a cada requisição, permissão e repositórios por cliente, HTTPS ou loopback, gramática
+  fechada, limite de taxa, ProblemDetails sem detalhe e auditoria sem segredo. Configuração inválida impede a partida.
 
-Testes: `CliDoDanteTests` e `PlanoDaEsteiraPostgreSqlTests.Cli` (PostgreSQL 17 e GitHub simulado pela composição
-local; nenhuma escrita no GitHub, banco idêntico e nenhum processo).
+Testes: `CliDoDanteTests`, `CliRemotaTests` (endpoint e CLI remota em memória: desabilitado, autenticação, revogação,
+autorização, TLS, gramática, limite, erros, configuração, mesmo JSON do local, códigos 5 e 6, sem fallback,
+sanitização, cofre) e `PlanoDaEsteiraPostgreSqlTests.Cli` (PostgreSQL 17 e GitHub simulado pelas fontes local e
+remota; nenhuma escrita no GitHub, banco idêntico e nenhum processo).
 
 ## Ambiente dos agentes (#348, AD-81)
 

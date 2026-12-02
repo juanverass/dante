@@ -14,7 +14,8 @@ public static class TextosDeAjuda
           dante --help | --version
 
         Comandos:
-          esteira plano   Mostra o plano Sombra da esteira para uma Issue (somente leitura).
+          esteira plano             Mostra o plano Sombra da esteira para uma Issue (somente leitura).
+          remoto credencial gerar   Gera a credencial deste cliente para o modo remoto (só o hash é exibido).
 
         Opções globais:
           -h, --help      Mostra esta ajuda.
@@ -25,11 +26,13 @@ public static class TextosDeAjuda
           1    falha interna
           2    uso inválido
           3    plano bloqueado (o plano sai completo no stdout)
-          4    configuração local do host inválida
+          4    configuração inválida (do host no modo local, ou do modo remoto)
+          5    modo remoto: autenticação ou autorização recusada
+          6    modo remoto: falha de rede, TLS, tempo, endpoint indisponível ou resposta inválida
           130  interrompido (Ctrl+C)
 
         stdout recebe só dados; erros vão para o stderr. Credenciais nunca entram por argumento.
-        Use "dante esteira plano --help" para os detalhes do comando.
+        Use "dante esteira plano --help" e "dante remoto --help" para os detalhes.
 
         """;
 
@@ -43,6 +46,7 @@ public static class TextosDeAjuda
 
         Uso:
           dante esteira plano --repo <alias> --grupo <nome> [--issue <numero>] [--sha <sha>] [--json]
+                              [--modo local|remoto]
 
         Opções:
           --repo <alias>      Repositório cadastrado: dante ou '@dante' (o @ é opcional). Obrigatória.
@@ -50,6 +54,7 @@ public static class TextosDeAjuda
           --issue <numero>    Issue a reavaliar pelos gates da seleção. Sem ela, a próxima candidata.
           --sha <sha>         SHA base de um plano anterior (40 ou 64 hexadecimais); se a base mudou, o plano bloqueia.
           --json              Saída JSON estável (formato dante.esteira.plano/v1) para scripts.
+          --modo <modo>       local (padrão) ou remoto; sem ela, vale DANTE_MODO. Nunca troca de modo sozinha.
           -h, --help          Mostra esta ajuda.
 
         Exemplos (Bash, zsh e PowerShell):
@@ -58,13 +63,49 @@ public static class TextosDeAjuda
 
         No PowerShell, @dante sem aspas é splatting: use dante ou '@dante'. Não use # antes do número da Issue.
 
-        Modo de conexão: local. O plano é montado no próprio host com a configuração do usuário que executa (variáveis
-        de ambiente do serviço e appsettings.json ao lado do executável). Sem banco, GitHub App, política ou grupo, o
-        gate respectivo sai não configurado, sem acesso à rede. O modo remoto (outra máquina falando com o host) ainda
-        não existe: depende de um endpoint autenticado, que não é contornado.
+        Modo local: o plano é montado no próprio host com a configuração do usuário que executa (variáveis de ambiente
+        do serviço e appsettings.json ao lado do executável). Sem banco, GitHub App, política ou grupo, o gate
+        respectivo sai não configurado, sem acesso à rede.
+
+        Modo remoto: o plano é pedido ao host em DANTE_REMOTO_URL (https), autenticado pela credencial deste cliente
+        (veja dante remoto --help). Mesmo plano e mesmo JSON v1; nenhum segredo do host sai dele. Se o remoto falhar,
+        a CLI sai com 4, 5 ou 6 e não consulta o modo local.
 
         Códigos de saída: 0 aguardando autorização humana; 3 bloqueado; 2 uso inválido; 4 configuração inválida;
-        1 falha interna; 130 interrompido.
+        5 autenticação recusada; 6 falha remota; 1 falha interna; 130 interrompido.
+
+        """;
+
+    public const string Remoto =
+        """
+        dante remoto - modo remoto da CLI (AD-87)
+
+        A CLI consulta o DANTE de outra máquina pelo endpoint autenticado e somente leitura da WebApi do host. O
+        endpoint vem desabilitado; habilitá-lo e expor o host são decisões operacionais do host.
+
+        Uso:
+          dante remoto credencial gerar
+          dante esteira plano --modo remoto --repo <alias> --grupo <nome> [...]
+
+        dante remoto credencial gerar
+          Gera um token de 256 bits neste cliente, grava-o no cofre do usuário e imprime no stdout só o hash
+          (sha256:...), que o operador declara no host em CliRemota:Clientes:<cliente>:HashDoToken. O token nunca é
+          exibido, nunca entra por argumento e não é copiado do host. Se o cofre já tiver uma credencial, nada é
+          sobrescrito (código 4).
+
+        Cofre da credencial (uma origem por execução, sem alternativa automática):
+          Windows         Gerenciador de Credenciais, credencial genérica dante-cli (remover: cmdkey /delete:dante-cli)
+          Linux, macOS    ~/.config/dante/token-remoto (ou $XDG_CONFIG_HOME/dante/token-remoto), permissão 600
+          Qualquer        DANTE_REMOTO_TOKEN_ARQUIVO=<caminho absoluto> escolhe esse arquivo
+
+        Ambiente:
+          DANTE_REMOTO_URL    https://host[:porta]/ do host (http:// só para localhost). Obrigatória no modo remoto.
+          DANTE_MODO          local ou remoto, quando --modo não é informada.
+
+        Revogar: o operador marca CliRemota:Clientes:<cliente>:Revogado=true (ou remove o cliente) no host.
+
+        Códigos de saída: 0 sucesso; 2 uso inválido; 4 configuração inválida ou credencial já existente;
+        5 autenticação recusada; 6 falha remota.
 
         """;
 }

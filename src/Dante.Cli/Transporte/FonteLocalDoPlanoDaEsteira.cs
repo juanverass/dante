@@ -32,7 +32,10 @@ public sealed class FonteLocalDoPlanoDaEsteira(IConfiguration configuracao, stri
     public static FonteLocalDoPlanoDaEsteira DoHost() =>
         new(ConfiguracaoDoHost(), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
-    public async Task<PlanoDaEsteiraDto> PlanejarAsync(PedidoDoPlanoDaEsteiraDto pedido, CancellationToken cancellationToken)
+    public async Task<PlanoDaEsteiraJson.PlanoJson> PlanejarAsync(PedidoDoPlanoDaEsteiraDto pedido,
+        CancellationToken cancellationToken) => PlanoDaEsteiraJson.Mapear(await PlanejarDtoAsync(pedido, cancellationToken));
+
+    public async Task<PlanoDaEsteiraDto> PlanejarDtoAsync(PedidoDoPlanoDaEsteiraDto pedido, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pedido);
         await using var provider = Compor();

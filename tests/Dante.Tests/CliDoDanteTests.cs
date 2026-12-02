@@ -289,7 +289,7 @@ public sealed class CliDoDanteTests : IDisposable
             var texto = json ? string.Join("\n", Textos(JsonDocument.Parse(resultado.Saida).RootElement)) : resultado.Saida;
             foreach (var vazado in new[] { "TokenVazado", "SenhaVazada", "abcdefghijklmnop", "ChaveVazada", "MIIEow" })
                 Assert.DoesNotContain(vazado, texto);
-            Assert.Contains(Sanitizacao.Redigido, texto);
+            Assert.Contains(SanitizacaoDoPlano.Redigido, texto);
             Assert.DoesNotContain('\u001b', texto);
             Assert.DoesNotContain('\u202E', texto);
             if (!json)
@@ -356,6 +356,8 @@ public sealed class CliDoDanteTests : IDisposable
     {
         Assert.Equal((0, 1, 2, 3, 4, 130), (CodigosDeSaida.Sucesso, CodigosDeSaida.FalhaInterna, CodigosDeSaida.UsoInvalido,
             CodigosDeSaida.PlanoBloqueado, CodigosDeSaida.ConfiguracaoInvalida, CodigosDeSaida.Cancelado));
+        // #362: os códigos do modo remoto são novos; os anteriores não mudaram de número.
+        Assert.Equal((5, 6), (CodigosDeSaida.AutenticacaoRecusada, CodigosDeSaida.FalhaRemota));
     }
 
     // ---- composição local ----
@@ -563,10 +565,11 @@ public sealed class CliDoDanteTests : IDisposable
         public List<PedidoDoPlanoDaEsteiraDto> Pedidos { get; } = [];
         public int Chamadas => Pedidos.Count;
 
-        public Task<PlanoDaEsteiraDto> PlanejarAsync(PedidoDoPlanoDaEsteiraDto pedido, CancellationToken cancellationToken)
+        public async Task<PlanoDaEsteiraJson.PlanoJson> PlanejarAsync(PedidoDoPlanoDaEsteiraDto pedido,
+            CancellationToken cancellationToken)
         {
             Pedidos.Add(pedido);
-            return responder(cancellationToken);
+            return PlanoDaEsteiraJson.Mapear(await responder(cancellationToken));
         }
     }
 

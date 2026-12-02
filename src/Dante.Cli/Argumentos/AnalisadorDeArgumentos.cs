@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Dante.Application.IntegracaoDeCodigo;
+using Dante.Cli.Transporte;
 using Dante.Domain.Grupos;
 using Dante.Infrastructure.Contextos;
 
@@ -14,7 +15,11 @@ public abstract record ComandoDaCli
 
     public sealed record Versao : ComandoDaCli;
 
-    public sealed record PlanoDaEsteira(PedidoDoPlanoDaEsteiraDto Pedido, bool Json) : ComandoDaCli;
+    // Modo null: não informado na linha de comando (vale DANTE_MODO; sem ela, local).
+    public sealed record PlanoDaEsteira(PedidoDoPlanoDaEsteiraDto Pedido, bool Json, ModoDeConexao? Modo = null) : ComandoDaCli;
+
+    // Gera o token do cliente remoto no cofre local e imprime só o hash que o host declara (#362).
+    public sealed record GerarCredencialRemota : ComandoDaCli;
 
     // Uso inválido. A mensagem cita só nomes de opção e posições, nunca o valor recebido: um segredo colado por engano
     // num argumento não volta para o terminal nem para logs de shell.
@@ -29,6 +34,7 @@ public abstract record ComandoDaCli
 public static class AnalisadorDeArgumentos
 {
     public const string TopicoEsteiraPlano = "esteira plano";
+    public const string TopicoRemoto = "remoto";
 
     // Opções de credencial recusadas com mensagem própria: credencial vem só da configuração local do host.
     private static readonly string[] OpcoesDeCredencial =
@@ -50,10 +56,11 @@ public static class AnalisadorDeArgumentos
         if (args[0] is "--version" or "--versao")
             return args.Count == 1 ? new ComandoDaCli.Versao() : new ComandoDaCli.Invalido($"{args[0]} não recebe argumentos.");
 
+        if (args[0] == "remoto") return AnalisarRemoto(args.Skip(1).ToArray());
         if (args[0] != "esteira")
             return new ComandoDaCli.Invalido(args[0].StartsWith('-')
                 ? $"opção global desconhecida: {NomeDaOpcao(args[0])}."
-                : "comando desconhecido. Comandos disponíveis: esteira plano.");
+                : "comando desconhecido. Comandos disponíveis: esteira plano, remoto credencial gerar.");
         if (args.Count == 1 || args[1] is "--help" or "-h") return new ComandoDaCli.Ajuda(TopicoEsteiraPlano);
         if (args[1] != "plano")
             return new ComandoDaCli.Invalido("subcomando de esteira desconhecido. Disponível: plano.", TopicoEsteiraPlano);
@@ -88,7 +95,7 @@ public static class AnalisadorDeArgumentos
                     if (json) return Invalido("--json informada mais de uma vez.");
                     json = true;
                     continue;
-                case "--repo" or "--grupo" or "--issue" or "--sha":
+                case "--repo" or "--grupo" or "--issue" or "--sha" or "--modo":
                     if (valores.ContainsKey(nome)) return Invalido($"{nome} informada mais de uma vez.");
                     string? valor = embutido;
                     if (valor is null)
@@ -146,7 +153,35 @@ public static class AnalisadorDeArgumentos
             if (!Sha.IsMatch(sha)) return Invalido("--sha inválida: use o SHA completo (40 ou 64 hexadecimais).");
         }
 
-        return new ComandoDaCli.PlanoDaEsteira(new PedidoDoPlanoDaEsteiraDto(alias, grupo, numero, sha), json);
+        ModoDeConexao? modo = null;
+        if (valores.TryGetValue("--modo", out var modoInformado))
+        {
+            modo = LerModo(modoInformado);
+            if (modo is null) return Invalido("--modo inválida: use local ou remoto.");
+        }
+
+        return new ComandoDaCli.PlanoDaEsteira(new PedidoDoPlanoDaEsteiraDto(alias, grupo, numero, sha), json, modo);
+    }
+
+    // Valor de --modo ou de DANTE_MODO. Só os dois nomes exatos; qualquer outro é inválido, nunca "local por padrão".
+    public static ModoDeConexao? LerModo(string valor) => valor switch
+    {
+        "local" => ModoDeConexao.Local,
+        "remoto" => ModoDeConexao.Remoto,
+        _ => null
+    };
+
+    // dante remoto credencial gerar. Gramática fechada, sem opções: a origem vem do ambiente (ConfiguracaoDoModoRemoto).
+    private static ComandoDaCli AnalisarRemoto(IReadOnlyList<string> args)
+    {
+        if (args.Count == 0 || args[0] is "--help" or "-h") return new ComandoDaCli.Ajuda(TopicoRemoto);
+        if (args[0] != "credencial" || args.Count < 2 || args[1] != "gerar")
+            return new ComandoDaCli.Invalido("subcomando de remoto desconhecido. Disponível: credencial gerar.", TopicoRemoto);
+        if (args.Count == 3 && args[2] is "--help" or "-h") return new ComandoDaCli.Ajuda(TopicoRemoto);
+        if (args.Count > 2)
+            return new ComandoDaCli.Invalido("remoto credencial gerar não recebe argumentos: o token nunca entra nem sai " +
+                "pela linha de comando.", TopicoRemoto);
+        return new ComandoDaCli.GerarCredencialRemota();
     }
 
     // Só o nome antes de "=", e só se tiver forma de opção; qualquer outra coisa não é ecoada.
