@@ -193,6 +193,21 @@ dotnet run --project src/Dante.Worker
 
 O Worker permanece em execução até receber um sinal de encerramento, como `Ctrl+C`.
 
+### CLI `dante`
+
+A CLI nativa (Bash, zsh e PowerShell) consulta o D.A.N.T.E. pelo terminal, sem Telegram. Nesta etapa tem um comando,
+somente leitura: o plano Sombra da esteira de uma Issue.
+
+```bash
+dotnet run --project src/Dante.Cli -- --help
+dotnet run --project src/Dante.Cli -- esteira plano --repo dante --grupo engenharia --issue 359
+dotnet run --project src/Dante.Cli -- esteira plano --repo dante --grupo engenharia --issue 359 --json
+```
+
+Roda no próprio host, com a configuração de quem executa (variáveis de ambiente do serviço); credenciais nunca entram
+por argumento. Não há modo remoto ainda (#362). Publicação, códigos de saída, formato JSON e exemplos em PowerShell:
+[CLI do D.A.N.T.E.](docs/development/cli.md).
+
 ---
 
 ## Primeiro teste

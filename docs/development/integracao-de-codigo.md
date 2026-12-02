@@ -16,8 +16,9 @@ Integração GitHub da Epic #334, em três incrementos, **todos sem ativação**
   o primeiro ensaio integrado da esteira, só por leitura: da seleção ao plano auditável de agentes, revisão, cotas,
   mutações e CI, com os gates da execução supervisionada. Ver [Plano Sombra da esteira](#plano-sombra-da-esteira-359).
 
-A seleção e o plano não têm chamador, e nenhuma conexão do host tem escrita: no homelab, um pedido por `/github` lê e é recusado
-com o motivo, e nenhuma execução escreve.
+A seleção não tem chamador; o plano tem um, somente leitura: a CLI `dante esteira plano` em modo local (#361,
+[guia](cli.md)). Nenhuma conexão do host tem escrita: no homelab, um pedido por `/github` lê e é recusado com o motivo, e
+nenhuma execução escreve.
 
 ## Onde vive
 
@@ -28,6 +29,7 @@ com o motivo, e nenhuma execução escreve.
 | Consumidor (#352) | Application: `Execucoes/ConsumidorDeAcoesAprovadas`; Worker: `Telegram/{TelegramGitHub, TelegramAprovacoesDeAcao}` |
 | Escrita (#350) | Application: `IntegracaoDeCodigo/{MutacoesDeCodigoAppService, ComandosDaAprovacao}`, `Contratos/MutacoesDeCodigo.cs`, `Portas/{IMutacoesDeCodigo, IConferenciaDeMutacaoAutorizada, IInspecaoDePublicacao}`; Infrastructure: `IntegracaoDeCodigo/{MutacoesDeCodigoGitHub, PublicacaoDeBranchesGit}` |
 | Plano Sombra (#359) | Application: `IntegracaoDeCodigo/{PlanoDaEsteiraAppService, IPlanoDaEsteiraAppService}`, `Contratos/{PlanoDaEsteiraDto, PedidoDoPlanoDaEsteiraDto, GateDaEsteira*, EtapaPrevistaDto, AgenteDoPlanoDto, IssueDoPlanoDto, …}`, `Execucoes/LeituraDeCotaDoAgente` |
+| Consumidor do plano (#361) | `src/Dante.Cli` (`dante esteira plano`, modo local); ver [CLI do D.A.N.T.E.](cli.md) |
 | Composição | `Composicao/IntegracaoDeCodigoServiceCollectionExtensions.cs`, `Composicao/ServicosDeIntegracaoDeCodigo.cs` |
 | Testes | `ProvedorDeCodigoGitHubTests` (adapter e seleção contra GitHub simulado), `IntegracaoDeCodigoTests`, `MutacoesDeCodigoGitHubTests` e `MutacoesDeCodigoPostgreSqlTests` (escrita), `MutacoesDeCodigoPostgreSqlTests.Telegram` (consumidor, #352) e `PlanoDaEsteiraPostgreSqlTests` (plano Sombra, #359) |
 
@@ -367,7 +369,8 @@ Sem App no host, o mesmo pedido dá `Bloqueado`, (a) `NaoConfigurado` e (b) `Ind
 Com Claude e Codex saturados, (c) `Bloqueado` com o reset mais próximo. Com o SHA base de um plano anterior em
 `ShaBaseEsperado` e a branch padrão tendo andado, (b) `Bloqueado` ("O SHA base mudou") e outro `HashDaIdentidade`.
 
-Não há comando no Telegram nem outro chamador no host nesta etapa: o caso de uso é composto e só os testes o chamam.
+O consumidor é a CLI (#361): `dante esteira plano --repo <alias> --grupo <grupo> [--issue <n>] [--sha <sha>] [--json]`,
+no próprio host, com a configuração de quem executa ([guia](cli.md)). Não há comando no Telegram.
 
 ### Dependências para a próxima etapa
 
@@ -378,8 +381,8 @@ Cada item é decisão humana ou operacional com issue própria; o plano mostra q
 2. grupo Roteiro ativado no banco do Worker que vai planejar (implementador com confinamento do host, revisor Codex
    somente leitura) e leitura de cota funcional dos drivers usados → (c) e (d). A leitura do Claude continua
    experimental (AD-31): sem ela, o Claude nunca é o escritor;
-3. um consumidor do plano: comando somente leitura do dono no Telegram (por exemplo `/esteira plano @alias <grupo>
-   [#n]`, resumo sanitizado), em issue própria, sem transformar nenhum texto do GitHub em instrução de agente;
+3. consumidor do plano: entregue pela CLI em modo local (#361, AD-86). Consultá-lo de outra máquina exige o
+   transporte remoto autenticado da #362;
 4. evidência da proteção da credencial do push (namespace de PID próprio ou equivalente) → (g);
 5. autorização operacional para aplicar as migrations pendentes no banco canônico e para ligar orquestração, sandbox
    e o Worker de teste → (h);

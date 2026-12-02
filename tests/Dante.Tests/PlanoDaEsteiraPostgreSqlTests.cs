@@ -30,7 +30,7 @@ namespace Dante.Tests;
 // processos falsos. Em todo cenário: nenhuma escrita no GitHub (só GET e a troca de token de leitura), nenhuma linha ou
 // sequência alterada no banco e nenhum processo de agente lançado. Sem App, política, grupo ou cota, o gate respectivo
 // nunca sai satisfeito.
-public sealed class PlanoDaEsteiraPostgreSqlTests : IDisposable
+public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
 {
     private const string OutraBase = "3333333333333333333333333333333333333333";
     private readonly string diretorio = Directory.CreateTempSubdirectory("dante-plano-esteira-").FullName;
@@ -434,33 +434,39 @@ public sealed class PlanoDaEsteiraPostgreSqlTests : IDisposable
 
     private ServiceProvider Provider(Banco banco, ConfinamentoDeEscrita? confinamento = null, bool comApp = true,
         bool comCi = true) =>
-        FilaDuravelPostgreSqlTests.Provider(banco.ConnectionString, configurar: services =>
+        FilaDuravelPostgreSqlTests.Provider(banco.ConnectionString,
+            configurar: services => Substituir(services, confinamento, comApp, comCi));
+
+    // GitHub simulado com a App de leitura, cadastro e política do diretório do teste, CI sem rede, cotas, lançador e
+    // catálogo falsos. Também usado pela composição da CLI (#361), sobre a mesma configuração do host.
+    private void Substituir(IServiceCollection services, ConfinamentoDeEscrita? confinamento = null, bool comApp = true,
+        bool comCi = true)
+    {
+        var catalogo = Path.Combine(diretorio, "repositories.json");
+        File.WriteAllText(catalogo, JsonSerializer.Serialize(new object[]
         {
-            var catalogo = Path.Combine(diretorio, "repositories.json");
-            File.WriteAllText(catalogo, JsonSerializer.Serialize(new object[]
-            {
-                new { Alias = "@app", Path = Path.Combine(diretorio, "repos", "app"), GitHub = "dono/app" }
-            }));
-            var cadastro = new RepositoryRegistry(catalogo);
-            // Só leitura: nenhuma operação de escrita liberada na conexão.
-            var conexoes = new ConexoesDeCodigoAutorizadas(comApp
-                    ? [new ConexaoDeAppDoGitHub(MutacoesDeCodigoGitHubTests.Conexao, GitHubSimulado.AppId, 22,
-                        new HashSet<string> { "@app" })]
-                    : [],
-                nome => nome == "DANTE_GITHUB_APP_DANTE" ? MutacoesDeCodigoGitHubTests.Pem : null);
-            var http = new HttpClient(github);
-            var api = new ClienteDaApiDoGitHub(http, PoliticaDeConsultaDeCi.Padrao, TimeProvider.System,
-                (_, _) => Task.CompletedTask, () => 0.5);
-            services.AddSingleton<IRepositoriosDeCodigo>(new RepositoriosDeCodigoConfigurados(conexoes, cadastro));
-            services.AddSingleton<IPoliticasDaEsteira>(new PoliticasDaEsteiraEmArquivo(Path.Combine(diretorio, "esteira"), cadastro));
-            services.AddSingleton<IProvedorDeCodigo>(new ProvedorDeCodigoGitHub(conexoes, cadastro, api,
-                new TokensDeInstalacaoDoGitHubApp(http, TimeProvider.System), PoliticaDeLeituraDeCodigo.Padrao, TimeProvider.System));
-            services.Replace(ServiceDescriptor.Singleton<IRepositoriosDeCi>(new RepositoriosDeCiFixos(comCi)));
-            services.Replace(ServiceDescriptor.Singleton<IUsageQuotaReader>(cotas));
-            services.Replace(ServiceDescriptor.Singleton<IInteractiveAgentProcessLauncher>(lancador));
-            services.Replace(ServiceDescriptor.Singleton<IAgentModelCatalog>(new CatalogoDeModelosFixo()));
-            services.Replace(ServiceDescriptor.Singleton(confinamento ?? ConfinamentoDeEscrita.Padrao));
-        });
+            new { Alias = "@app", Path = Path.Combine(diretorio, "repos", "app"), GitHub = "dono/app" }
+        }));
+        var cadastro = new RepositoryRegistry(catalogo);
+        // Só leitura: nenhuma operação de escrita liberada na conexão.
+        var conexoes = new ConexoesDeCodigoAutorizadas(comApp
+                ? [new ConexaoDeAppDoGitHub(MutacoesDeCodigoGitHubTests.Conexao, GitHubSimulado.AppId, 22,
+                    new HashSet<string> { "@app" })]
+                : [],
+            nome => nome == "DANTE_GITHUB_APP_DANTE" ? MutacoesDeCodigoGitHubTests.Pem : null);
+        var http = new HttpClient(github);
+        var api = new ClienteDaApiDoGitHub(http, PoliticaDeConsultaDeCi.Padrao, TimeProvider.System,
+            (_, _) => Task.CompletedTask, () => 0.5);
+        services.AddSingleton<IRepositoriosDeCodigo>(new RepositoriosDeCodigoConfigurados(conexoes, cadastro));
+        services.AddSingleton<IPoliticasDaEsteira>(new PoliticasDaEsteiraEmArquivo(Path.Combine(diretorio, "esteira"), cadastro));
+        services.AddSingleton<IProvedorDeCodigo>(new ProvedorDeCodigoGitHub(conexoes, cadastro, api,
+            new TokensDeInstalacaoDoGitHubApp(http, TimeProvider.System), PoliticaDeLeituraDeCodigo.Padrao, TimeProvider.System));
+        services.Replace(ServiceDescriptor.Singleton<IRepositoriosDeCi>(new RepositoriosDeCiFixos(comCi)));
+        services.Replace(ServiceDescriptor.Singleton<IUsageQuotaReader>(cotas));
+        services.Replace(ServiceDescriptor.Singleton<IInteractiveAgentProcessLauncher>(lancador));
+        services.Replace(ServiceDescriptor.Singleton<IAgentModelCatalog>(new CatalogoDeModelosFixo()));
+        services.Replace(ServiceDescriptor.Singleton(confinamento ?? ConfinamentoDeEscrita.Padrao));
+    }
 
     private static async Task<PlanoDaEsteiraDto> PlanejarAsync(IServiceProvider provider, PedidoDoPlanoDaEsteiraDto pedido)
     {
