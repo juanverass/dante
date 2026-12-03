@@ -4,7 +4,9 @@ Primeiro adaptador de interface fora do Telegram (#361,
 [AD-86](../context/ARCHITECTURE_DECISIONS.md#ad-86--cli-nativa-multiplataforma-como-adaptador-de-interface-modo-local-por-composição-e-transporte-remoto-só-autenticado-361)).
 É um executável .NET (`src/Dante.Cli`, assembly `dante`) que roda igual em Bash/zsh (Linux/macOS), PowerShell 7 e
 Windows PowerShell. Nesta etapa tem um comando, **`dante esteira plano`**, que mostra o
-[plano Sombra](integracao-de-codigo.md#plano-sombra-da-esteira-359) (AD-85) de uma Issue, só por leitura.
+[plano Sombra](integracao-de-codigo.md#plano-sombra-da-esteira-359) (AD-85) de uma Issue, só por leitura, montado no
+próprio host (modo local) ou pedido ao host por um endpoint autenticado (modo remoto, #362,
+[AD-87](../context/ARCHITECTURE_DECISIONS.md#ad-87--transporte-remoto-da-cli-endpoint-somente-leitura-desabilitado-por-padrão-token-de-cliente-gerado-no-cliente-e-tls-obrigatório-362)).
 
 O Telegram continua funcionando como antes; nenhum comando dele foi removido ou alterado.
 
@@ -13,16 +15,18 @@ O Telegram continua funcionando como antes; nenhum comando dele foi removido ou 
 ```text
 Dante.Cli ─────┐   argumentos, saída texto/JSON, códigos de saída, transporte do plano
 Dante.Worker ──┼─► Dante.Application ─► Dante.Domain
-Dante.WebApi ──┘         ▲
+Dante.WebApi ──┘         ▲          (contrato v1: PlanoDaEsteiraJson)
                          └── Dante.Infrastructure (banco, GitHub App, cotas, cadastro, sandbox)
+
+modo remoto:  dante (Windows) ──HTTPS + token──► Dante.WebApi (host) ──► IPlanoDaEsteiraAppService
 ```
 
 | Projeto | Papel | O que a CLI usa dele |
 | --- | --- | --- |
-| `Dante.Application` | casos de uso neutros de interface | `IPlanoDaEsteiraAppService.PlanejarAsync` e os DTOs do plano, sem regra nova |
+| `Dante.Application` | casos de uso neutros de interface | `IPlanoDaEsteiraAppService.PlanejarAsync`, os DTOs do plano e o contrato v1 (`PlanoDaEsteiraJson`, `SanitizacaoDoPlano`), sem regra nova |
 | `Dante.Infrastructure` | adapters e composição dos adapters | `AddInfrastructure(configuração)` e a `ComposicaoDoSandboxDeSo` (só a lista de escrita autorizada) |
 | `Dante.Worker` | host do Telegram, fila, sessões e MCP | **nada**: a CLI não referencia o Worker, não inicia hosted service, polling, fila nem sessão |
-| `Dante.WebApi` | host HTTP (hoje só `/health`, sem autenticação) | **nada**: a CLI não chama a WebApi; o transporte remoto depende da #362 |
+| `Dante.WebApi` | host HTTP: `/health` e, se habilitado, `GET /api/cli/v1/esteira/plano` autenticado | no modo remoto, só esse endpoint, por HTTPS; a CLI não referencia a WebApi |
 
 A CLI só analisa argumentos, chama a Application e formata o resultado. Seleção, regras de cota, revisão, aprovação,
 segurança e o `HashDaIdentidade` continuam na Application (AD-85).
@@ -64,6 +68,7 @@ dante esteira plano --repo <alias> --grupo <nome> [--issue <numero>] [--sha <sha
 | `--issue` | número da Issue a reavaliar pelos gates da AD-80; sem ela, a próxima candidata da seleção |
 | `--sha` | SHA base de um plano anterior (40 ou 64 hexadecimais); se a base andou, o gate (b) bloqueia |
 | `--json` | formato estável `dante.esteira.plano/v1` |
+| `--modo` | `local` ou `remoto`; sem ela, vale `DANTE_MODO`; sem nenhuma, `local`. Valor diferente é uso inválido |
 
 Aceita `--opcao valor` e `--opcao=valor`. Opção repetida, desconhecida, sem valor ou posicional é uso inválido.
 `--connection-string`, `--github-token`, `--token`, `--secret`, `--password` e afins são recusadas: credencial nunca
@@ -88,8 +93,11 @@ dante esteira plano --repo dante --grupo engenharia --issue 359 --sha 184eab15d9
   topo: `formato`, `sombra`, `situacao`, `obtidoEm`, `pedido`, `hashDaIdentidade`, `repositorio`, `politica`,
   `selecao`, `issue`, `grupo`, `implementador`, `revisor`, `agentes`, `etapas`, `gates` (`letra`, `gate`, `nome`,
   `situacao`, `bloqueia`, `motivo`), `bloqueadores` (letras) e `riscos`. Mudança incompatível exige `v2`.
-- **Sanitização**: toda string passa por `Sanitizacao` (controles C0/C1 e ANSI, bidi e largura zero removidos; quebras
-  viram espaço; formas de token, Bearer, chave PEM e senha de connection string redigidas). O corpo, os comentários
+- **Sanitização**: toda string passa por `SanitizacaoDoPlano` (controles C0/C1 e ANSI, bidi e largura zero
+  removidos; quebras viram espaço; formas de token, Bearer, chave PEM, senha de connection string e token da CLI
+  remota redigidas). No modo remoto, o JSON recebido é sanitizado de novo antes de chegar ao terminal.
+- **Mesmo contrato nos dois modos**: o v1 é produzido pela Application (`PlanoDaEsteiraJson`) tanto na CLI local
+  quanto no endpoint remoto; o `--json` remoto sai byte a byte igual ao local para o mesmo plano. O corpo, os comentários
   da Issue e a referência da credencial da conexão nunca fazem parte da saída.
 
 ### Códigos de saída
@@ -100,8 +108,12 @@ dante esteira plano --repo dante --grupo engenharia --issue 359 --sha 184eab15d9
 | 1 | falha interna (mensagem fixa) |
 | 2 | uso inválido; nada foi lido |
 | 3 | plano `Bloqueado` (o plano sai completo no stdout) |
-| 4 | configuração local do host inválida; nada foi lido |
+| 4 | configuração inválida: a local do host, ou a do modo remoto (`DANTE_REMOTO_URL`, arquivo do token, cofre indisponível, credencial já existente ao gerar); nada foi lido |
+| 5 | modo remoto: autenticação ou autorização recusada (credencial ausente, insegura ou malformada no cliente; 401 ou 403 do host) |
+| 6 | modo remoto: falha do transporte (rede, TLS, tempo, endpoint desabilitado, limite de taxa, erro do host, resposta fora do v1) |
 | 130 | interrompido (Ctrl+C) |
+
+Nos códigos 4, 5 e 6 do modo remoto, a CLI **não** consulta o modo local.
 
 Scripts:
 
@@ -126,7 +138,7 @@ switch ($LASTEXITCODE) {
 No Windows PowerShell 5.1, a saída **texto** usa a página de código do console; para ver os acentos, rode antes
 `[Console]::OutputEncoding = [Text.Encoding]::UTF8`. O JSON não depende disso.
 
-## Modo local (o único disponível)
+## Modo local
 
 O plano é montado no próprio host com `AddApplication().AddInfrastructure(configuração)`, a mesma composição do
 Worker e da WebApi, sem `Host`, hosted service, polling, fila, sessão ou Telegram. O provider existe só durante a
@@ -158,19 +170,132 @@ consulta.
 - O plano reflete **o banco e a configuração de quem executa**: para ver o que o serviço veria, use a configuração do
   serviço, com o mesmo usuário.
 
-## Modo remoto (ainda não existe)
+## Modo remoto (#362)
 
-Usar a CLI no Windows/PowerShell contra o DANTE do homelab exige um transporte autenticado e de leitura restrita, que
-não existe: a `Dante.WebApi` atual só tem `/health` e nenhuma autenticação. Por decisão da #361:
+Para usar a CLI no Windows/PowerShell (ou em outra máquina) contra o DANTE do homelab. O plano continua sendo montado
+**no host**, pela mesma Application e com a configuração do processo da WebApi; o cliente só recebe o JSON v1.
+Nenhuma chave da GitHub App, connection string ou segredo do Worker sai do host. Decisão completa:
+[AD-87](../context/ARCHITECTURE_DECISIONS.md#ad-87--transporte-remoto-da-cli-endpoint-somente-leitura-desabilitado-por-padrão-token-de-cliente-gerado-no-cliente-e-tls-obrigatório-362).
 
-- a CLI não chama a WebApi e não há endpoint novo, porta, Tailscale ou regra de firewall;
-- chave da GitHub App, connection string e segredos do Worker **não** são copiados para outra máquina;
-- o transporte já é uma porta da CLI (`IFonteDoPlanoDaEsteira`), com a fonte local como única implementação. A fonte
-  remota, o endpoint autenticado e a decisão de autenticação e exposição são a
-  [#362](https://github.com/juanverass/dante/issues/362).
+> **Estado:** implementado e **desabilitado**. A `Dante.WebApi` não roda como serviço no homelab, o endpoint vem
+> desligado e nenhuma porta, certificado, Tailscale ou firewall foi configurado. Ligar o endpoint e expor o host são
+> decisões operacionais, pendentes de autorização própria. Os passos do host abaixo descrevem o que essa ativação
+> precisará, não algo já feito.
 
-Até lá, a CLI no Windows serve para ajuda, versão e validação de argumentos; um plano pedido ali usaria a
-configuração local daquela máquina (normalmente nenhuma) e sairia `Bloqueado` com os gates não configurados.
+### Como funciona
+
+```text
+cliente                                   host
+dante remoto credencial gerar
+  ├─ token de 256 bits (dcli_…) → cofre do usuário (nunca exibido)
+  └─ imprime sha256:<hex>  ──────────────► operador declara o hash em CliRemota:Clientes:<cliente>
+dante esteira plano --modo remoto
+  └─ GET /api/cli/v1/esteira/plano ──────► HTTPS ou loopback? senão 403
+     Authorization: Bearer dcli_…          hash confere, não revogado? senão 401
+                                           permissão e repositório do cliente? senão 403
+                                           limite por minuto? senão 429
+                                           IPlanoDaEsteiraAppService.PlanejarAsync → JSON v1
+  ◄──────────────────────────────────────  200 application/json, no-store
+  leitura estrita do v1, mesmo pedido, sanitização → stdout
+```
+
+- **Autenticação**: token opaco do cliente, gerado no próprio cliente; o host guarda só o hash (`sha256:<hex>`) e
+  compara em tempo constante. Não existe requisição anônima nem outra forma de credencial.
+- **Cofre do cliente** (uma origem por execução, sem alternativa automática): no Windows, o **Gerenciador de
+  Credenciais** (credencial genérica `dante-cli`, cifrada pela DPAPI do usuário, sem roaming); no Linux/macOS,
+  `~/.config/dante/token-remoto` (ou `$XDG_CONFIG_HOME/dante/token-remoto`) com permissão 600, recusado se grupo ou
+  outros puderem lê-lo. `DANTE_REMOTO_TOKEN_ARQUIVO=<caminho absoluto>` escolhe explicitamente um arquivo. Se a
+  origem não tem credencial, o comando sai com 5 sem enviar nada. O token nunca entra por argumento nem por variável
+  de ambiente.
+- **Canal**: só `https://`; `http://` apenas para `localhost`/loopback (túnel local). O certificado é validado pelo
+  sistema, sem opção de ignorá-lo; redirecionamentos não são seguidos; usuário/senha na URL são recusados.
+- **Revogação**: no host, `CliRemota:Clientes:<cliente>:Revogado=true` (ou remover o cliente). A configuração é
+  relida a cada requisição: com `appsettings.json`, vale na requisição seguinte; com variável de ambiente, no próximo
+  início da WebApi. Para trocar o token, revogue o hash antigo, apague a credencial do cofre e gere outra.
+
+### Configurar o cliente no Windows (PowerShell)
+
+```powershell
+# 1. Publicar a CLI (como na seção Executar) e deixar dante.exe no PATH.
+# 2. Gerar a credencial: o token vai para o Gerenciador de Credenciais; só o hash aparece.
+dante remoto credencial gerar
+# sha256:3f5c…   ← entregue este valor ao operador do host (não é segredo; o token não sai do cofre)
+
+# 3. Apontar para o host e escolher o modo remoto (no perfil do PowerShell, para valer sempre).
+[Environment]::SetEnvironmentVariable('DANTE_REMOTO_URL', 'https://<host>/', 'User')
+[Environment]::SetEnvironmentVariable('DANTE_MODO', 'remoto', 'User')
+# (ou só nesta sessão: $env:DANTE_REMOTO_URL = 'https://<host>/'; $env:DANTE_MODO = 'remoto')
+
+# 4. Consultar.
+dante esteira plano --repo dante --grupo engenharia --issue 359
+$plano = dante esteira plano --repo dante --grupo engenharia --issue 359 --json | ConvertFrom-Json
+switch ($LASTEXITCODE) {
+  0 { "aguardando autorização humana: $($plano.hashDaIdentidade)" }
+  3 { "bloqueado: $($plano.bloqueadores -join ',')" }
+  5 { Write-Error "credencial recusada (gere, declare o hash no host ou confira a revogação)" }
+  6 { Write-Error "host indisponível, endpoint desabilitado, TLS ou limite de taxa" }
+  default { Write-Error "falhou ($LASTEXITCODE)" }
+}
+
+# Remover a credencial local (depois de revogar o hash no host):
+cmdkey /delete:dante-cli
+```
+
+`--modo local` numa chamada ignora `DANTE_MODO=remoto` só naquela chamada.
+
+### Configurar o cliente no Linux/macOS (Bash)
+
+```bash
+dante remoto credencial gerar            # grava ~/.config/dante/token-remoto (600) e imprime sha256:…
+export DANTE_REMOTO_URL=https://<host>/
+dante esteira plano --modo remoto --repo dante --grupo engenharia --issue 359 --json > plano.json
+case $? in
+  0) echo "aguardando autorização humana" ;;
+  3) jq -r '.bloqueadores | join(",")' plano.json ;;
+  5) echo "credencial recusada" >&2 ;;
+  6) echo "falha do transporte remoto" >&2 ;;
+  *) echo "falhou" >&2 ;;
+esac
+```
+
+Para trocar: revogue o hash no host, `rm ~/.config/dante/token-remoto` e gere de novo.
+
+### Configurar o host (pendente de autorização operacional)
+
+O endpoint só existe com `CliRemota:Habilitada=true` na configuração do processo da `Dante.WebApi`. Sem isso, a
+rota responde 404 e nenhum esquema de autenticação é composto. Com ele, a configuração é conferida na partida (pelo
+menos um cliente; hash `sha256:` com 64 hexadecimais minúsculos e não repetido; nome do cliente `a-z0-9-`; aliases
+válidos; permissão `esteira.plano.ler`; `LimitePorMinuto` de 1 a 600, padrão 30) e, inválida, impede a WebApi de
+subir.
+
+```bash
+# Exemplo de variáveis no ambiente da WebApi (NÃO aplicado no homelab):
+CliRemota__Habilitada=true
+CliRemota__LimitePorMinuto=30
+CliRemota__Clientes__notebook__HashDoToken=sha256:<hash impresso pelo cliente>
+CliRemota__Clientes__notebook__Repositorios__0=@dante
+CliRemota__Clientes__notebook__Permissoes__0=esteira.plano.ler
+# revogar:
+CliRemota__Clientes__notebook__Revogado=true
+```
+
+Para o plano remoto ser o mesmo do local, a WebApi precisa da mesma configuração do plano que o Worker usa (banco,
+`IntegracaoDeCodigo`, `IntegracaoDeCi`, `SandboxDeSo`, App de leitura) e do mesmo usuário. O endpoint aceita só HTTPS
+ou conexões de loopback; `X-Forwarded-*` não é considerado. Um proxy TLS local (como o Tailscale Serve, terminando
+TLS com certificado válido e encaminhando para `http://127.0.0.1:<porta>`) satisfaz essa regra sem abrir a WebApi na
+rede. Qual exposição usar (Tailscale, porta, certificado) é a decisão operacional pendente.
+
+### Endpoint
+
+`GET /api/cli/v1/esteira/plano?repo=@dante&grupo=engenharia[&issue=359][&sha=<sha>]`
+
+- gramática fechada: só esses quatro parâmetros, uma vez cada, nas mesmas regras do parser (alias com `@` minúsculo,
+  grupo do cadastro, Issue positiva, SHA completo minúsculo); fora disso, 400 sem eco;
+- 401 com `WWW-Authenticate: Bearer` (sem credencial, malformada, desconhecida ou revogada), 403 (repositório fora do
+  cliente, ou sem TLS fora de loopback), 429 (limite), 500 sem detalhe; todos em ProblemDetails;
+- 200 com o JSON v1 e `Cache-Control: no-store`;
+- auditoria na categoria `Dante.WebApi.CliRemota`: plano servido (cliente, repositório, Issue, situação, hash da
+  identidade), credencial recusada (motivo e IP de origem) e acesso negado; nunca o token nem o hash.
 
 ## Próximos comandos
 
@@ -183,10 +308,12 @@ estado (aprovar, executar, mutar o GitHub) exigem antes a decisão de identidade
 | Teste | Cobre |
 | --- | --- |
 | `CliDoDanteTests` | parser (válidos, inválidos, credenciais recusadas sem eco), códigos de saída, stdout/stderr, texto, JSON v1, sanitização de texto hostil e segredos, configuração inválida, falha interna, Ctrl+C, composição local sem banco nem App (sem rede e sem processo) e o executável real como processo filho |
-| `PlanoDaEsteiraPostgreSqlTests.Cli` | ponta a ponta pela `FonteLocalDoPlanoDaEsteira` com PostgreSQL 17 (`DANTE_TEST_POSTGRES`) e GitHub simulado: texto e JSON, mesmo hash da Application, SHA base mudado, grupo inexistente e Issue sem autorização; em todos, nenhuma escrita no GitHub, banco idêntico e nenhum processo |
+| `CliRemotaTests` | endpoint desabilitado por padrão (404, sem esquema de autenticação); sem credencial, malformada, desconhecida, duplicada e revogada (401), revogação em tempo de execução; repositório fora do cliente (403); sem TLS só loopback; gramática fechada (400 sem eco); limite de taxa (429); erro interno sem detalhe; configuração inválida impede a partida; auditoria sem token. CLI remota contra a WebApi em memória: mesmo JSON e texto da fonte local, `DANTE_MODO` e `--modo`, cada falha com 5 ou 6 sem fallback, credencial local inutilizável sem envio, resposta hostil sanitizada, URL insegura (4), escolha do cofre, `credencial gerar` (600, só o hash, sem sobrescrever) e a composição real sem banco nem App, sem processo |
+| `PlanoDaEsteiraPostgreSqlTests.Cli` | ponta a ponta com PostgreSQL 17 (`DANTE_TEST_POSTGRES`) e GitHub simulado pela `FonteLocalDoPlanoDaEsteira` e pela `FonteRemotaDoPlanoDaEsteira` contra a WebApi: texto e JSON, mesmo plano e hash nos dois modos, SHA base mudado, grupo inexistente e Issue sem autorização; em todos, nenhuma escrita no GitHub, banco idêntico e nenhum processo |
 
 Os testes não dependem de shell: rodam igual em Linux e Windows. O CI manual roda só em Linux (runner self-hosted); a
-CLI **não foi validada num Windows real** nesta etapa. Smoke manual em PowerShell, quando houver uma máquina Windows:
+CLI **não foi validada num Windows real**, nem o Gerenciador de Credenciais (`CredReadW`/`CredWriteW`) nem o modo
+remoto contra um host real. Smoke manual em PowerShell, quando houver uma máquina Windows:
 
 ```powershell
 dotnet publish src/Dante.Cli -c Release -o "$env:LOCALAPPDATA\dante\cli"
@@ -195,6 +322,13 @@ $dante = "$env:LOCALAPPDATA\dante\cli\dante.exe"
 & $dante esteira plano --repo dante --grupo engenharia --token x; $LASTEXITCODE    # erro sem eco do valor, 2
 $plano = & $dante esteira plano --repo '@dante' --grupo engenharia --json | ConvertFrom-Json
 $LASTEXITCODE; $plano.situacao; $plano.bloqueadores -join ','                       # 3, Bloqueado, a,b,c,d,e
+# modo remoto, sem host:
+& $dante remoto credencial gerar; $LASTEXITCODE                                     # sha256:…, 0 (cofre dante-cli)
+& $dante remoto credencial gerar; $LASTEXITCODE                                     # já existe, 4
+& $dante esteira plano --modo remoto --repo dante --grupo engenharia; $LASTEXITCODE # sem DANTE_REMOTO_URL, 4
+$env:DANTE_REMOTO_URL = 'https://127.0.0.1:9/'
+& $dante esteira plano --modo remoto --repo dante --grupo engenharia; $LASTEXITCODE # conexão recusada, 6
+cmdkey /delete:dante-cli
 ```
 
 O mesmo roteiro em Bash, executado no homelab em 2026-12-02 com a configuração do serviço (sem banco, App nem

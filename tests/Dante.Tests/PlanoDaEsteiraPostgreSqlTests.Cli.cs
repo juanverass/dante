@@ -1,8 +1,12 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Dante.Application.Agentes;
 using Dante.Cli;
 using Dante.Cli.Transporte;
 using Dante.Infrastructure.IntegracaoDeCodigo;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 
 namespace Dante.Tests;
@@ -96,7 +100,56 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests
         await SemEfeitosAsync(banco, retrato);
     }
 
+    // #362: o mesmo plano pelo modo remoto. A WebApi compõe a Application com a mesma configuração (banco e política) e o
+    // mesmo GitHub simulado; a CLI fala com ela em memória, autenticada pelo token do cliente. O JSON remoto é o local
+    // (exceto o instante), com o mesmo hash, e nada é escrito no GitHub nem no banco.
+    [PostgreSqlFact]
+    public async Task CliRemotaMostraOMesmoPlanoDaLocalSemNenhumEfeito()
+    {
+        github.Issues[7] = new GitHubSimulado.IssueSimulada(7);
+        await using var banco = await FilaDuravelPostgreSqlTests.FilaAsync();
+        await using (var cadastro = Provider(banco)) await GrupoAsync(cadastro, "eng", "dev=codex-dev");
+        var retrato = await RetratoAsync(banco);
+        var token = CredencialRemota.Gerar();
+        var cofre = new CofreEmArquivo(Path.Combine(diretorio, "cliente", "token-remoto"), "o cofre do teste");
+        cofre.Gravar(token);
+        using var webApi = new WebApplicationFactory<Dante.WebApi.Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("ConnectionStrings:Dante", banco.ConnectionString);
+            builder.UseSetting(PoliticasDaEsteiraEmArquivo.ChaveDoDiretorio, Path.Combine(diretorio, "esteira"));
+            builder.UseSetting("CliRemota:Habilitada", "true");
+            builder.UseSetting("CliRemota:Clientes:notebook:HashDoToken", CredencialRemota.Hash(token));
+            builder.UseSetting("CliRemota:Clientes:notebook:Repositorios:0", "@app");
+            builder.UseSetting("CliRemota:Clientes:notebook:Permissoes:0", "esteira.plano.ler");
+            builder.ConfigureTestServices(services => Substituir(services));
+        });
+        var remota = new CliDeTeste(new FonteRemotaDoPlanoDaEsteira(new Uri("https://localhost/"), cofre,
+            webApi.Server.CreateHandler()));
+        string[] args = ["esteira", "plano", "--repo", "app", "--grupo", "eng", "--issue", "7", "--json"];
+
+        var local = await Cli(banco).ExecutarAsync(args);
+        var remoto = await remota.ExecutarAsync(args);
+        var bloqueado = await remota.ExecutarAsync([.. args, "--sha", OutraBase]);
+
+        Assert.Equal((CodigosDeSaida.Sucesso, CodigosDeSaida.Sucesso), (local.Codigo, remoto.Codigo));
+        Assert.Empty(remoto.Erros);
+        Assert.Equal(SemInstante(local.Saida), SemInstante(remoto.Saida));
+        using (var documento = JsonDocument.Parse(remoto.Saida))
+        await using (var direto = Provider(banco))
+            Assert.Equal((await PlanejarAsync(direto, new("@app", "eng", 7))).HashDaIdentidade,
+                documento.RootElement.GetProperty("hashDaIdentidade").GetString());
+        Assert.Equal(CodigosDeSaida.PlanoBloqueado, bloqueado.Codigo);
+        using (var documento = JsonDocument.Parse(bloqueado.Saida))
+            Assert.Equal(["b"], documento.RootElement.GetProperty("bloqueadores").EnumerateArray().Select(e => e.GetString()!));
+
+        await SemEfeitosAsync(banco, retrato);
+    }
+
     // ---- apoio da CLI ----
+
+    // Instantes da consulta (o plano e cada leitura de cota): o resto do JSON é igual byte a byte.
+    private static string SemInstante(string json) =>
+        Regex.Replace(json, "\"(obtidoEm|consultadaEm)\": \"[^\"]*\"", "\"$1\": \"-\"");
 
     private CliDeTeste Cli(Banco banco, ConfinamentoDeEscrita? confinamento = null) =>
         new(new FonteLocalDoPlanoDaEsteira(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

@@ -205,7 +205,9 @@ dotnet run --project src/Dante.Cli -- esteira plano --repo dante --grupo engenha
 ```
 
 Roda no próprio host, com a configuração de quem executa (variáveis de ambiente do serviço); credenciais nunca entram
-por argumento. Não há modo remoto ainda (#362). Publicação, códigos de saída, formato JSON e exemplos em PowerShell:
+por argumento. O modo remoto (`--modo remoto`, para usar a CLI no Windows/PowerShell contra o host) fala com um
+endpoint autenticado da WebApi que vem **desabilitado** (#362, AD-87). Publicação, códigos de saída, formato JSON,
+modo remoto e exemplos em PowerShell:
 [CLI do D.A.N.T.E.](docs/development/cli.md).
 
 ---

@@ -381,8 +381,8 @@ Cada item é decisão humana ou operacional com issue própria; o plano mostra q
 2. grupo Roteiro ativado no banco do Worker que vai planejar (implementador com confinamento do host, revisor Codex
    somente leitura) e leitura de cota funcional dos drivers usados → (c) e (d). A leitura do Claude continua
    experimental (AD-31): sem ela, o Claude nunca é o escritor;
-3. consumidor do plano: entregue pela CLI em modo local (#361, AD-86). Consultá-lo de outra máquina exige o
-   transporte remoto autenticado da #362;
+3. consumidor do plano: entregue pela CLI em modo local (#361, AD-86) e remoto (#362, AD-87). Consultá-lo de outra
+   máquina exige ativar o endpoint remoto da WebApi e expor o host, com autorização operacional;
 4. evidência da proteção da credencial do push (namespace de PID próprio ou equivalente) → (g);
 5. autorização operacional para aplicar as migrations pendentes no banco canônico e para ligar orquestração, sandbox
    e o Worker de teste → (h);
