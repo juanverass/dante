@@ -278,6 +278,16 @@ public sealed class CadastroDeGruposAppService(
                     configuracao.Roteiro, confinamento, configuracao.Continuidade) is { } recusa)
                 throw new InvalidOperationException(recusa);
         }
+        // Independência da revisão (#374), pela identidade do agente: o mesmo agente não revisa o que escreve. Como o
+        // resto desta conferência, vale ao salvar, ao ativar e ao resolver para uma execução; grupos já gravados não são
+        // alterados, só deixam de ser ativados ou executados.
+        if (configuracao.ConflitoDeIndependencia() is { } conflito)
+        {
+            var handle = lidos.First(item => string.Equals(item.Participante.Papel.Trim(), conflito.PapelQueRevisa,
+                StringComparison.OrdinalIgnoreCase)).Agente.Handle;
+            throw new InvalidOperationException($"O agente {handle} revisa (papel {conflito.PapelQueRevisa}) e também " +
+                $"escreve (papel {conflito.PapelQueEscreve}): implementador e revisor precisam ser agentes distintos.");
+        }
         // Coordenador (AD-75): cada unidade do plano é uma consulta.v1 a outro participante; sem ninguém capaz de
         // recebê-la, nenhum plano seria válido. As capacidades são as da versão atual de cada agente (a execução congela).
         if (configuracao.Modo == ModoDeCoordenacao.Coordenador &&
