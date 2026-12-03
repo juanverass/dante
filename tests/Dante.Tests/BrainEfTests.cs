@@ -153,7 +153,7 @@ public sealed class BrainEfTests
         }
         finally { File.Delete(caminho); }
     }
-    private static async Task<int> ExecutarHostAsync(string assembly, string connection, params string[] args)
+    internal static async Task<int> ExecutarHostAsync(string assembly, string connection, params string[] args)
     {
         var start = new System.Diagnostics.ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         // Project references copiam o host, mas não seus assemblies de shared framework para o output do testhost.

@@ -5,7 +5,6 @@ using Dante.Application.Execucoes;
 using Dante.Application.Grupos;
 using Dante.Domain.Grupos;
 using Dante.Infrastructure;
-using Dante.Infrastructure.Banco;
 using Dante.Infrastructure.Data.Orquestracao;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -256,8 +255,8 @@ public sealed class GruposDeAgentesPostgreSqlTests
     {
         var banco = await Banco.CriarAsync(migrar: false);
         await using var contexto = new OrquestracaoDbContext(OrquestracaoDbContextFactory.Opcoes(banco.ConnectionString));
-        await using var brain = banco.Contexto();
-        await new AdministracaoDoBanco(brain, contexto).MigrarOrquestracaoAsync();
+        // Banco descartável da suíte: migra direto pelo contexto (a barreira do comando é coberta em MigracaoDaOrquestracaoComDestinoConfirmadoTests).
+        await contexto.Database.MigrateAsync();
         return banco;
     }
 

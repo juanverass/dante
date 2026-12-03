@@ -4877,3 +4877,50 @@ Código: `src/Dante.Cli/Cadastro/{CadastroLocal, ConfiguracaoDoCadastroLocal, En
 AuditoriaDoCadastroLocal, SaidaDoCadastro}.cs`, `src/Dante.Cli/Transporte/ComposicaoLocal.cs`,
 `src/Dante.Cli/Argumentos/AnalisadorDeArgumentos.cs`. Testes: `CadastroLocalTests`,
 `PlanoDaEsteiraPostgreSqlTests.Cadastro`.
+
+## AD-90 — Migração da orquestração só com destino confirmado e conferido na sessão que migra (#369)
+
+Status: **vigente como código, sem uso operacional** (plano E4 da #369, pré-requisito da E4.3). Muda a interface do
+`--orquestracao migrate` (AD-66) no Worker e na WebApi; não muda `--brain`, migrations, serviço nem banco.
+
+Contexto: `--orquestracao migrate` migrava o que estivesse em `ConnectionStrings:Dante`, sem conferir destino. Com o
+laboratório `dante-postgres-lab` (`127.0.0.1:55434`, `cluster_name=dante-lab-e4`) ao lado do canônico (5432), um
+ambiente contaminado (connection string do canônico, `PG*` herdadas de um `source`, `appsettings.json` no diretório)
+migraria o banco errado. Uma pré-checagem externa de arquivo ou ambiente não basta: entre conferir e aplicar, a conexão
+poderia ser outra (TOCTOU).
+
+Decisão:
+
+* **Confirmação explícita**: `--orquestracao migrate --destino host:porta/database --usuario <papel> --cluster
+  <cluster_name>`, cada um uma vez, sem argumento extra. A forma sem destino é **recusada** (código 2, `Migração
+  recusada: …`) antes de compor qualquer serviço de banco. A porta **5432** é recusada nesta versão, como lista de
+  hosts, socket Unix e porta embutida no host.
+* **Conexão no cliente, antes de conectar**: `ConnectionStrings__Dante` tem de estar no ambiente do processo e ser
+  exatamente a conexão efetiva do contexto (a do `appsettings.json` é recusada); nenhuma variável do libpq (`PGHOST`,
+  `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGOPTIONS`…) no ambiente, porque o Npgsql as usa como padrão; `Port`, `Database` e
+  `Username` explícitos e iguais aos confirmados; `Options` recusada.
+* **Sessão no servidor, na mesma conexão**: a conexão do `OrquestracaoDbContext` é aberta, `current_database()`,
+  `session_user`, `current_user` e `current_setting('cluster_name')` são conferidos, e o `MigrateAsync` roda com essa
+  conexão ainda aberta. No fim, o PID do backend tem de ser o conferido; outro é falha. `cluster_name` só muda com
+  reinício do servidor, então é a sentinela de qual servidor atendeu (no contêiner, a porta interna é 5432 nos dois).
+* Recusas têm texto fixo, sem valores de conexão, e acontecem antes de qualquer DDL. Falhas depois da conferência
+  continuam com a mensagem genérica (código 1).
+
+Alternativas descartadas:
+- manter a forma sem argumentos e só acrescentar a barreira opcional: um uso acidental continuaria sem proteção;
+- conferir por uma conexão separada antes de migrar: deixa a janela TOCTOU;
+- sentinela por parâmetro de sessão ou de database (`ALTER DATABASE … SET`): o cliente a falsifica com `Options`;
+- `inet_server_port()`: atrás do proxy do Docker é 5432 tanto no laboratório quanto no canônico.
+
+Consequências:
+- **mudança de interface**: o comando documentado `--orquestracao migrate` sem argumentos deixa de migrar. Não há uso
+  automatizado; o ledger nunca foi migrado no canônico;
+- migrar o canônico exige outra decisão: liberar 5432 e definir um `cluster_name` para ele (hoje vazio, então nunca
+  confere com um nome);
+- no laboratório, a E4.3 roda com ambiente limpo (`env -i` + `migrador.env`) e
+  `--destino 127.0.0.1:55434/dante_lab_e4 --usuario lab_migrador --cluster dante-lab-e4`;
+- o teste com interceptador de comandos do EF prova que todo comando da migração, DDL inclusive, rodou no backend
+  conferido; a barreira não depende de o provedor não abrir outras conexões, mas não as inspeciona.
+
+Código: `src/Dante.Infrastructure/Banco/{BarreiraDeDestinoDaMigracao, AdministracaoDoBanco, ComandosDoBanco}.cs`.
+Testes: `MigracaoDaOrquestracaoComDestinoConfirmadoTests`, `LedgerDeExecucoesPostgreSqlTests`.

@@ -4,7 +4,7 @@ using Dante.Application.Comum;
 using Dante.Application.Execucoes;
 using Dante.Domain.Execucoes;
 using Dante.Infrastructure;
-using Dante.Infrastructure.Banco;
+using Microsoft.EntityFrameworkCore;
 using Dante.Infrastructure.Data.Orquestracao;
 using Dante.Infrastructure.Fila;
 using Dante.Worker.Execucoes;
@@ -876,8 +876,8 @@ public sealed class FilaDuravelPostgreSqlTests
         try
         {
             await using var contexto = new OrquestracaoDbContext(OrquestracaoDbContextFactory.Opcoes(banco.ConnectionString));
-            await using var brain = banco.Contexto();
-            await new AdministracaoDoBanco(brain, contexto).MigrarOrquestracaoAsync();
+            // Banco descartável da suíte: migra direto pelo contexto (a barreira do comando é coberta em MigracaoDaOrquestracaoComDestinoConfirmadoTests).
+            await contexto.Database.MigrateAsync();
             return banco;
         }
         catch
