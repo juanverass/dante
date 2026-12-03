@@ -154,25 +154,51 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests
         Assert.False(File.Exists(cadastro.Auditoria));
     }
 
-    // Lacuna da #374: o domínio ainda aceita o mesmo agente como implementador e revisor (papéis diferentes, o do revisor
-    // sem escrita). A CLI não duplica a regra: só o gate (d) do plano barra esse grupo hoje. Quando a #374 levar a regra
-    // ao domínio, a criação deste grupo passa a sair 7 pela CLI e este teste muda junto.
+    // #374 no domínio: o mesmo agente (mesmo IdAgente) como implementador e revisor é recusado pelo AppService ao criar o
+    // grupo. A CLI não tem regra própria: só traduz a recusa para o código 7, sem gravar nada e com a recusa na auditoria.
+    // Com agentes distintos, o mesmo agente que escreve cria o grupo normalmente.
     [PostgreSqlFact]
-    public async Task MesmoAgenteNosDoisPapeisHojeSoEBarradoPeloGateDoRevisor()
+    public async Task MesmoAgenteComoImplementadorERevisorSai7SemGravarNada()
     {
-        github.Issues[7] = new GitHubSimulado.IssueSimulada(7);
         await using var banco = await FilaDuravelPostgreSqlTests.FilaAsync();
         var cadastro = Cadastro(banco);
         Assert.Equal(CodigosDeSaida.Sucesso, (await cadastro.ExecutarAsync("agente", "criar", "--arquivo",
             AgenteJson("codex-ambos", "Implementar\", \"Revisar", escreve: true))).Codigo);
-        var criado = await cadastro.ExecutarAsync("grupo", "criar", "--arquivo", GrupoJson("eng", "codex-ambos", "codex-ambos"), "--json");
+        var retrato = await RetratoAsync(banco);
+        var linhasAntes = File.ReadAllLines(cadastro.Auditoria).Length;
+
+        foreach (var args in new[]
+                 {
+                     new[] { "grupo", "criar", "--arquivo", GrupoJson("eng", "codex-ambos", "codex-ambos") },
+                     ["grupo", "criar", "--arquivo", GrupoJson("eng", "codex-ambos", "codex-ambos"), "--json"]
+                 })
+        {
+            var recusado = await cadastro.ExecutarAsync(args);
+            Assert.True(CodigosDeSaida.CadastroRecusado == recusado.Codigo, $"{string.Join(' ', args)}: {recusado.Erros}");
+            Assert.Contains("implementador e revisor precisam ser agentes distintos", recusado.Erros);
+            Assert.Contains("Nada foi gravado", recusado.Erros);
+            Assert.Empty(recusado.Saida);
+        }
+        Assert.Equal(retrato, await RetratoAsync(banco));
+        Assert.Equal(0L, await EscalarAsync(banco, "SELECT (SELECT count(*) FROM orquestracao.grupos_de_agentes) " +
+            "+ (SELECT count(*) FROM orquestracao.versoes_de_grupo) + (SELECT count(*) FROM orquestracao.ativacoes_de_grupo)"));
+        var novas = File.ReadAllLines(cadastro.Auditoria).Skip(linhasAntes).Select(l => JsonNode.Parse(l)!.AsObject()).ToArray();
+        Assert.Equal(4, novas.Length);
+        Assert.All(novas.Where(l => l["fase"]!.GetValue<string>() == "resultado"), linha =>
+            Assert.Equal(("grupo-criar", "recusado", CodigosDeSaida.CadastroRecusado), (linha["operacao"]!.GetValue<string>(),
+                linha["resultado"]!["situacao"]!.GetValue<string>(), linha["resultado"]!["codigo"]!.GetValue<int>())));
+        Assert.DoesNotContain("eng —", (await cadastro.ExecutarAsync("listar")).Saida);
+
+        // Com um revisor distinto, o mesmo agente implementador cria e ativa o grupo.
+        Assert.Equal(CodigosDeSaida.Sucesso, (await cadastro.ExecutarAsync("agente", "criar", "--arquivo",
+            AgenteJson("codex-rev", "Revisar", escreve: false))).Codigo);
+        var criado = await cadastro.ExecutarAsync("grupo", "criar", "--arquivo", GrupoJson("eng", "codex-ambos", "codex-rev"), "--json");
+        Assert.Equal(CodigosDeSaida.Sucesso, criado.Codigo);
         using var documento = JsonDocument.Parse(criado.Saida);
         var hash = documento.RootElement.GetProperty("grupo").GetProperty("versaoAtual").GetProperty("hash").GetString()!;
         Assert.Equal(CodigosDeSaida.Sucesso, (await cadastro.ExecutarAsync("grupo", "ativar", "eng", "--versao", "1", "--hash", hash)).Codigo);
-
-        var revisor = (await PlanoDoBancoAsync(banco)).Gate(GateDaEsteira.RevisorIndependente);
-        Assert.Equal(SituacaoDoGateDaEsteira.Bloqueado, revisor.Situacao);
-        Assert.Contains("não é independente", revisor.Motivo);
+        Assert.Equal(1L, await EscalarAsync(banco, "SELECT count(*) FROM orquestracao.ativacoes_de_grupo"));
+        Assert.Equal(0, lancador.Chamadas);
     }
 
     // ---- apoio do cadastro ----

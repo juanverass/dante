@@ -4863,14 +4863,13 @@ Alternativas descartadas:
   compartilhado e credencial nova (D4 da #369);
 - seed por SQL: contorna hash, catálogo e regras do roteiro;
 - coluna `canal_do_autor` agora: exige migration e mexe no Worker e no Telegram; fica para Issue própria;
-- regra de independência do revisor (mesmo agente nos dois papéis) na CLI: duplicaria regra no adaptador; vai para o
-  domínio na #374.
+- regra de independência do revisor (mesmo agente nos dois papéis) na CLI: duplicaria regra no adaptador; está no
+  domínio desde a #374 (complemento da AD-69), e a CLI só traduz a recusa para o código 7.
 
 Consequências:
 - o banco continua sem distinguir o canal: uma versão criada pela CLI tem o mesmo `id_do_autor` que a do Telegram; a
   auditoria local é o complemento, **não imutável nem prova criptográfica**;
-- até a #374, o cadastro (pela CLI e pelo Telegram) aceita o mesmo agente como implementador e revisor, e só o gate (d)
-  do plano barra o grupo;
+- o mesmo agente como implementador e revisor é recusado pelo domínio (#374): pela CLI, código 7 sem nada gravado;
 - administrar o banco canônico pela CLI exige mudar a regra da porta 5432 por decisão própria;
 - nada foi executado em banco real ou laboratório, e a CLI não foi publicada no homelab.
 

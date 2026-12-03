@@ -230,7 +230,7 @@ Detalhes de uso: [README](../../README.md).
   `--banco` conferido contra a conexão e `CadastroLocal:BancosPermitidos`, porta 5432 sempre recusada, autor de
   `CadastroLocal:Autores` presente em `Telegram:AllowedUserIds`, sem migrar, com auditoria local `cli-local` (700/600)
   e recusa do domínio no código 7. Testado com PostgreSQL 17 descartável; **não executado em banco real ou
-  laboratório** e a CLI não foi publicada no homelab. A independência do revisor por handle segue para o domínio (#374);
+  laboratório** e a CLI não foi publicada no homelab. O mesmo agente como implementador e revisor é recusado pelo domínio (#374) e sai 7 sem gravar;
 - CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
