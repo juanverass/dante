@@ -256,6 +256,26 @@ public sealed class TelegramAgentesTests : IAsyncDisposable
         Assert.StartsWith("Uso: /grupo", await Send("/grupo qualquer"));
     }
 
+    // #374: pelo Telegram, o mesmo agente não pode implementar e revisar no mesmo grupo (identidade do agente, não o
+    // papel); com agentes distintos, o mesmo roteiro é aceito.
+    [Fact]
+    public async Task GrupoPeloTelegramRecusaOMesmoAgenteComoImplementadorERevisor()
+    {
+        await using var service = await StartAsync();
+        Assert.Contains("criado (v1)", await Send(
+            "/agente criar codex-ambos driver=codex escrita=sim modo=auto maximo=auto capacidades=implementar,revisar"));
+        Assert.Contains("criado (v1)", await Send("/agente criar codex-rev driver=codex capacidades=revisar"));
+
+        var recusa = await Send("/grupo criar eng roteiro=implementar:dev,revisar:rev,corrigir:dev,aprovar rodadas=1 " +
+            "repos=@dante\ndev=codex-ambos escrita\nrev=codex-ambos");
+        Assert.Contains("O agente codex-ambos revisa (papel rev) e também escreve (papel dev)", recusa);
+        Assert.Contains("Nenhum grupo cadastrado", await Send("/grupos"));
+
+        Assert.Contains("Grupo eng criado (v1)", await Send("/grupo criar eng roteiro=implementar:dev,revisar:rev,corrigir:dev,aprovar " +
+            "rodadas=1 repos=@dante\ndev=codex-ambos escrita\nrev=codex-rev"));
+        Assert.Contains("precisam ser agentes distintos", await Send("/grupo editar eng\ndev=codex-ambos escrita\nrev=codex-ambos"));
+    }
+
     // #310 (AD-75), PR 3: /grupo criar <nome> coordenador=<papel> cria um grupo no modo coordenador: sem roteiro, ninguém
     // escreve e alguém além do coordenador recebe consulta.v1. A edição mantém o modo; o roteiro não vira coordenado.
     [Fact]
