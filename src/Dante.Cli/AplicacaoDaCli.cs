@@ -12,8 +12,10 @@ namespace Dante.Cli;
 // argumento recebido. O código de saída segue CodigosDeSaida.
 // Modo (#362): --modo vence DANTE_MODO; sem nenhum, local. A fonte do modo escolhido é a única consultada: falha do
 // remoto não cai para o local, e vice-versa.
+// Cadastro (#373): só local. Não aceita --modo e recusa DANTE_MODO diferente de local, sem cair para o local em silêncio.
 public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> fontes, TextWriter saida, TextWriter erros,
-    Func<string, string?>? ambiente = null, Func<ICofreDaCredencialRemota>? cofre = null)
+    Func<string, string?>? ambiente = null, Func<ICofreDaCredencialRemota>? cofre = null,
+    Func<TextWriter, TextWriter, Cadastro.CadastroLocal>? cadastro = null)
 {
     // Uma fonte só, qualquer que seja o modo (testes do formato e da composição local).
     public AplicacaoDaCli(IFonteDoPlanoDaEsteira fonte, TextWriter saida, TextWriter erros)
@@ -33,6 +35,7 @@ public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> f
                 {
                     null => TextosDeAjuda.Geral,
                     AnalisadorDeArgumentos.TopicoRemoto => TextosDeAjuda.Remoto,
+                    AnalisadorDeArgumentos.TopicoCadastro => TextosDeAjuda.Cadastro,
                     _ => TextosDeAjuda.EsteiraPlano
                 });
                 return CodigosDeSaida.Sucesso;
@@ -47,6 +50,9 @@ public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> f
                 return await PlanoAsync(plano, cancellationToken);
             case ComandoDaCli.GerarCredencialRemota:
                 return GerarCredencial();
+            case ComandoDaCli.CadastroAgenteCriar or ComandoDaCli.CadastroGrupoCriar or ComandoDaCli.CadastroGrupoAtivar
+                or ComandoDaCli.CadastroListar:
+                return await CadastroAsync(comando, cancellationToken);
             default:
                 erros.WriteLine("erro: comando não suportado.");
                 return CodigosDeSaida.UsoInvalido;
@@ -99,6 +105,33 @@ public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> f
         return plano.Situacao == nameof(SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana)
             ? CodigosDeSaida.Sucesso
             : CodigosDeSaida.PlanoBloqueado;
+    }
+
+    private async Task<int> CadastroAsync(ComandoDaCli comando, CancellationToken cancellationToken)
+    {
+        if (variaveis(ConfiguracaoDoModoRemoto.VariavelDoModo) is { Length: > 0 } modo && modo != "local")
+        {
+            erros.WriteLine($"erro: o cadastro só existe no modo local, no próprio host; {ConfiguracaoDoModoRemoto.VariavelDoModo} " +
+                "pede outro modo. Nada foi lido.");
+            erros.WriteLine($"Use: dante {AnalisadorDeArgumentos.TopicoCadastro} --help");
+            return CodigosDeSaida.UsoInvalido;
+        }
+        if (cadastro is null)
+        {
+            erros.WriteLine("erro: o cadastro local não está disponível neste executável.");
+            return CodigosDeSaida.FalhaInterna;
+        }
+        Cadastro.CadastroLocal local;
+        try
+        {
+            local = cadastro(saida, erros);
+        }
+        catch (ConfiguracaoLocalInvalidaException invalida)
+        {
+            erros.WriteLine($"erro: configuração local do host inválida ({invalida.Parte}). Nada foi lido nem gravado.");
+            return CodigosDeSaida.ConfiguracaoInvalida;
+        }
+        return await local.ExecutarAsync(comando, cancellationToken);
     }
 
     // O token nasce aqui, vai direto para o cofre e só o hash sai no stdout, para o operador declarar no host.

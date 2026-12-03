@@ -111,6 +111,7 @@ dante esteira plano --repo dante --grupo engenharia --issue 359 --sha 184eab15d9
 | 4 | configuração inválida: a local do host, ou a do modo remoto (`DANTE_REMOTO_URL`, arquivo do token, cofre indisponível, credencial já existente ao gerar); nada foi lido |
 | 5 | modo remoto: autenticação ou autorização recusada (credencial ausente, insegura ou malformada no cliente; 401 ou 403 do host) |
 | 6 | modo remoto: falha do transporte (rede, TLS, tempo, endpoint desabilitado, limite de taxa, erro do host, resposta fora do v1) |
+| 7 | cadastro local (#373): o domínio recusou a operação; nada foi gravado |
 | 130 | interrompido (Ctrl+C) |
 
 Nos códigos 4, 5 e 6 do modo remoto, a CLI **não** consulta o modo local.
@@ -309,11 +310,82 @@ rede. Qual exposição usar (Tailscale, porta, certificado) é a decisão operac
   identidade), credencial recusada (motivo e IP de origem), acesso negado e origem que esgotou as tentativas (uma vez
   por janela); nunca o token nem o hash.
 
+## `dante cadastro` (#373)
+
+Cadastro administrativo **local** de agentes e grupos, sem Telegram, sobre os mesmos `ICadastroDeAgentesAppService` e
+`ICadastroDeGruposAppService` do bot e pela mesma composição do modo local (AD-89). A CLI só traduz o JSON para os
+DTOs: versões imutáveis, hash, capacidades, revisor sem escrita, confinamento de escrita do host e confirmação do hash
+na ativação são as regras do domínio. Não existe no modo remoto nem na WebApi; nunca migra o banco; não inicia Worker,
+esteira, sessão ou turno.
+
+```bash
+dante cadastro agente criar --arquivo codex-revisor.json --autor dono --banco 127.0.0.1:55434/dante_lab_e4
+dante cadastro grupo criar --arquivo engenharia.json --autor dono --banco 127.0.0.1:55434/dante_lab_e4
+#   → mostra a versão 1 NÃO ativada, o hash completo e o comando de ativação
+dante cadastro grupo ativar engenharia --versao 1 --hash 0123456789ab --autor dono --banco 127.0.0.1:55434/dante_lab_e4
+dante cadastro listar --banco 127.0.0.1:55434/dante_lab_e4 [--arquivados] [--json]
+```
+
+Só estas quatro operações: sem editar, desativar, arquivar ou forçar. `--json` sai no formato `dante.cadastro/v1`.
+
+**Configuração e conferências**, todas antes de abrir conexão (código 4, mensagem fixa, nenhum valor exibido):
+
+| Item | Regra |
+| --- | --- |
+| `ConnectionStrings__Dante` | só do **ambiente do processo**; no `appsettings.json` ao lado do executável é recusada; nunca argumento ou JSON |
+| `--banco host:porta/database` | igual ao destino da conexão (host TCP único, porta e database) **e** presente em `CadastroLocal__BancosPermitidos` (lista separada por vírgula; vazia recusa tudo). A porta **5432** (banco canônico) é sempre recusada nesta versão, mesmo se permitida |
+| `--autor <apelido>` | `CadastroLocal__Autores__<apelido>__Id` com ID positivo, e esse ID presente em `Telegram__AllowedUserIds` (a allowlist do proprietário que o Worker já autoriza, lida como no `TelegramUserAuthorizer`). A associação é declarada à mão; nada vem do login do SO ou do GitHub, e nenhum ID aparece na saída |
+| migrations | o ledger (`orquestracao`) sem migrations pendentes; o cadastro nunca migra |
+| `DANTE_MODO` | diferente de `local` recusa o cadastro (código 2), sem cair para o local |
+
+Exemplo, num subshell, exportando só o necessário (a conexão do laboratório vem de um arquivo 600 dele; a allowlist do
+proprietário é lida do `dante.env` sem ser impressa):
+
+```bash
+( set -a; . ~/.config/dante/lab-e4/cadastro.env; set +a
+  export Telegram__AllowedUserIds="$(sed -n 's/^Telegram__AllowedUserIds=//p' ~/.config/dante/dante.env)"
+  export CadastroLocal__BancosPermitidos=127.0.0.1:55434/dante_lab_e4 CadastroLocal__Autores__dono__Id=<id do proprietário>
+  dante cadastro listar --banco 127.0.0.1:55434/dante_lab_e4 )
+```
+
+**Arquivo de entrada**: JSON regular de até 64 KiB, que espelha os DTOs (camelCase, enums por nome). Membro
+desconhecido, `null` em lista ou campo obrigatório e enum numérico são recusados (código 2) — inclusive autor, banco
+ou credencial no arquivo. Sem `modelo`/`esforco`, o agente usa o padrão do driver e nenhum processo é iniciado; com
+eles, o catálogo da CLI do driver é consultado ao salvar (processo efêmero, sem turno), e a CLI avisa.
+
+```json
+{ "handle": "codex-revisor", "nome": "Revisor Codex",
+  "configuracao": { "driver": "Codex", "capacidades": ["Revisar"], "podeEscrever": false,
+                    "perfilPadrao": "Plan", "perfilMaximo": "Plan", "repositorios": ["@dante"] } }
+```
+
+```json
+{ "nome": "engenharia",
+  "configuracao": {
+    "participantes": [ { "papel": "implementador", "handle": "codex-implementador", "podeEscrever": true },
+                       { "papel": "revisor", "handle": "codex-revisor", "podeEscrever": false } ],
+    "roteiro": [ { "tipo": "Implementar", "papel": "implementador" }, { "tipo": "Revisar", "papel": "revisor" },
+                 { "tipo": "Corrigir", "papel": "implementador" }, { "tipo": "AprovacaoHumana" } ],
+    "rodadasDeRevisaoMaximas": 1, "repositorios": ["@dante"] } }
+```
+
+**Auditoria local**: cada gravação acrescenta a intenção (antes da transação) e o resultado (`gravado`, `recusado`,
+`falha`, `interrompido`) em `~/.local/state/dante/cadastro-local.jsonl` (diretório 700, arquivo 600; um existente mais
+aberto ou link recusa o cadastro), com `origem: cli-local`, usuário do SO, uid, host, apelido e ID do autor, destino
+sem credencial e o alvo. O banco grava só `id_do_autor`, sem o canal: a auditoria é o complemento local, **não é
+imutável nem prova criptográfica de identidade**. Se a intenção não puder ser gravada, nada é cadastrado.
+
+**Independência do revisor (#374)**: o mesmo agente (mesmo `IdAgente`) como implementador e revisor é recusado pelo
+domínio ao criar e ao ativar o grupo ("implementador e revisor precisam ser agentes distintos"). A CLI não tem regra
+própria: a recusa sai com o código 7, sem nada gravado e com o resultado `recusado` na auditoria.
+
 ## Próximos comandos
 
 A migração dos comandos de consulta do Telegram para a CLI (`/uso`, `/execucao`, `/acoes`, `/grupo`, `/github`) fica
 para issues posteriores, uma decisão por comando, sem remover o Telegram enquanto ele for usado. Comandos que mudam
-estado (aprovar, executar, mutar o GitHub) exigem antes a decisão de identidade e autorização do operador na CLI.
+estado (aprovar, executar, mutar o GitHub) exigem antes a decisão de identidade e autorização do operador na CLI. O
+cadastro (#373) é a primeira gravação pela CLI, só local e com autor da allowlist; editar, desativar e arquivar ficam
+para depois.
 
 ## Testes
 
@@ -321,6 +393,8 @@ estado (aprovar, executar, mutar o GitHub) exigem antes a decisão de identidade
 | --- | --- |
 | `CliDoDanteTests` | parser (válidos, inválidos, credenciais recusadas sem eco), códigos de saída, stdout/stderr, texto, JSON v1, sanitização de texto hostil e segredos, configuração inválida, falha interna, Ctrl+C, composição local sem banco nem App (sem rede e sem processo) e o executável real como processo filho |
 | `CliRemotaTests` | endpoint desabilitado por padrão (404, sem esquema de autenticação); sem credencial, malformada, desconhecida, duplicada e revogada (401), revogação em tempo de execução; repositório fora do cliente (403); sem TLS só loopback; gramática fechada (400 sem eco); limite de taxa (429); erro interno sem detalhe; configuração inválida impede a partida; auditoria sem token; limite antes de autenticar (#365): 401 até o limite e 429 igual para qualquer credencial, um aviso por janela, cliente válido não consome, origens independentes, IPv6 por /64, cabeçalhos ignorados, revogada e HTTP fora de loopback contam, 100 tentativas concorrentes com limite 10 e revogação concorrente; TLS real num Kestrel de loopback com certificado autoassinado (recusado pelo cliente de produção sem enviar o token; aceito com o certificado fixado). CLI remota contra a WebApi em memória: mesmo JSON e texto da fonte local, `DANTE_MODO` e `--modo`, cada falha com 5 ou 6 sem fallback, credencial local inutilizável sem envio, resposta hostil sanitizada, URL insegura (4), escolha do cofre, `credencial gerar` (600, só o hash, sem sobrescrever), cofre com link simbólico ou diretório alheio recusado na leitura, na gravação e na CLI, blob do Gerenciador de Credenciais malformado nunca tratado como ausente, e a composição real sem banco nem App, sem processo |
+| `CadastroLocalTests` | gramática do cadastro (quatro operações, nada de `--modo`, credencial, editar ou forçar), `DANTE_MODO` remoto recusado, destino e conexão (só ambiente, `--banco` igual à conexão, allowlist vazia, porta 5432 sempre recusada, socket Unix, vários hosts, conexão malformada), autor (allowlist local, ID positivo, presença na allowlist do proprietário, entrada malformada), JSON estrito (membro desconhecido, autor ou credencial no arquivo, enum numérico, `null`, comentário, tamanho, link, diretório), todos antes de compor e sem exibir senha ou IDs; auditoria 700/600 com intenção e resultado e recusa de arquivo ou diretório abertos e de link; a WebApi sem dependência de cadastro e só com `GET /health` e `GET` do plano |
+| `PlanoDaEsteiraPostgreSqlTests.Cadastro` | ponta a ponta com PostgreSQL 17 descartável: agentes e grupo criados, listados e ativados pela CLI (prefixo de 12 do hash) dão ao plano os gates (c) e (d) satisfeitos; `id_do_autor` é o da allowlist e não aparece na saída; auditoria com 8 linhas `cli-local`; recusas do domínio (duplicado, revisor com escrita, implementador Claude, agente inexistente, hash errado ou curto, versão ou grupo inexistentes, versão já ativa) saem 7 com o banco idêntico; banco com migrations pendentes recusado sem ser migrado; mesmo agente como implementador e revisor (#374) sai 7 com o banco idêntico e a recusa na auditoria, e com revisor distinto o mesmo implementador cria e ativa o grupo |
 | `PlanoDaEsteiraPostgreSqlTests.Cli` | ponta a ponta com PostgreSQL 17 (`DANTE_TEST_POSTGRES`) e GitHub simulado pela `FonteLocalDoPlanoDaEsteira` e pela `FonteRemotaDoPlanoDaEsteira` contra a WebApi: texto e JSON, mesmo plano e hash nos dois modos, SHA base mudado, grupo inexistente e Issue sem autorização; em todos, nenhuma escrita no GitHub, banco idêntico e nenhum processo |
 
 Os testes não dependem de shell: rodam igual em Linux e Windows. O CI manual roda só em Linux (runner self-hosted); a

@@ -225,6 +225,12 @@ Detalhes de uso: [README](../../README.md).
   limite por origem antes de autenticar, endureceu o cofre (link simbólico, diretório alheio, blob do Gerenciador de
   Credenciais) e criou o smoke do cliente em Bash e PowerShell (`deploy/cli-remota/`). O smoke Bash rodou no homelab;
   a CLI, o Gerenciador de Credenciais e o smoke PowerShell **não foram executados num Windows real** (CI só Linux);
+- cadastro administrativo local pela CLI (#373, AD-89): `dante cadastro agente criar`, `grupo criar`, `grupo ativar` e
+  `listar`, sobre os AppServices do Telegram, só no host (sem `--modo`, sem rota na WebApi), conexão só pelo ambiente,
+  `--banco` conferido contra a conexão e `CadastroLocal:BancosPermitidos`, porta 5432 sempre recusada, autor de
+  `CadastroLocal:Autores` presente em `Telegram:AllowedUserIds`, sem migrar, com auditoria local `cli-local` (700/600)
+  e recusa do domínio no código 7. Testado com PostgreSQL 17 descartável; **não executado em banco real ou
+  laboratório** e a CLI não foi publicada no homelab. O mesmo agente como implementador e revisor é recusado pelo domínio (#374) e sai 7 sem gravar;
 - CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
@@ -334,7 +340,8 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   está integrado. A CLI nativa com `dante esteira plano` (#361, AD-86), primeiro consumidor do plano e primeira
   interface fora do Telegram, está integrada (PR #363); o transporte remoto autenticado e somente leitura da CLI
   (#362, AD-87) está integrado (PR #364), sem ativação; o endurecimento antes do primeiro uso (#365, AD-88: limite
-  por origem antes de autenticar, cofre, smoke Bash/PowerShell e checklist de ativação) está em revisão. A credencial da App no host, a ativação do endpoint remoto e a
+  por origem antes de autenticar, cofre, smoke Bash/PowerShell e checklist de ativação) está integrado (PR #366). O
+  cadastro administrativo local de agentes e grupos pela CLI (#373, AD-89) está em revisão. A credencial da App no host, a ativação do endpoint remoto e a
   exposição do host, a esteira como solicitante, CI de PR automático e merge automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions

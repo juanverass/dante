@@ -4,7 +4,7 @@ namespace Dante.Cli;
 
 // Ponto de entrada do executável "dante" (#361). Nenhum Host, hosted service, polling ou Telegram: um comando, uma
 // saída, um código. O modo remoto (#362) é escolhido por --modo ou DANTE_MODO. Ctrl+C cancela a consulta em
-// andamento e sai com 130.
+// andamento e sai com 130. O cadastro (#373) só existe neste modo local e só lê a configuração quando pedido.
 public static class Program
 {
     public static async Task<int> Main(string[] args)
@@ -21,7 +21,8 @@ public static class Program
             modo => modo == ModoDeConexao.Remoto
                 ? FonteRemotaDoPlanoDaEsteira.DoAmbiente(Environment.GetEnvironmentVariable)
                 : new FonteLocalPreguicosa(),
-            Console.Out, Console.Error, Environment.GetEnvironmentVariable);
+            Console.Out, Console.Error, Environment.GetEnvironmentVariable,
+            cadastro: Cadastro.CadastroLocal.DoHost);
         return await aplicacao.ExecutarAsync(args, cancelamento.Token);
     }
 

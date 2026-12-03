@@ -1,11 +1,6 @@
-using Dante.Application;
-using Dante.Application.Agentes;
 using Dante.Application.IntegracaoDeCodigo;
-using Dante.Infrastructure;
-using Dante.Infrastructure.Agentes.Sandbox;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Dante.Cli.Transporte;
 
@@ -52,33 +47,5 @@ public sealed class FonteLocalDoPlanoDaEsteira(IConfiguration configuracao, stri
         return await plano.PlanejarAsync(pedido, cancellationToken);
     }
 
-    private ServiceProvider Compor()
-    {
-        var services = new ServiceCollection();
-        // Sem provedor de log: nada da composição escreve no stdout (só dados) nem no stderr (só erros da CLI).
-        services.AddLogging();
-        try
-        {
-            services.AddApplication().AddInfrastructure(configuracao);
-        }
-        catch (Exception erro) when (erro is ArgumentException or InvalidOperationException or FormatException)
-        {
-            throw new ConfiguracaoLocalInvalidaException("Application/Infrastructure", erro);
-        }
-
-        ComposicaoDoSandboxDeSo? sandbox;
-        try
-        {
-            sandbox = ComposicaoDoSandboxDeSo.DaConfiguracao(configuracao, homeDoHost);
-            if (sandbox is not null)
-                services.Replace(ServiceDescriptor.Singleton(new ConfinamentoDeEscrita(sandbox.EscritaAutorizada)));
-        }
-        catch (Exception erro) when (erro is ArgumentException or InvalidOperationException or FormatException)
-        {
-            throw new ConfiguracaoLocalInvalidaException(ComposicaoDoSandboxDeSo.Secao, erro);
-        }
-
-        configurar?.Invoke(services);
-        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-    }
+    private ServiceProvider Compor() => ComposicaoLocal.Compor(configuracao, homeDoHost, configurar);
 }

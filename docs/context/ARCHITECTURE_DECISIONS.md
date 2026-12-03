@@ -4825,3 +4825,55 @@ com limite 10, revogação concorrente, 429 na CLI como 6, configuração fora d
 tabela cheia; TLS real em Kestrel de loopback com certificado autoassinado recusado pelo cliente de produção sem enviar
 o token e aceito com o certificado fixado; cofre com link simbólico e diretório alheio na leitura, na gravação e na
 CLI; blob do Gerenciador de Credenciais).
+
+## AD-89 — Cadastro administrativo local pela CLI: só no host, mesmas regras do domínio, autor da allowlist do proprietário e destino confirmado (#373)
+
+Status: **vigente como código, sem uso operacional** (Epic #334, plano E4 da #369). Complementa a AD-86 sem mudar o
+contrato `dante.esteira.plano/v1`, o Worker, a WebApi, migrations, serviço ou banco. Guia:
+[CLI](../development/cli.md#dante-cadastro-373).
+
+Contexto: o plano Sombra precisa de agentes e grupos cadastrados para os gates (c) e (d), e o único cadastro existente
+era o do Telegram, no Worker. Para um banco de laboratório separado (D3 da #369), subir um segundo Worker com bot
+próprio traria um processo longevo que inicia sessões de agente, `~/.dante` compartilhado e um token novo. O banco
+grava o autor só como `id_do_autor bigint`, sem canal, e no Worker esse número é o ID Telegram de quem enviou a
+mensagem, já filtrado por `Telegram__AllowedUserIds`.
+
+Decisão:
+
+* **`dante cadastro`, só local**: `agente criar`, `grupo criar`, `grupo ativar <nome>` e `listar`; sem editar,
+  desativar, arquivar ou forçar (DA3). A CLI só traduz um JSON estrito (espelho dos DTOs, membro desconhecido e `null`
+  recusados, sem autor, banco ou credencial) e chama `ICadastroDeAgentesAppService`/`ICadastroDeGruposAppService` pela
+  mesma composição do modo local (`ComposicaoLocal`, com o confinamento de escrita do host). Nenhuma regra de domínio
+  vive no adaptador: recusa do domínio sai com o **código 7** (`CadastroRecusado`) e a mensagem do próprio D.A.N.T.E.
+  Não aceita `--modo`, recusa `DANTE_MODO` diferente de `local`, e a WebApi e o transporte remoto não ganham rota nem
+  método de cadastro.
+* **Destino confirmado (DA4)**: a conexão vem só de `ConnectionStrings__Dante` no ambiente do processo (no
+  `appsettings.json` é recusada); `--banco host:porta/database` precisa ser igual ao destino da conexão e constar de
+  `CadastroLocal:BancosPermitidos` (vazia recusa tudo). A porta **5432** do banco canônico é sempre recusada nesta
+  versão, como socket Unix e mais de um host. Migrations pendentes do ledger recusam; o cadastro nunca migra.
+* **Autor (DA1)**: `--autor <apelido>` escolhe `CadastroLocal:Autores:<apelido>:Id`, e esse ID precisa estar em
+  `Telegram:AllowedUserIds` (mesma leitura estrita do `TelegramUserAuthorizer`). O operador declara a associação à mão;
+  nada é derivado do login do SO ou do GitHub, e nenhum ID ou allowlist aparece na saída.
+* **Auditoria complementar**: intenção antes da transação e resultado depois, em
+  `~/.local/state/dante/cadastro-local.jsonl` (700/600, link e permissão aberta recusados), com `origem: cli-local`,
+  usuário do SO, uid, host, autor, destino sem credencial e alvo. Sem gravar a intenção, nada é cadastrado.
+
+Alternativas descartadas:
+- Worker de teste com bot separado: processo longevo, sessões reais de agente por qualquer mensagem, estado
+  compartilhado e credencial nova (D4 da #369);
+- seed por SQL: contorna hash, catálogo e regras do roteiro;
+- coluna `canal_do_autor` agora: exige migration e mexe no Worker e no Telegram; fica para Issue própria;
+- regra de independência do revisor (mesmo agente nos dois papéis) na CLI: duplicaria regra no adaptador; está no
+  domínio desde a #374 (complemento da AD-69), e a CLI só traduz a recusa para o código 7.
+
+Consequências:
+- o banco continua sem distinguir o canal: uma versão criada pela CLI tem o mesmo `id_do_autor` que a do Telegram; a
+  auditoria local é o complemento, **não imutável nem prova criptográfica**;
+- o mesmo agente como implementador e revisor é recusado pelo domínio (#374): pela CLI, código 7 sem nada gravado;
+- administrar o banco canônico pela CLI exige mudar a regra da porta 5432 por decisão própria;
+- nada foi executado em banco real ou laboratório, e a CLI não foi publicada no homelab.
+
+Código: `src/Dante.Cli/Cadastro/{CadastroLocal, ConfiguracaoDoCadastroLocal, EntradaDoCadastro,
+AuditoriaDoCadastroLocal, SaidaDoCadastro}.cs`, `src/Dante.Cli/Transporte/ComposicaoLocal.cs`,
+`src/Dante.Cli/Argumentos/AnalisadorDeArgumentos.cs`. Testes: `CadastroLocalTests`,
+`PlanoDaEsteiraPostgreSqlTests.Cadastro`.

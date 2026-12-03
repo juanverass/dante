@@ -15,6 +15,7 @@ public static class TextosDeAjuda
 
         Comandos:
           esteira plano             Mostra o plano Sombra da esteira para uma Issue (somente leitura).
+          cadastro                  Cadastro administrativo local de agentes e grupos (só no host).
           remoto credencial gerar   Gera a credencial deste cliente para o modo remoto (só o hash é exibido).
 
         Opções globais:
@@ -29,10 +30,11 @@ public static class TextosDeAjuda
           4    configuração inválida (do host no modo local, ou do modo remoto)
           5    modo remoto: autenticação ou autorização recusada
           6    modo remoto: falha de rede, TLS, tempo, endpoint indisponível ou resposta inválida
+          7    cadastro recusado pelas regras do domínio (nada gravado)
           130  interrompido (Ctrl+C)
 
         stdout recebe só dados; erros vão para o stderr. Credenciais nunca entram por argumento.
-        Use "dante esteira plano --help" e "dante remoto --help" para os detalhes.
+        Use "dante esteira plano --help", "dante cadastro --help" e "dante remoto --help" para os detalhes.
 
         """;
 
@@ -107,6 +109,43 @@ public static class TextosDeAjuda
 
         Códigos de saída: 0 sucesso; 2 uso inválido; 4 configuração inválida ou credencial já existente;
         5 autenticação recusada; 6 falha remota.
+
+        """;
+
+    public const string Cadastro =
+        """
+        dante cadastro - cadastro administrativo local de agentes e grupos (#373)
+
+        Cria agentes e grupos e ativa versões de grupo com as mesmas regras do cadastro pelo Telegram (versões
+        imutáveis, hash, revisor sem escrita, confinamento de escrita do host). Só no próprio host: não existe no modo
+        remoto nem na WebApi. Nunca migra o banco, não inicia Worker, esteira nem sessão de agente.
+
+        Uso:
+          dante cadastro agente criar --arquivo <agente.json> --autor <apelido> --banco <host:porta/database> [--json]
+          dante cadastro grupo criar --arquivo <grupo.json> --autor <apelido> --banco <host:porta/database> [--json]
+          dante cadastro grupo ativar <nome> --versao <n> --hash <hash> --autor <apelido> --banco <host:porta/database>
+                                     [--json]
+          dante cadastro listar --banco <host:porta/database> [--arquivados] [--json]
+
+        Opções:
+          --arquivo <caminho>  JSON com a configuração (arquivo regular de até 64 KiB). Sem autor, banco ou credencial.
+          --autor <apelido>    Apelido de CadastroLocal:Autores:<apelido>:Id; o ID precisa estar em
+                               Telegram:AllowedUserIds (o proprietário que o Worker autoriza).
+          --banco <destino>    Confirmação do destino: igual ao de ConnectionStrings__Dante e presente em
+                               CadastroLocal:BancosPermitidos. A porta 5432 (banco canônico) é sempre recusada.
+          --versao <n>         Versão do grupo a ativar.
+          --hash <hash>        Hash da versão (ou os 12 primeiros caracteres) que você conferiu na criação.
+          --arquivados         Inclui arquivados na listagem.
+          --json               Saída JSON estável (formato dante.cadastro/v1).
+
+        Configuração (só no host):
+          ConnectionStrings__Dante       só pelo ambiente do processo; nunca argumento, JSON ou appsettings.json.
+          CadastroLocal__BancosPermitidos  destinos host:porta/database aceitos, separados por vírgula (vazia recusa).
+          CadastroLocal__Autores__<apelido>__Id  ID gravado como autor.
+          Telegram__AllowedUserIds       allowlist do proprietário, usada só para conferir o autor (nada é exibido).
+
+        Cada gravação registra intenção e resultado em ~/.local/state/dante/cadastro-local.jsonl (600), com a origem
+        cli-local. Modelo ou esforço no JSON do agente fazem o catálogo do driver ser consultado (processo efêmero).
 
         """;
 }

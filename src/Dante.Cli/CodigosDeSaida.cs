@@ -30,6 +30,9 @@ public static class CodigosDeSaida
     // host ou resposta fora do contrato v1. Nunca cai para o modo local.
     public const int FalhaRemota = 6;
 
+    // Cadastro local (#373): o domínio recusou a operação (regra de agente, grupo, versão, hash ou participante). A
+    // mensagem é a do próprio D.A.N.T.E.; nada foi gravado.
+    public const int CadastroRecusado = 7;
     // Interrompido pelo usuário (Ctrl+C), como no shell.
     public const int Cancelado = 130;
 }
