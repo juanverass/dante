@@ -21,6 +21,17 @@ public abstract record ComandoDaCli
     // Gera o token do cliente remoto no cofre local e imprime só o hash que o host declara (#362).
     public sealed record GerarCredencialRemota : ComandoDaCli;
 
+    // Cadastro administrativo local (#373): só no host, nunca pelo modo remoto. Autor é um apelido da allowlist local e
+    // Banco é a confirmação do destino (host:porta/database); nenhum dos dois é credencial.
+    public sealed record CadastroAgenteCriar(string Arquivo, string Autor, string Banco, bool Json) : ComandoDaCli;
+
+    public sealed record CadastroGrupoCriar(string Arquivo, string Autor, string Banco, bool Json) : ComandoDaCli;
+
+    public sealed record CadastroGrupoAtivar(string Nome, int NumeroDaVersao, string Hash, string Autor, string Banco, bool Json)
+        : ComandoDaCli;
+
+    public sealed record CadastroListar(bool Arquivados, string Banco, bool Json) : ComandoDaCli;
+
     // Uso inválido. A mensagem cita só nomes de opção e posições, nunca o valor recebido: um segredo colado por engano
     // num argumento não volta para o terminal nem para logs de shell.
     public sealed record Invalido(string Mensagem, string? Topico = null) : ComandoDaCli;
@@ -35,6 +46,7 @@ public static class AnalisadorDeArgumentos
 {
     public const string TopicoEsteiraPlano = "esteira plano";
     public const string TopicoRemoto = "remoto";
+    public const string TopicoCadastro = "cadastro";
 
     // Opções de credencial recusadas com mensagem própria: credencial vem só da configuração local do host.
     private static readonly string[] OpcoesDeCredencial =
@@ -57,10 +69,11 @@ public static class AnalisadorDeArgumentos
             return args.Count == 1 ? new ComandoDaCli.Versao() : new ComandoDaCli.Invalido($"{args[0]} não recebe argumentos.");
 
         if (args[0] == "remoto") return AnalisarRemoto(args.Skip(1).ToArray());
+        if (args[0] == "cadastro") return AnalisarCadastro(args.Skip(1).ToArray());
         if (args[0] != "esteira")
             return new ComandoDaCli.Invalido(args[0].StartsWith('-')
                 ? $"opção global desconhecida: {NomeDaOpcao(args[0])}."
-                : "comando desconhecido. Comandos disponíveis: esteira plano, remoto credencial gerar.");
+                : "comando desconhecido. Comandos disponíveis: esteira plano, cadastro, remoto credencial gerar.");
         if (args.Count == 1 || args[1] is "--help" or "-h") return new ComandoDaCli.Ajuda(TopicoEsteiraPlano);
         if (args[1] != "plano")
             return new ComandoDaCli.Invalido("subcomando de esteira desconhecido. Disponível: plano.", TopicoEsteiraPlano);
@@ -183,6 +196,112 @@ public static class AnalisadorDeArgumentos
                 "pela linha de comando.", TopicoRemoto);
         return new ComandoDaCli.GerarCredencialRemota();
     }
+
+    // dante cadastro (#373). Quatro operações fechadas: agente criar, grupo criar, grupo ativar <nome> e listar. Sem
+    // editar, desativar, arquivar ou forçar. Nenhuma aceita --modo: o cadastro só existe no host, e a conexão vem só do
+    // ambiente do processo. Os valores não são validados aqui além da forma: as regras são do domínio.
+    private static ComandoDaCli AnalisarCadastro(IReadOnlyList<string> args)
+    {
+        if (args.Count == 0 || args[0] is "--help" or "-h") return new ComandoDaCli.Ajuda(TopicoCadastro);
+        string operacao;
+        int inicio;
+        string? nome = null;
+        switch (args[0])
+        {
+            case "listar":
+                (operacao, inicio) = ("listar", 1);
+                break;
+            case "agente" when args.Count > 1 && args[1] == "criar":
+                (operacao, inicio) = ("agente criar", 2);
+                break;
+            case "grupo" when args.Count > 1 && args[1] == "criar":
+                (operacao, inicio) = ("grupo criar", 2);
+                break;
+            case "grupo" when args.Count > 1 && args[1] == "ativar":
+                if (args.Count < 3 || args[2].StartsWith('-'))
+                    return args.Count >= 3 && args[2] is "--help" or "-h"
+                        ? new ComandoDaCli.Ajuda(TopicoCadastro)
+                        : InvalidoNoCadastro("grupo ativar exige o nome do grupo: dante cadastro grupo ativar <nome> ...");
+                (operacao, inicio, nome) = ("grupo ativar", 3, args[2]);
+                break;
+            default:
+                return InvalidoNoCadastro("operação de cadastro desconhecida. Disponíveis: agente criar, grupo criar, " +
+                    "grupo ativar <nome>, listar.");
+        }
+
+        var permitidas = operacao switch
+        {
+            "listar" => new[] { "--banco" },
+            "grupo ativar" => ["--versao", "--hash", "--autor", "--banco"],
+            _ => ["--arquivo", "--autor", "--banco"]
+        };
+        var valores = new Dictionary<string, string>(StringComparer.Ordinal);
+        var json = false;
+        var arquivados = false;
+        for (var i = inicio; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (!arg.StartsWith("--", StringComparison.Ordinal))
+            {
+                if (arg is "-h") return new ComandoDaCli.Ajuda(TopicoCadastro);
+                return InvalidoNoCadastro($"argumento inesperado na posição {i + 2}; use as opções nomeadas.");
+            }
+            var opcao = NomeDaOpcao(arg);
+            var igual = arg.IndexOf('=');
+            string? embutido = igual >= 0 ? arg[(igual + 1)..] : null;
+
+            if (OpcoesDeCredencial.Contains(opcao, StringComparer.OrdinalIgnoreCase))
+                return InvalidoNoCadastro($"{opcao} não é aceita: credenciais nunca entram por argumento. A conexão vem " +
+                    "só de ConnectionStrings__Dante no ambiente (veja dante cadastro --help).");
+            if (opcao == "--modo")
+                return InvalidoNoCadastro("o cadastro só existe no modo local, no próprio host; --modo não é aceita.");
+            if (opcao == "--help") return new ComandoDaCli.Ajuda(TopicoCadastro);
+            if (opcao is "--json" or "--arquivados")
+            {
+                if (opcao == "--arquivados" && operacao != "listar")
+                    return InvalidoNoCadastro("--arquivados só vale em cadastro listar.");
+                if (embutido is not null) return InvalidoNoCadastro($"{opcao} não recebe valor.");
+                ref var flag = ref opcao == "--json" ? ref json : ref arquivados;
+                if (flag) return InvalidoNoCadastro($"{opcao} informada mais de uma vez.");
+                flag = true;
+                continue;
+            }
+            if (!permitidas.Contains(opcao))
+                return InvalidoNoCadastro($"opção desconhecida em cadastro {operacao}: {opcao}.");
+            if (valores.ContainsKey(opcao)) return InvalidoNoCadastro($"{opcao} informada mais de uma vez.");
+            var valor = embutido;
+            if (valor is null)
+            {
+                if (i + 1 >= args.Count || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    return InvalidoNoCadastro($"{opcao} exige um valor.");
+                valor = args[++i];
+            }
+            if (valor.Length == 0) return InvalidoNoCadastro($"{opcao} exige um valor.");
+            valores[opcao] = valor;
+        }
+
+        foreach (var obrigatoria in permitidas)
+            if (!valores.ContainsKey(obrigatoria))
+                return InvalidoNoCadastro($"{obrigatoria} é obrigatória em cadastro {operacao}.");
+
+        var banco = valores["--banco"];
+        switch (operacao)
+        {
+            case "listar":
+                return new ComandoDaCli.CadastroListar(arquivados, banco, json);
+            case "agente criar":
+                return new ComandoDaCli.CadastroAgenteCriar(valores["--arquivo"], valores["--autor"], banco, json);
+            case "grupo criar":
+                return new ComandoDaCli.CadastroGrupoCriar(valores["--arquivo"], valores["--autor"], banco, json);
+            default:
+                if (!NumeroDaIssue.IsMatch(valores["--versao"]) || !int.TryParse(valores["--versao"],
+                        System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var versao))
+                    return InvalidoNoCadastro("--versao inválida: use o número positivo da versão (como 1).");
+                return new ComandoDaCli.CadastroGrupoAtivar(nome!, versao, valores["--hash"], valores["--autor"], banco, json);
+        }
+    }
+
+    private static ComandoDaCli.Invalido InvalidoNoCadastro(string mensagem) => new(mensagem, TopicoCadastro);
 
     // Só o nome antes de "=", e só se tiver forma de opção; qualquer outra coisa não é ecoada.
     private static string NomeDaOpcao(string arg)
