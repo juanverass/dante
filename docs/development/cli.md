@@ -166,7 +166,9 @@ consulta.
   `Indeterminado`, nunca satisfeito, e nenhuma requisição é feita (AD-85). Sem nenhuma configuração, o plano sai
   `Bloqueado` (código 3).
 - **Efeitos**: nenhum no GitHub ou no banco, nenhuma sessão, turno, execução ou processo de agente. A leitura de cota
-  dos agentes do grupo pode abrir o processo efêmero da AD-31, sem sessão, turno nem custo de modelo. Como no Worker, a
+  dos agentes do grupo pode abrir o processo efêmero da AD-31, sem sessão, turno nem custo de modelo, **só quando os
+  gates (a) e (b) não bloqueiam** (AD-92): com a Issue inelegível, (c) e (d) saem `Indeterminado` ("cota não lida") e
+  nenhum processo é iniciado. Como no Worker, a
   composição garante que `~/.dante/workspaces/general` exista (o General Mode cria a pasta ao ser composto).
 - O plano reflete **o banco e a configuração de quem executa**: para ver o que o serviço veria, use a configuração do
   serviço, com o mesmo usuário.

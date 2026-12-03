@@ -326,7 +326,9 @@ leitura de cota, o gate respectivo sai `NaoConfigurado` ou `Indeterminado`, **nu
 
 A leitura de cota abre, em produção, o processo efêmero da própria CLI que a AD-31 usa para `/uso` e a AD-84 usa em
 cada fronteira (sem sessão, sem turno, sem custo de modelo). Não é execução de agente; nos testes, o leitor é falso e
-o lançador de processos recusa e conta chamadas.
+o lançador de processos recusa e conta chamadas. Só acontece quando (a) e (b) não bloqueiam ([AD-92](../context/ARCHITECTURE_DECISIONS.md#ad-92--plano-sombra-só-lê-cota-de-issue-que-a-e-b-deixam-executar-veredito-do-revisor-sem-concessão-na-versão-369)):
+com a Issue inelegível o grupo é lido do banco, mas a cota não, e (c)(d) saem `Indeterminado` "cota não lida"; os
+testes da #369 usam o leitor real sobre o lançador que conta para provar que nenhum processo é tentado.
 
 ### Saída
 
@@ -349,7 +351,7 @@ o lançador de processos recusa e conta chamadas.
 | --- | --- | --- |
 | (a) `GitHubAppDeLeitura` | a seleção leu o repositório (ID, branch e SHA) pela conexão | falha da AD-80 por motivo: `NaoConfigurado`; limite, indisponível ou incompleto: `Indeterminado`; demais: `Bloqueado` |
 | (b) `PoliticaEIssueAutorizada` | seleção `Concluida` com a candidata e, se pedido, o mesmo SHA base | sem candidata ou SHA base diferente: `Bloqueado`; seleção incompleta: `Indeterminado` |
-| (c) `AgenteEscritor` | o implementador decidido tem confinamento do host e cota `Disponivel` | sem grupo: `NaoConfigurado`; cota indeterminada: `Indeterminado`; recusa ou saturação: `Bloqueado` |
+| (c) `AgenteEscritor` | o implementador decidido tem confinamento do host e cota `Disponivel` | sem grupo: `NaoConfigurado`; cota indeterminada ou não lida porque (a)/(b) bloqueiam: `Indeterminado`; recusa ou saturação: `Bloqueado` |
 | (d) `RevisorIndependente` | passo de revisão com papel sem escrita, diferente de quem implementa, revisão confinada (Codex) e cota `Disponivel` | idem |
 | (e) `CiNoHeadExato` | nunca por leitura: `Pendente` com a conexão de CI do alias | sem conexão: `NaoConfigurado`; alias fora do cadastro ou outro repositório: `Bloqueado` |
 | (f) `AprovacaoDeCadaMutacao` | nunca: `Pendente` (o dono aprova o hash de cada mutação) | catálogo sem aprovação `Sempre`: `Bloqueado` |

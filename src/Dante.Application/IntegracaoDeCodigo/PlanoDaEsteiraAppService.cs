@@ -18,7 +18,8 @@ namespace Dante.Application.IntegracaoDeCodigo;
 //   a versão atual do agente e a capacidade de escrita do host (ConfinamentoDeEscrita, AD-79);
 // * quem implementaria: DecisaoDeContinuidade.Decidir (AD-84) sobre as cotas lidas por LeituraDeCotaDoAgente, como na
 //   primeira fronteira de um roteiro (nenhum ativo, nenhuma troca); sem política de continuidade, o papel do passo
-//   implementar;
+//   implementar. A cota (que lança a CLI do driver, como o codex app-server) só é lida quando (a) e (b) não bloqueiam:
+//   Issue que não pode ser executada não inicia processo de agente; (c) e (d) ficam Indeterminado (#369);
 // * CI: IRepositoriosDeCi (AD-77), sem rede; mutações: o catálogo da AD-72 (CatalogoDeAcoes).
 // Toda falha de leitura vira gate não configurado ou indeterminado. Nada é gravado, pedido ou iniciado.
 public sealed class PlanoDaEsteiraAppService(
@@ -50,11 +51,15 @@ public sealed class PlanoDaEsteiraAppService(
         var issue = candidata is null ? null : new IssueDoPlanoDto(candidata.Identidade, candidata.Titulo,
             candidata.UrlOficial, candidata.Labels, candidata.Dependencias, candidata.AutorizadaPor);
 
-        var agentes = await AgentesAsync(pedido, lida.Alias, cancellationToken);
+        var gateDaApp = GateDaApp(lida);
+        var gateDaIssue = GateDaIssue(pedido, lida, candidata);
+        // #369: com a Issue já inelegível em (a) ou (b), nenhuma leitura de cota inicia a CLI de um agente.
+        var bloqueioAnterior = new[] { gateDaApp, gateDaIssue }.FirstOrDefault(g => g.Bloqueia);
+        var agentes = await AgentesAsync(pedido, lida.Alias, bloqueioAnterior, cancellationToken);
         var gates = new List<GateDaEsteiraDto>
         {
-            GateDaApp(lida),
-            GateDaIssue(pedido, lida, candidata),
+            gateDaApp,
+            gateDaIssue,
             agentes.Escritor,
             agentes.Revisao,
             GateDoCi(lida.Alias, issue),
@@ -166,7 +171,7 @@ public sealed class PlanoDaEsteiraAppService(
         GateDaEsteiraDto Revisao);
 
     private async Task<Agentes> AgentesAsync(PedidoDoPlanoDaEsteiraDto pedido, string alias,
-        CancellationToken cancellationToken)
+        GateDaEsteiraDto? bloqueioAnterior, CancellationToken cancellationToken)
     {
         Agentes Sem(SituacaoDoGateDaEsteira situacao, string motivo, ResolucaoDeGrupoDto? resolucao = null) =>
             new(resolucao, null, [], null, null, new(GateDaEsteira.AgenteEscritor, situacao, motivo),
@@ -205,12 +210,17 @@ public sealed class PlanoDaEsteiraAppService(
         var revisar = configuracao.Roteiro.FirstOrDefault(p => p.Tipo == TipoDePassoDoRoteiro.Revisar)?.Papel;
         var implementadores = continuidade?.Implementadores ?? [implementar];
 
-        // Uma leitura por driver, como na fronteira da continuidade; só de quem implementaria ou revisaria.
+        // Uma leitura por driver, como na fronteira da continuidade; só de quem implementaria ou revisaria. Com (a) ou
+        // (b) bloqueando, nenhuma: a cota fica Indeterminada (fail-closed) e as recusas de estrutura do grupo continuam
+        // avaliadas, porque não dependem de processo.
         var leituras = new Dictionary<AgentKind, LeituraDeCota>();
         foreach (var papel in implementadores.Append(revisar).OfType<string>())
         {
             var driver = Participante(resolucao, papel).VersaoDoAgente.Configuracao.Driver;
-            if (!leituras.ContainsKey(driver)) leituras[driver] = await LerCotaAsync(driver, limiar, cancellationToken);
+            if (!leituras.ContainsKey(driver))
+                leituras[driver] = bloqueioAnterior is null
+                    ? await LerCotaAsync(driver, limiar, cancellationToken)
+                    : CotaNaoLida(bloqueioAnterior.Gate);
         }
 
         var lista = resolucao.Participantes.Select(p =>
@@ -325,6 +335,10 @@ public sealed class PlanoDaEsteiraAppService(
             _ => (new(gate, SituacaoDoGateDaEsteira.Indeterminado, descricao + "; cota desconhecida."), null)
         };
     }
+
+    private static LeituraDeCota CotaNaoLida(GateDaEsteira gate) => new(SituacaoDaCota.Indeterminada, null, null, null,
+        null, $"cota não lida, porque o gate {(gate == GateDaEsteira.GitHubAppDeLeitura ? "(a)" : "(b)")} já impede a " +
+              "execução da Issue; nenhum processo de agente foi iniciado");
 
     private Task<LeituraDeCota> LerCotaAsync(AgentKind driver, int limiar, CancellationToken cancellationToken) =>
         cotas is null
