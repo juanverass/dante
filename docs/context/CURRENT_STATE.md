@@ -220,8 +220,11 @@ Detalhes de uso: [README](../../README.md).
   implementado sem ativação** (#362, AD-87): o endpoint autenticado da WebApi vem desabilitado, a WebApi não roda
   como serviço no homelab e nenhuma porta, certificado, Tailscale ou firewall foi configurado. Usar a CLI no Windows
   contra o homelab exige, com autorização operacional: subir a WebApi com a configuração do plano, habilitar
-  `CliRemota`, declarar o hash do cliente e expor o host com TLS. A CLI, o Gerenciador de Credenciais e o smoke em
-  PowerShell não foram validados num Windows real (CI só Linux); os testes não dependem de shell;
+  `CliRemota`, declarar o hash do cliente e expor o host com TLS, seguindo o
+  [checklist de ativação](../development/cli-remota-ativacao.md) (#365, AD-88). Antes do primeiro uso, a #365 pôs
+  limite por origem antes de autenticar, endureceu o cofre (link simbólico, diretório alheio, blob do Gerenciador de
+  Credenciais) e criou o smoke do cliente em Bash e PowerShell (`deploy/cli-remota/`). O smoke Bash rodou no homelab;
+  a CLI, o Gerenciador de Credenciais e o smoke PowerShell **não foram executados num Windows real** (CI só Linux);
 - CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser
@@ -330,7 +333,8 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   (#359, PR #360, AD-85), que conecta a seleção aos agentes, à revisão, às cotas, às mutações e ao CI sem nenhum efeito,
   está integrado. A CLI nativa com `dante esteira plano` (#361, AD-86), primeiro consumidor do plano e primeira
   interface fora do Telegram, está integrada (PR #363); o transporte remoto autenticado e somente leitura da CLI
-  (#362, AD-87) está em revisão, sem ativação. A credencial da App no host, a ativação do endpoint remoto e a
+  (#362, AD-87) está integrado (PR #364), sem ativação; o endurecimento antes do primeiro uso (#365, AD-88: limite
+  por origem antes de autenticar, cofre, smoke Bash/PowerShell e checklist de ativação) está em revisão. A credencial da App no host, a ativação do endpoint remoto e a
   exposição do host, a esteira como solicitante, CI de PR automático e merge automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
@@ -1534,11 +1538,18 @@ Primeiro adaptador de interface fora do Telegram ([guia](../development/cli.md))
   resposta lida estritamente no v1 e sanitizada de novo;
 - endpoint `GET /api/cli/v1/esteira/plano` na WebApi, **desabilitado por padrão** (`CliRemota:Habilitada`): token
   por hash com revogação relida a cada requisição, permissão e repositórios por cliente, HTTPS ou loopback, gramática
-  fechada, limite de taxa, ProblemDetails sem detalhe e auditoria sem segredo. Configuração inválida impede a partida.
+  fechada, limite de taxa, ProblemDetails sem detalhe e auditoria sem segredo. Configuração inválida impede a partida;
+- endurecimento antes do primeiro uso (#365, AD-88): toda requisição a `/api/cli` reserva uma tentativa da origem da
+  conexão (IPv4, IPv6 por /64; nunca `X-Forwarded-*`) antes do TLS e do token, e só autenticar devolve; esgotadas
+  (`CliRemota:TentativasNaoAutenticadasPorMinuto`, padrão 10), 429 com `Retry-After` para qualquer credencial e um
+  aviso de auditoria por janela. Cofre em arquivo recusa link simbólico e diretório gravável por outros (sem sticky);
+  blob malformado do Gerenciador de Credenciais não vira "ausente" nem é sobrescrito. Smoke do cliente em
+  `deploy/cli-remota/smoke-cliente.{sh,ps1}` e [checklist de ativação](../development/cli-remota-ativacao.md).
 
 Testes: `CliDoDanteTests`, `CliRemotaTests` (endpoint e CLI remota em memória: desabilitado, autenticação, revogação,
 autorização, TLS, gramática, limite, erros, configuração, mesmo JSON do local, códigos 5 e 6, sem fallback,
-sanitização, cofre) e `PlanoDaEsteiraPostgreSqlTests.Cli` (PostgreSQL 17 e GitHub simulado pelas fontes local e
+sanitização, cofre; e, na #365, limite antes de autenticar com concorrência e revogação concorrente, TLS real em
+Kestrel de loopback com certificado autoassinado, cofre com link e diretório alheio e blob do Windows) e `PlanoDaEsteiraPostgreSqlTests.Cli` (PostgreSQL 17 e GitHub simulado pelas fontes local e
 remota; nenhuma escrita no GitHub, banco idêntico e nenhum processo).
 
 ## Ambiente dos agentes (#348, AD-81)

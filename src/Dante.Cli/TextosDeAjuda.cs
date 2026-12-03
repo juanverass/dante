@@ -95,7 +95,8 @@ public static class TextosDeAjuda
 
         Cofre da credencial (uma origem por execução, sem alternativa automática):
           Windows         Gerenciador de Credenciais, credencial genérica dante-cli (remover: cmdkey /delete:dante-cli)
-          Linux, macOS    ~/.config/dante/token-remoto (ou $XDG_CONFIG_HOME/dante/token-remoto), permissão 600
+          Linux, macOS    ~/.config/dante/token-remoto (ou $XDG_CONFIG_HOME/dante/token-remoto), permissão 600,
+                          sem link simbólico, num diretório que grupo e outros não alteram; senão, código 5
           Qualquer        DANTE_REMOTO_TOKEN_ARQUIVO=<caminho absoluto> escolhe esse arquivo
 
         Ambiente:

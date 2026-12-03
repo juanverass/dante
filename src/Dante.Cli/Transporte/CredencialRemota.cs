@@ -39,12 +39,19 @@ public interface ICofreDaCredencialRemota
 }
 
 // Arquivo com o token (Linux/macOS por padrão; em qualquer sistema com DANTE_REMOTO_TOKEN_ARQUIVO). Fora do Windows, o
-// arquivo é criado com 600 (diretório 700) e recusado na leitura se grupo ou outros tiverem qualquer permissão.
+// arquivo é criado com 600 (diretório 700) e recusado na leitura se grupo ou outros tiverem qualquer permissão. Sem
+// permissão de grupo e outros, um arquivo que o usuário consegue ler é dele (salvo root): o dono fica implícito.
+// Endurecido na #365 (AD-88), em qualquer sistema e na leitura e na gravação:
+// * o caminho do token não pode ser link simbólico (nem quebrado): um link faria a CLI ler, validar e enviar outro
+//   arquivo do usuário, ou gravar o token onde o link aponta;
+// * fora do Windows, o diretório do token não pode ser gravável por grupo ou outros, salvo com sticky bit (como /tmp):
+//   quem grava ali troca ou apaga o token. Não há correção automática de permissão: o usuário decide.
 public sealed class CofreEmArquivo(string caminho, string descricao) : ICofreDaCredencialRemota
 {
     private const int Limite = 4096;
     private const UnixFileMode Alheio = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+    private const UnixFileMode GravavelPorOutros = UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
 
     public string Descricao => descricao;
 
@@ -52,8 +59,12 @@ public sealed class CofreEmArquivo(string caminho, string descricao) : ICofreDaC
     {
         try
         {
-            if (!File.Exists(caminho)) return null;
-            if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(caminho) & Alheio) != 0)
+            var informacao = new FileInfo(caminho);
+            if (informacao.LinkTarget is not null)
+                throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CredencialInsegura, descricao);
+            if (!informacao.Exists) return null;
+            if (!OperatingSystem.IsWindows() &&
+                ((File.GetUnixFileMode(caminho) & Alheio) != 0 || DiretorioAlheio(informacao.DirectoryName!)))
                 throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CredencialInsegura, descricao);
             using var arquivo = File.OpenRead(caminho);
             if (arquivo.Length > Limite)
@@ -70,13 +81,20 @@ public sealed class CofreEmArquivo(string caminho, string descricao) : ICofreDaC
 
     public void Gravar(string token)
     {
-        if (File.Exists(caminho))
+        var informacao = new FileInfo(caminho);
+        if (informacao.LinkTarget is not null || (!OperatingSystem.IsWindows() && informacao.Directory!.Exists &&
+                                                  DiretorioAlheio(informacao.DirectoryName!)))
+            throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CredencialInsegura, descricao);
+        if (informacao.Exists)
             throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CredencialJaExiste, descricao);
         try
         {
             var diretorio = Path.GetDirectoryName(caminho)!;
             if (OperatingSystem.IsWindows()) Directory.CreateDirectory(diretorio);
             else Directory.CreateDirectory(diretorio, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            // Um diretório com permissão frouxa não é corrigido nem usado (conferido de novo depois de criar).
+            if (!OperatingSystem.IsWindows() && DiretorioAlheio(diretorio))
+                throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CredencialInsegura, descricao);
             var opcoes = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
             if (!OperatingSystem.IsWindows()) opcoes.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
             using var arquivo = new FileStream(caminho, opcoes);
@@ -86,6 +104,13 @@ public sealed class CofreEmArquivo(string caminho, string descricao) : ICofreDaC
         {
             throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CofreIndisponivel, descricao, erro);
         }
+    }
+
+    [UnsupportedOSPlatform("windows")]
+    private static bool DiretorioAlheio(string diretorio)
+    {
+        var modo = File.GetUnixFileMode(diretorio);
+        return (modo & GravavelPorOutros) != 0 && (modo & UnixFileMode.StickyBit) == 0;
     }
 }
 
@@ -106,33 +131,59 @@ public sealed class GerenciadorDeCredenciaisDoWindows(string alvo) : ICofreDaCre
         return LerNoWindows();
     }
 
+    // Recusa se já existe QUALQUER credencial com o alvo, com conteúdo legível ou não (#365): antes, um blob vazio ou
+    // grande demais era lido como "sem credencial" e o gerar sobrescrevia o que estava lá.
     public void Gravar(string token)
     {
         if (!OperatingSystem.IsWindows())
             throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CofreIndisponivel, Descricao);
-        if (LerNoWindows() is not null)
+        if (LerNoWindows(out _))
             throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CredencialJaExiste, Descricao);
         GravarNoWindows(token);
     }
 
-    [SupportedOSPlatform("windows")]
-    private string? LerNoWindows()
+    // O CredentialBlob como a CLI o grava: UTF-16 de até 4096 bytes. Vazio é "sem credencial"; tamanho ímpar ou acima do
+    // limite é credencial malformada (#365; antes, acima do limite virava "sem credencial").
+    internal string? Decodificar(ReadOnlySpan<byte> blob)
     {
+        if (blob.IsEmpty) return null;
+        if (blob.Length > 4096 || blob.Length % 2 != 0)
+            throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CredencialMalformada, Descricao);
+        var texto = Encoding.Unicode.GetString(blob).Trim();
+        return texto.Length == 0 ? null : texto;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private string? LerNoWindows() => LerNoWindows(out var texto) ? texto : null;
+
+    // True se a credencial existe (texto é o conteúdo, ou null se vazio); false se não existe; outra falha da API lança.
+    [SupportedOSPlatform("windows")]
+    private bool LerNoWindows(out string? texto)
+    {
+        texto = null;
         if (!CredRead(alvo, TipoGenerico, 0, out var ponteiro))
         {
             var erro = Marshal.GetLastWin32Error();
-            if (erro == NaoEncontrada) return null;
+            if (erro == NaoEncontrada) return false;
             throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CofreIndisponivel, Descricao, new Win32Exception(erro));
         }
         try
         {
             var credencial = Marshal.PtrToStructure<Credencial>(ponteiro);
-            if (credencial.CredentialBlobSize is <= 0 or > 4096 || credencial.CredentialBlob == IntPtr.Zero) return null;
+            if (credencial.CredentialBlobSize <= 0 || credencial.CredentialBlob == IntPtr.Zero) return true;
+            if (credencial.CredentialBlobSize > 4096)
+                throw new FalhaDoModoRemotoException(FalhaDoModoRemoto.CredencialMalformada, Descricao);
             var bytes = new byte[credencial.CredentialBlobSize];
-            Marshal.Copy(credencial.CredentialBlob, bytes, 0, bytes.Length);
-            var texto = Encoding.Unicode.GetString(bytes).Trim();
-            CryptographicOperations.ZeroMemory(bytes);
-            return texto.Length == 0 ? null : texto;
+            try
+            {
+                Marshal.Copy(credencial.CredentialBlob, bytes, 0, bytes.Length);
+                texto = Decodificar(bytes);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+            return true;
         }
         finally
         {

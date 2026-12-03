@@ -133,8 +133,9 @@ public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> f
                 $"credencial do modo remoto não encontrada ({origem}). Gere com: dante remoto credencial gerar. " +
                 "Nada foi enviado."),
             FalhaDoModoRemoto.CredencialInsegura => (CodigosDeSaida.AutenticacaoRecusada,
-                $"a credencial do modo remoto ({origem}) pode ser lida por outros usuários; restrinja ao dono (chmod 600). " +
-                "Nada foi enviado."),
+                $"a credencial do modo remoto ({origem}) não está protegida: o arquivo pode ser lido por outros usuários, " +
+                "é um link simbólico ou fica num diretório que outros podem alterar. Restrinja ao dono (chmod 600 no " +
+                "arquivo, 700 no diretório). Nada foi enviado nem gravado."),
             FalhaDoModoRemoto.CredencialMalformada => (CodigosDeSaida.AutenticacaoRecusada,
                 $"o conteúdo da credencial ({origem}) não é um token da CLI. Nada foi enviado."),
             FalhaDoModoRemoto.CredencialJaExiste => (CodigosDeSaida.ConfiguracaoInvalida,
@@ -149,7 +150,8 @@ public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> f
             FalhaDoModoRemoto.EndpointIndisponivel => (CodigosDeSaida.FalhaRemota,
                 "o host não oferece o endpoint remoto da CLI (desabilitado por padrão). Nada foi lido."),
             FalhaDoModoRemoto.LimiteDeTaxa => (CodigosDeSaida.FalhaRemota,
-                "limite de consultas do cliente atingido no host; tente de novo em um minuto."),
+                "limite do host atingido (consultas do cliente ou tentativas sem autenticação desta origem); tente de " +
+                "novo em um minuto."),
             FalhaDoModoRemoto.PedidoRecusado => (CodigosDeSaida.FalhaRemota,
                 "o host recusou o pedido como inválido (versões diferentes da CLI e do host?). Nada foi lido."),
             FalhaDoModoRemoto.FalhaNoHost => (CodigosDeSaida.FalhaRemota,

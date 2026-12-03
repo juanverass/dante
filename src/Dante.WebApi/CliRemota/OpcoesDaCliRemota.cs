@@ -11,6 +11,7 @@ namespace Dante.WebApi.CliRemota;
 //   CliRemota__Clientes__notebook__HashDoToken=sha256:<64 hex>
 //   CliRemota__Clientes__notebook__Repositorios__0=@dante
 //   CliRemota__Clientes__notebook__Permissoes__0=esteira.plano.ler
+//   CliRemota__TentativasNaoAutenticadasPorMinuto=10   (opcional; limite por origem antes de autenticar, #365)
 // Revogar: Revogado=true (ou remover o cliente). A configuração é relida a cada requisição; com recarga (appsettings),
 // a revogação vale na requisição seguinte, e com variável de ambiente, no próximo início do processo.
 public sealed class OpcoesDaCliRemota
@@ -20,6 +21,9 @@ public sealed class OpcoesDaCliRemota
     public bool Habilitada { get; set; }
 
     public int LimitePorMinuto { get; set; } = 30;
+
+    // Tentativas sem autenticação aceitas por origem da conexão por minuto, antes do 429 (#365, AD-88).
+    public int TentativasNaoAutenticadasPorMinuto { get; set; } = 10;
 
     public Dictionary<string, ClienteDaCliRemota> Clientes { get; set; } = new(StringComparer.Ordinal);
 }
@@ -52,6 +56,8 @@ internal sealed class ConferenciaDaCliRemota : IValidateOptions<OpcoesDaCliRemot
         if (!opcoes.Habilitada) return ValidateOptionsResult.Success;
         var falhas = new List<string>();
         if (opcoes.LimitePorMinuto is < 1 or > 600) falhas.Add("CliRemota:LimitePorMinuto deve estar entre 1 e 600.");
+        if (opcoes.TentativasNaoAutenticadasPorMinuto is < 1 or > 600)
+            falhas.Add("CliRemota:TentativasNaoAutenticadasPorMinuto deve estar entre 1 e 600.");
         if (opcoes.Clientes.Count == 0) falhas.Add("CliRemota habilitada sem nenhum cliente.");
         var hashes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (id, cliente) in opcoes.Clientes)
