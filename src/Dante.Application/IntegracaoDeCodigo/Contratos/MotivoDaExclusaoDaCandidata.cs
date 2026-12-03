@@ -16,5 +16,9 @@ public enum MotivoDaExclusaoDaCandidata
     AutoDependencia,
     DependenciaNaoEncontrada,
     DependenciaNaoConcluida,
-    NaoAvaliada
+    NaoAvaliada,
+    // #371 (AD-91): a última aplicação de uma label de autorização foi feita por uma GitHub App em nome do autorizador,
+    // ou o provedor não informou se houve App. Nenhuma das duas é autorização da conta.
+    AutorizacaoDelegadaPorApp,
+    ProvenienciaDaAutorizacaoIndeterminada
 }

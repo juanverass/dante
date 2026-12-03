@@ -149,8 +149,10 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
         if (!historico.Completo)
             return new(null, new(atual.Numero, MotivoDaExclusaoDaCandidata.HistoricoIncompleto), true);
 
-        if (ElegibilidadeDaIssue.AutorizadaPorHumano(historico, politica) is not { } autorizadores)
-            return new(null, new(atual.Numero, MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano), false);
+        // Recusa nula com autorizadores nulos não acontece; se acontecesse, continuaria não autorizando.
+        var (autorizadores, recusa) = ElegibilidadeDaIssue.AutorizadaPorHumano(historico, politica);
+        if (recusa is not null || autorizadores is null)
+            return new(null, new(atual.Numero, recusa ?? MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano), false);
 
         var pendente = await PrimeiraDependenciaPendente(repositorio, declaracao.Numeros, dependencias, cancellationToken);
         if (pendente is { } bloqueio)

@@ -132,7 +132,11 @@ Um arquivo por repositório, `<alias sem @>.json`, no diretório das políticas 
    - as labels precisam conter todas as exigidas, nenhuma bloqueante e **exatamente uma** `status:*`;
    - as dependências precisam ter sido declaradas pela gramática fechada abaixo;
    - no histórico de labels **completo**, a última aplicação de `status:ready` e a de `esteira:autorizada` têm de ser de
-     um autorizador da política, numa conta do tipo usuário (App, bot, organização e conta apagada não contam);
+     um autorizador da política, numa conta do tipo usuário (App, bot, organização e conta apagada não contam), **sem
+     GitHub App delegada** (#371, AD-91): `performed_via_github_app` nulo. Uma App agindo em nome do autorizador
+     (`AutorizacaoDelegadaPorApp`) ou um evento sem esse campo (`ProvenienciaDaAutorizacaoIndeterminada`) não
+     autorizam. A label só seleciona: interface, CLI `gh` e tokens da mesma conta chegam iguais, e a autorização
+     humana verificável da execução é a aprovação do claim no gateway (AD-72);
    - cada dependência precisa estar concluída: Issue fechada como `completed` ou PR mesclado.
 
 | Situação | Quando | `Proxima` |
@@ -289,8 +293,8 @@ humana registrada**:
    operações a exercitar;
 3. conferir que nenhum agente recebe a credencial (AD-81) e que nenhuma sessão de agente está aberta durante o push
    (risco de `/proc/<pid>/environ` do mesmo UID, AD-82);
-4. Issue de teste com `status:ready`, `esteira:autorizada` aplicada por um autorizador listado e `Nenhuma.` nas
-   dependências; criar uma execução do dono (`/execucoes` mostra o código);
+4. Issue de teste com `status:ready`, `esteira:autorizada` aplicada por um autorizador listado, sem GitHub App (interface
+   web ou CLI `gh`, nunca um conector), e `Nenhuma.` nas dependências; criar uma execução do dono (`/execucoes` mostra o código);
 5. `/github claim`, conferir o hash e os parâmetros, aprovar em `/acoes` e conferir no GitHub as labels e o comentário
    com o marcador; `/acoes estado` mostra `executada`;
 6. repetir o botão e `/acoes executar`: nenhuma escrita nova;
@@ -397,14 +401,15 @@ Num Worker de teste (nunca o serviço do homelab), com decisão humana registrad
    `deploy/systemd/dante.service`, runner e workflows intocados;
 2. App de leitura do repositório de teste, chave no ambiente do Worker de teste e política com o ID numérico do
    autorizador; **nenhuma** `Escrita` na conexão;
-3. Issue de teste com `status:ready`, `esteira:autorizada` aplicadas pelo autorizador e `Nenhuma.` em dependências;
+3. Issue de teste com `status:ready`, `esteira:autorizada` aplicadas pelo autorizador sem GitHub App (interface web ou
+   CLI `gh`, nunca um conector) e `Nenhuma.` em dependências;
 4. agentes e grupo Roteiro cadastrados e ativados pelo hash; conferir `/grupo ver`;
 5. gerar o plano duas vezes e conferir: mesmo `HashDaIdentidade`, SHA base igual ao da branch padrão no GitHub, gates
    (a)–(d) satisfeitos, (e)–(h) pendentes, `Etapas` com papéis e agentes esperados;
 6. conferir que nada mudou: labels e comentários da Issue, branches remotas, PRs, `orquestracao.*` no banco, nenhum
    processo de agente além do leitor de cota, nenhum workflow iniciado;
 7. mover a branch padrão (commit de teste) e refazer o plano com `ShaBaseEsperado`: (b) tem de bloquear;
-8. remover `esteira:autorizada` ou aplicá-la com outra conta: (b) bloqueia com o motivo;
+8. remover `esteira:autorizada`, aplicá-la com outra conta ou por um conector (GitHub App): (b) bloqueia com o motivo;
 9. registrar na Issue de teste o plano (JSON), os hashes e o que faltou; desligar o Worker de teste e revogar a chave.
 
 Só depois deste checklist, e com os gates (e)–(h) resolvidos por decisão própria, faz sentido uma execução supervisionada

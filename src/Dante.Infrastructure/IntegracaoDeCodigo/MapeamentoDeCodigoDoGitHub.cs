@@ -75,12 +75,22 @@ internal static class MapeamentoDeCodigoDoGitHub
     });
 
     // Evento de Issue: só labeled e unlabeled interessam; os demais voltam nulos e são ignorados.
+    // Proveniência (#371, AD-91) por performed_via_github_app: objeto com ID é a GitHub App que agiu em nome do ator;
+    // null declarado é ação sem GitHub App; chave ausente é indeterminada (nunca lida como ação direta). Outro formato,
+    // ou App sem ID, torna a resposta inconsistente.
     internal static EventoDeLabelDto? EventoDeLabel(JsonElement evento) => Traduzir(() =>
     {
         var tipo = Texto(evento, "event");
         if (tipo is not ("labeled" or "unlabeled")) return null;
+        var (proveniencia, app) = Campo(evento, "performed_via_github_app") switch
+        {
+            null => (ProvenienciaDoEvento.Indeterminada, (long?)null),
+            { ValueKind: JsonValueKind.Null } => (ProvenienciaDoEvento.Direta, null),
+            { ValueKind: JsonValueKind.Object } via => (ProvenienciaDoEvento.ViaGitHubApp, Long(via, "id")),
+            _ => throw Inconsistente("O GitHub devolveu a App de um evento em formato inesperado.")
+        };
         return new EventoDeLabelDto(Long(evento, "id"), Texto(Objeto(evento, "label"), "name"), tipo == "labeled",
-            Usuario(Campo(evento, "actor")), Data(evento, "created_at"));
+            Usuario(Campo(evento, "actor")), Data(evento, "created_at"), proveniencia, app);
     });
 
     // PR lido pela rota de PRs. O repositório de destino (base) tem de ser exatamente o consultado, por nome e ID.
