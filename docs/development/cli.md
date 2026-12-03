@@ -180,7 +180,8 @@ Nenhuma chave da GitHub App, connection string ou segredo do Worker sai do host.
 > **Estado:** implementado e **desabilitado**. A `Dante.WebApi` não roda como serviço no homelab, o endpoint vem
 > desligado e nenhuma porta, certificado, Tailscale ou firewall foi configurado. Ligar o endpoint e expor o host são
 > decisões operacionais, pendentes de autorização própria. Os passos do host abaixo descrevem o que essa ativação
-> precisará, não algo já feito.
+> precisará, não algo já feito; a sequência completa, com as verificações, está no
+> [checklist de ativação](cli-remota-ativacao.md) (#365).
 
 ### Como funciona
 
@@ -190,7 +191,8 @@ dante remoto credencial gerar
   ├─ token de 256 bits (dcli_…) → cofre do usuário (nunca exibido)
   └─ imprime sha256:<hex>  ──────────────► operador declara o hash em CliRemota:Clientes:<cliente>
 dante esteira plano --modo remoto
-  └─ GET /api/cli/v1/esteira/plano ──────► HTTPS ou loopback? senão 403
+  └─ GET /api/cli/v1/esteira/plano ──────► tentativas sem autenticação da origem esgotadas? então 429 (#365)
+                                           HTTPS ou loopback? senão 403
      Authorization: Bearer dcli_…          hash confere, não revogado? senão 401
                                            permissão e repositório do cliente? senão 403
                                            limite por minuto? senão 429
@@ -204,7 +206,9 @@ dante esteira plano --modo remoto
 - **Cofre do cliente** (uma origem por execução, sem alternativa automática): no Windows, o **Gerenciador de
   Credenciais** (credencial genérica `dante-cli`, cifrada pela DPAPI do usuário, sem roaming); no Linux/macOS,
   `~/.config/dante/token-remoto` (ou `$XDG_CONFIG_HOME/dante/token-remoto`) com permissão 600, recusado se grupo ou
-  outros puderem lê-lo. `DANTE_REMOTO_TOKEN_ARQUIVO=<caminho absoluto>` escolhe explicitamente um arquivo. Se a
+  outros puderem lê-lo, se for link simbólico ou se o diretório dele for gravável por grupo ou outros sem sticky bit
+  (#365; a CLI recusa e não corrige permissão). `DANTE_REMOTO_TOKEN_ARQUIVO=<caminho absoluto>` escolhe
+  explicitamente um arquivo (no Windows, o arquivo herda a ACL da pasta e a CLI não a confere: prefira o padrão). Se a
   origem não tem credencial, o comando sai com 5 sem enviar nada. O token nunca entra por argumento nem por variável
   de ambiente.
 - **Canal**: só `https://`; `http://` apenas para `localhost`/loopback (túnel local). O certificado é validado pelo
@@ -265,13 +269,14 @@ Para trocar: revogue o hash no host, `rm ~/.config/dante/token-remoto` e gere de
 O endpoint só existe com `CliRemota:Habilitada=true` na configuração do processo da `Dante.WebApi`. Sem isso, a
 rota responde 404 e nenhum esquema de autenticação é composto. Com ele, a configuração é conferida na partida (pelo
 menos um cliente; hash `sha256:` com 64 hexadecimais minúsculos e não repetido; nome do cliente `a-z0-9-`; aliases
-válidos; permissão `esteira.plano.ler`; `LimitePorMinuto` de 1 a 600, padrão 30) e, inválida, impede a WebApi de
-subir.
+válidos; permissão `esteira.plano.ler`; `LimitePorMinuto` de 1 a 600, padrão 30; `TentativasNaoAutenticadasPorMinuto`
+de 1 a 600, padrão 10) e, inválida, impede a WebApi de subir.
 
 ```bash
 # Exemplo de variáveis no ambiente da WebApi (NÃO aplicado no homelab):
 CliRemota__Habilitada=true
 CliRemota__LimitePorMinuto=30
+CliRemota__TentativasNaoAutenticadasPorMinuto=10
 CliRemota__Clientes__notebook__HashDoToken=sha256:<hash impresso pelo cliente>
 CliRemota__Clientes__notebook__Repositorios__0=@dante
 CliRemota__Clientes__notebook__Permissoes__0=esteira.plano.ler
@@ -293,9 +298,16 @@ rede. Qual exposição usar (Tailscale, porta, certificado) é a decisão operac
   grupo do cadastro, Issue positiva, SHA completo minúsculo); fora disso, 400 sem eco;
 - 401 com `WWW-Authenticate: Bearer` (sem credencial, malformada, desconhecida ou revogada), 403 (repositório fora do
   cliente, ou sem TLS fora de loopback), 429 (limite), 500 sem detalhe; todos em ProblemDetails;
+- limite antes de autenticar (#365, AD-88): toda requisição a `/api/cli` reserva uma tentativa da **origem da
+  conexão** (IPv4 pelo endereço, IPv6 pelo /64; `X-Forwarded-*` e cabeçalhos do Tailscale ignorados) antes do TLS e
+  do token; só autenticar devolve. Passadas `TentativasNaoAutenticadasPorMinuto` na janela de um minuto, **qualquer**
+  requisição daquela origem sai 429 com `Retry-After` até a janela acabar, inclusive com token válido (o 429 não diz
+  nada da credencial), com um único aviso de auditoria. Atrás de um proxy local, todas as origens são `loopback` e
+  dividem esse limite. O cliente autenticado segue no `LimitePorMinuto` próprio;
 - 200 com o JSON v1 e `Cache-Control: no-store`;
 - auditoria na categoria `Dante.WebApi.CliRemota`: plano servido (cliente, repositório, Issue, situação, hash da
-  identidade), credencial recusada (motivo e IP de origem) e acesso negado; nunca o token nem o hash.
+  identidade), credencial recusada (motivo e IP de origem), acesso negado e origem que esgotou as tentativas (uma vez
+  por janela); nunca o token nem o hash.
 
 ## Próximos comandos
 
@@ -308,28 +320,41 @@ estado (aprovar, executar, mutar o GitHub) exigem antes a decisão de identidade
 | Teste | Cobre |
 | --- | --- |
 | `CliDoDanteTests` | parser (válidos, inválidos, credenciais recusadas sem eco), códigos de saída, stdout/stderr, texto, JSON v1, sanitização de texto hostil e segredos, configuração inválida, falha interna, Ctrl+C, composição local sem banco nem App (sem rede e sem processo) e o executável real como processo filho |
-| `CliRemotaTests` | endpoint desabilitado por padrão (404, sem esquema de autenticação); sem credencial, malformada, desconhecida, duplicada e revogada (401), revogação em tempo de execução; repositório fora do cliente (403); sem TLS só loopback; gramática fechada (400 sem eco); limite de taxa (429); erro interno sem detalhe; configuração inválida impede a partida; auditoria sem token. CLI remota contra a WebApi em memória: mesmo JSON e texto da fonte local, `DANTE_MODO` e `--modo`, cada falha com 5 ou 6 sem fallback, credencial local inutilizável sem envio, resposta hostil sanitizada, URL insegura (4), escolha do cofre, `credencial gerar` (600, só o hash, sem sobrescrever) e a composição real sem banco nem App, sem processo |
+| `CliRemotaTests` | endpoint desabilitado por padrão (404, sem esquema de autenticação); sem credencial, malformada, desconhecida, duplicada e revogada (401), revogação em tempo de execução; repositório fora do cliente (403); sem TLS só loopback; gramática fechada (400 sem eco); limite de taxa (429); erro interno sem detalhe; configuração inválida impede a partida; auditoria sem token; limite antes de autenticar (#365): 401 até o limite e 429 igual para qualquer credencial, um aviso por janela, cliente válido não consome, origens independentes, IPv6 por /64, cabeçalhos ignorados, revogada e HTTP fora de loopback contam, 100 tentativas concorrentes com limite 10 e revogação concorrente; TLS real num Kestrel de loopback com certificado autoassinado (recusado pelo cliente de produção sem enviar o token; aceito com o certificado fixado). CLI remota contra a WebApi em memória: mesmo JSON e texto da fonte local, `DANTE_MODO` e `--modo`, cada falha com 5 ou 6 sem fallback, credencial local inutilizável sem envio, resposta hostil sanitizada, URL insegura (4), escolha do cofre, `credencial gerar` (600, só o hash, sem sobrescrever), cofre com link simbólico ou diretório alheio recusado na leitura, na gravação e na CLI, blob do Gerenciador de Credenciais malformado nunca tratado como ausente, e a composição real sem banco nem App, sem processo |
 | `PlanoDaEsteiraPostgreSqlTests.Cli` | ponta a ponta com PostgreSQL 17 (`DANTE_TEST_POSTGRES`) e GitHub simulado pela `FonteLocalDoPlanoDaEsteira` e pela `FonteRemotaDoPlanoDaEsteira` contra a WebApi: texto e JSON, mesmo plano e hash nos dois modos, SHA base mudado, grupo inexistente e Issue sem autorização; em todos, nenhuma escrita no GitHub, banco idêntico e nenhum processo |
 
 Os testes não dependem de shell: rodam igual em Linux e Windows. O CI manual roda só em Linux (runner self-hosted); a
 CLI **não foi validada num Windows real**, nem o Gerenciador de Credenciais (`CredReadW`/`CredWriteW`) nem o modo
-remoto contra um host real. Smoke manual em PowerShell, quando houver uma máquina Windows:
+remoto contra um host real.
 
-```powershell
-dotnet publish src/Dante.Cli -c Release -o "$env:LOCALAPPDATA\dante\cli"
-$dante = "$env:LOCALAPPDATA\dante\cli\dante.exe"
-& $dante --version; $LASTEXITCODE                                                   # dante x.y.z, 0
-& $dante esteira plano --repo dante --grupo engenharia --token x; $LASTEXITCODE    # erro sem eco do valor, 2
-$plano = & $dante esteira plano --repo '@dante' --grupo engenharia --json | ConvertFrom-Json
-$LASTEXITCODE; $plano.situacao; $plano.bloqueadores -join ','                       # 3, Bloqueado, a,b,c,d,e
-# modo remoto, sem host:
-& $dante remoto credencial gerar; $LASTEXITCODE                                     # sha256:…, 0 (cofre dante-cli)
-& $dante remoto credencial gerar; $LASTEXITCODE                                     # já existe, 4
-& $dante esteira plano --modo remoto --repo dante --grupo engenharia; $LASTEXITCODE # sem DANTE_REMOTO_URL, 4
-$env:DANTE_REMOTO_URL = 'https://127.0.0.1:9/'
-& $dante esteira plano --modo remoto --repo dante --grupo engenharia; $LASTEXITCODE # conexão recusada, 6
-cmdkey /delete:dante-cli
+### Smoke do cliente (#365)
+
+`deploy/cli-remota/smoke-cliente.sh` (Bash) e `deploy/cli-remota/smoke-cliente.ps1` (PowerShell 5.1 e 7) publicam a
+CLI numa pasta temporária (ou usam um executável dado), geram uma credencial de teste num cofre em arquivo temporário
+e conferem, sem host, serviço, porta ou rede externa: `--version`; credencial por argumento recusada sem eco (2);
+`DANTE_MODO` inválido (2); `credencial gerar` imprimindo só o hash do token e sem sobrescrever (4); remoto sem URL,
+com `http://` fora de loopback, com usuário/senha ou query (4); porta fechada (6, stdout vazio, sem cair para o
+local); cofre sem credencial (5). O Bash confere também 600/700 e recusa de cofre legível pelo grupo, link simbólico e
+diretório gravável pelo grupo (5). Cada linha diz `ok`/`FALHA`, nunca o conteúdo da credencial; código 0 só com tudo
+`ok`.
+
+```bash
+deploy/cli-remota/smoke-cliente.sh                       # publica e testa o cliente
+DANTE_SMOKE_EXE=/caminho/dante deploy/cli-remota/smoke-cliente.sh
 ```
 
-O mesmo roteiro em Bash, executado no homelab em 2026-12-02 com a configuração do serviço (sem banco, App nem
-política), deu código 3, stderr vazio e os gates (a)–(e) não configurados ou indeterminados, sem rede.
+```powershell
+# No Windows, também o Gerenciador de Credenciais real (alvo dante-cli): CredWriteW, não sobrescrever, CredReadW e,
+# apagada a credencial de teste, 5. Uma credencial dante-cli que já exista não é tocada (a verificação sai "pulado").
+powershell -ExecutionPolicy Bypass -File deploy\cli-remota\smoke-cliente.ps1 -GerenciadorDeCredenciais
+pwsh -File deploy\cli-remota\smoke-cliente.ps1 -GerenciadorDeCredenciais
+```
+
+Com `--url`/`-Url` (só depois de uma ativação autorizada; ver o [checklist](cli-remota-ativacao.md#5-primeiro-uso-e-smoke-contra-o-host)),
+o smoke consulta o host com a credencial do cofre do usuário, sem lê-la: plano 0 ou 3 no v1, credencial não declarada
+5, `http://` recusado pelo cliente 4 e, com `--url-nome-errado`/`-UrlNomeErrado`, nome fora do certificado 6.
+
+Execução registrada: o smoke Bash, sem host, deu 17/17 no homelab em 2026-12-03 (#365). O smoke PowerShell **não foi
+executado** (nem no Windows, nem com PowerShell 7 no Linux), e o modo `--url` dos dois não foi executado (não há host
+ativo). O roteiro manual da #361 em Bash, executado no homelab em 2026-12-02 com a configuração do serviço (sem banco,
+App nem política), deu código 3, stderr vazio e os gates (a)–(e) não configurados ou indeterminados, sem rede.

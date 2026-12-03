@@ -30,8 +30,9 @@ namespace Dante.Tests;
 // loopback, gramática fechada, limite de taxa, erros sem detalhe, configuração conferida na partida e auditoria sem
 // segredo. Do lado do cliente, a FonteRemotaDoPlanoDaEsteira contra a WebApi em memória: o mesmo JSON v1 e o mesmo
 // texto da fonte local, códigos 4, 5 e 6 para cada falha, nenhum fallback para o modo local, resposta lida estritamente
-// e sanitizada, URL insegura recusada e o cofre em arquivo. Nenhum teste abre porta, rede externa ou processo.
-public sealed class CliRemotaTests : IDisposable
+// e sanitizada, URL insegura recusada e o cofre em arquivo. Nenhum teste abre rede externa ou processo; só os de TLS
+// real da #365 (CliRemotaTests.Endurecimento) abrem uma porta efêmera em 127.0.0.1, fechada no fim do teste.
+public sealed partial class CliRemotaTests : IDisposable
 {
     private const string Remoto = "https://localhost/";
     private readonly string diretorio = Directory.CreateTempSubdirectory("dante-cli-remota-").FullName;

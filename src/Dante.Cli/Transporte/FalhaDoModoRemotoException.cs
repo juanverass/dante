@@ -8,7 +8,7 @@ public enum FalhaDoModoRemoto
     ConfiguracaoInvalida,
     // A origem escolhida não tem credencial.
     CredencialAusente,
-    // O arquivo da credencial pode ser lido por grupo ou outros (Linux/macOS).
+    // O arquivo da credencial pode ser lido por grupo ou outros, é link simbólico ou está em diretório alheio (#365).
     CredencialInsegura,
     // O conteúdo da origem não tem a forma de um token da CLI.
     CredencialMalformada,
@@ -22,7 +22,7 @@ public enum FalhaDoModoRemoto
     AcessoNegado,
     // 404: o host não oferece o endpoint (desabilitado por padrão).
     EndpointIndisponivel,
-    // 429: limite de consultas do cliente atingido.
+    // 429: limite de consultas do cliente, ou de tentativas sem autenticação da origem (#365), atingido.
     LimiteDeTaxa,
     // 400: o host recusou o pedido.
     PedidoRecusado,

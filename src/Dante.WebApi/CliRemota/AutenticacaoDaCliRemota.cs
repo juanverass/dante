@@ -13,7 +13,8 @@ namespace Dante.WebApi.CliRemota;
 // hashes declarados em CliRemota:Clientes, em tempo constante e percorrendo todos os clientes. A configuração é relida
 // a cada requisição, então um cliente revogado (ou removido) deixa de autenticar sem estado em memória. Nenhuma outra
 // forma de credencial é aceita e não existe identidade anônima. A auditoria registra o motivo da recusa e a origem,
-// nunca o token nem o hash.
+// nunca o token nem o hash. Toda recusa já foi contada contra a origem antes de chegar aqui (#365, AD-88); só o sucesso
+// devolve a tentativa, então o custo de hash e de log de credenciais inválidas é limitado por origem.
 internal sealed class AutenticacaoDaCliRemota(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger,
     UrlEncoder encoder, IOptionsMonitor<OpcoesDaCliRemota> configuracao)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
@@ -61,6 +62,10 @@ internal sealed class AutenticacaoDaCliRemota(IOptionsMonitor<AuthenticationSche
         claims.AddRange(achado.Cliente.Permissoes.Select(p => new Claim(ClaimDePermissao, p)));
         claims.AddRange(achado.Cliente.Repositorios.Select(r => new Claim(ClaimDeRepositorio, r.ToLowerInvariant())));
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name));
+        // Autenticou: a tentativa reservada antes do TLS (#365) não conta contra a origem.
+        if (Context.Items.Remove(ConfiguracaoDaCliRemota.ChaveDaReserva, out var reservada) &&
+            reservada is ConfiguracaoDaCliRemota.ReservaDaOrigem reserva)
+            Context.RequestServices.GetRequiredService<LimiteDeTentativasDaCliRemota>().Devolver(reserva.Origem, reserva.Reserva);
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, Scheme.Name)));
     }
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Threading.RateLimiting;
@@ -13,6 +14,8 @@ namespace Dante.WebApi.CliRemota;
 // Endpoint remoto da CLI (#362, AD-87): GET /api/cli/v1/esteira/plano, somente leitura, sobre a mesma
 // IPlanoDaEsteiraAppService.PlanejarAsync da CLI local, devolvendo o mesmo contrato dante.esteira.plano/v1.
 // * Desabilitado por padrão: sem CliRemota:Habilitada=true, nem o endpoint nem o esquema de autenticação existem.
+// * Limite antes de autenticar (#365, AD-88): toda requisição a /api/cli reserva uma tentativa da origem da conexão
+//   (LimiteDeTentativasDaCliRemota); esgotada, 429 sem TLS, token, hash nem log por tentativa. Só autenticar devolve.
 // * Transporte: HTTPS, ou loopback (um proxy TLS local); o resto é recusado antes de avaliar o token. X-Forwarded-* não
 //   é considerado.
 // * Autenticação pelo token do cliente (AutenticacaoDaCliRemota); autorização pela permissão esteira.plano.ler e pelo
@@ -38,6 +41,7 @@ public static class ConfiguracaoDaCliRemota
         if (!Habilitada(configuracao)) return services;
 
         services.AddSingleton<CliRemotaComposta>();
+        services.TryAddSingleton(_ => new LimiteDeTentativasDaCliRemota(TimeProvider.System));
         services.AddOptions<OpcoesDaCliRemota>().Bind(configuracao.GetSection(OpcoesDaCliRemota.Secao)).ValidateOnStart();
         services.AddSingleton<IValidateOptions<OpcoesDaCliRemota>, ConferenciaDaCliRemota>();
         services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, AutenticacaoDaCliRemota>(Esquema, null);
@@ -73,6 +77,23 @@ public static class ConfiguracaoDaCliRemota
         app.UseWhen(contexto => contexto.Request.Path.StartsWithSegments("/api/cli"), ramo => ramo.Use(
             async (contexto, proximo) =>
             {
+                // Antes de qualquer outra conferência: o que passar daqui conta contra a origem até autenticar.
+                var limite = contexto.RequestServices.GetRequiredService<LimiteDeTentativasDaCliRemota>();
+                var origem = LimiteDeTentativasDaCliRemota.Particao(contexto.Connection.RemoteIpAddress);
+                var reserva = limite.Reservar(origem, TentativasPermitidas(contexto));
+                if (!reserva.Concedida)
+                {
+                    if (reserva.Avisar)
+                        Auditoria(contexto).LogWarning(
+                            "CLI remota: origem {Origem} esgotou as tentativas sem autenticação da janela; 429 até o fim dela.",
+                            origem);
+                    contexto.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    contexto.Response.Headers.RetryAfter =
+                        Math.Max(1, (int)Math.Ceiling(reserva.TentarDepoisDe.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+                    return;
+                }
+                contexto.Items[ChaveDaReserva] = new ReservaDaOrigem(origem, reserva);
+
                 if (contexto.Request.IsHttps || Loopback(contexto.Connection.RemoteIpAddress))
                 {
                     await proximo(contexto);
@@ -117,6 +138,25 @@ public static class ConfiguracaoDaCliRemota
 
         string? Um(string nome) => consulta.TryGetValue(nome, out var valor) ? valor[0] : null;
     }
+
+    // Lido a cada requisição, como os clientes; configuração inválida depois de recarregada aperta para uma tentativa
+    // (a autenticação também a recusa).
+    private static int TentativasPermitidas(HttpContext contexto)
+    {
+        try
+        {
+            return contexto.RequestServices.GetRequiredService<IOptionsMonitor<OpcoesDaCliRemota>>().CurrentValue
+                .TentativasNaoAutenticadasPorMinuto;
+        }
+        catch (OptionsValidationException)
+        {
+            return 1;
+        }
+    }
+
+    internal const string ChaveDaReserva = "Dante.CliRemota.Reserva";
+
+    internal sealed record ReservaDaOrigem(string Origem, LimiteDeTentativasDaCliRemota.Reserva Reserva);
 
     private static bool Loopback(IPAddress? endereco) =>
         endereco is not null && IPAddress.IsLoopback(endereco.IsIPv4MappedToIPv6 ? endereco.MapToIPv4() : endereco);

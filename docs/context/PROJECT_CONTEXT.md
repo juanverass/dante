@@ -64,7 +64,7 @@ vivo que recebe todos os turnos. O one-shot continua disponível por comando exp
 | --- | --- | --- |
 | Composição | `src/Dante.Worker/Program.cs` | Registro de DI e hosted services. |
 | CLI `dante` | `src/Dante.Cli/` | Adaptador de terminal (Bash e PowerShell): `dante esteira plano` sobre a Application, modo local ou remoto explícito, saída texto/JSON e códigos estáveis (AD-86, AD-87). |
-| CLI remota | `src/Dante.WebApi/CliRemota/` | Endpoint `GET /api/cli/v1/esteira/plano`, desabilitado por padrão: token do cliente por hash, revogação, autorização por repositório, TLS ou loopback, limite de taxa e auditoria sem segredo (AD-87). |
+| CLI remota | `src/Dante.WebApi/CliRemota/` | Endpoint `GET /api/cli/v1/esteira/plano`, desabilitado por padrão: token do cliente por hash, revogação, autorização por repositório, TLS ou loopback, limite por origem antes de autenticar e por cliente, e auditoria sem segredo (AD-87, AD-88). |
 | `TelegramPollingService` | `Telegram/` | Long polling, parsing de comandos, respostas, disparo de jobs. |
 | `TelegramBotApi` | `Telegram/` | Cliente HTTP da Bot API (`getUpdates`, `sendMessage`, `sendChatAction`). |
 | `TelegramDeliveryService` | `Telegram/` | Agrupa, formata, redige e entrega eventos de sessão e resultados de jobs, com retry, `/resend` e indicador de digitação. |

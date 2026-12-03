@@ -4619,7 +4619,8 @@ autorizada; nenhuma escrita no GitHub, banco idêntico e nenhum processo).
 
 ## AD-87 — Transporte remoto da CLI: endpoint somente leitura desabilitado por padrão, token de cliente gerado no cliente e TLS obrigatório (#362)
 
-Status: **vigente como mecanismo, sem ativação** (Epic #334). Segundo transporte da CLI (AD-86) e primeiro endpoint
+Status: **vigente como mecanismo, sem ativação** (Epic #334); limite antes de autenticar e cofre endurecidos pela
+AD-88 (#365). Segundo transporte da CLI (AD-86) e primeiro endpoint
 funcional da `Dante.WebApi`, sem alterar a AD-85, o Worker, migrations, serviço, porta, firewall ou Tailscale. A
 `Dante.WebApi` não roda como serviço no homelab; ligar o endpoint e expor o host são decisões operacionais próprias.
 Guia: [CLI do D.A.N.T.E.](../development/cli.md#modo-remoto-362).
@@ -4700,9 +4701,11 @@ Consequências:
 - o plano remoto reflete o banco e a configuração do processo da WebApi, como o local reflete os de quem executa;
 - revogação depende de recarga da configuração (arquivo `appsettings` recarrega sozinho; variável de ambiente exige
   reinício do processo);
-- tentativas com token inválido não entram no limite de taxa (o token tem 256 bits; ficam na auditoria);
+- ~~tentativas com token inválido não entram no limite de taxa (o token tem 256 bits; ficam na auditoria)~~ —
+  **substituído pela AD-88** (#365): toda tentativa sem autenticação conta num limite por origem, antes do TLS e do token;
 - o código do Gerenciador de Credenciais do Windows (P/Invoke `CredReadW`/`CredWriteW`) e o smoke em PowerShell não
-  foram executados num Windows real; ficam pendentes até haver máquina ou runner Windows.
+  foram executados num Windows real; ficam pendentes até haver máquina ou runner Windows (o smoke existe desde a
+  AD-88, em `deploy/cli-remota/`, e continua não executado no Windows).
 
 Código: `src/Dante.Application/IntegracaoDeCodigo/Contratos/PlanoDaEsteiraJson.cs`,
 `src/Dante.Application/IntegracaoDeCodigo/CasosDeUso/SanitizacaoDoPlano.cs`,
@@ -4715,3 +4718,91 @@ auditoria sem token; a CLI remota contra a WebApi em memória com o mesmo JSON d
 cada falha, sem fallback, sanitização da resposta, URL insegura e o cofre em arquivo) e
 `PlanoDaEsteiraPostgreSqlTests.Cli` (PostgreSQL 17 e GitHub simulado: o mesmo plano pela fonte local e pela remota,
 sem nenhum efeito).
+
+## AD-88 — CLI remota antes do primeiro uso: limite por origem antes de autenticar, cofre endurecido e smoke multiplataforma (#365)
+
+Status: **vigente como mecanismo, sem ativação** (Epic #334). Complementa a AD-87 sem mudar o contrato
+`dante.esteira.plano/v1`, os códigos de saída, o Worker, migrations, serviço, porta, firewall ou Tailscale. Guias:
+[CLI](../development/cli.md#modo-remoto-362) e [checklist de ativação](../development/cli-remota-ativacao.md).
+
+Contexto: a revisão da #362 encontrou que o limite de taxa só particionava clientes **autenticados**: credencial
+ausente, malformada, desconhecida ou revogada (e requisição sem TLS fora de loopback) não contava em limite nenhum, e
+cada uma custava hash e uma linha de auditoria. Com o endpoint exposto, isso é CPU e log ilimitados para quem não tem
+credencial. A auditoria do cofre achou dois riscos demonstráveis: o caminho do token em arquivo podia ser link
+simbólico (a CLI leria, validaria e enviaria outro arquivo do usuário, ou gravaria onde o link aponta) ou estar num
+diretório que outros podem alterar (trocar ou apagar o token); e, no Gerenciador de Credenciais, um blob vazio ou acima
+de 4096 bytes era lido como "sem credencial", e o `credencial gerar` então sobrescrevia o que estava lá. O smoke
+PowerShell existia só como trecho de documentação, e não havia checklist operacional para a ativação.
+
+Decisão:
+
+* **Limite antes de autenticar, por origem da conexão** (`LimiteDeTentativasDaCliRemota`): o primeiro middleware do
+  ramo `/api/cli` reserva uma tentativa da origem **antes** do TLS, do token, do hash e de qualquer log; só a
+  autenticação bem-sucedida devolve a reserva (na mesma janela). Logo, credencial ausente, malformada, desconhecida ou
+  revogada e HTTP fora de loopback contam; o cliente válido não consome e continua no limite próprio
+  (`LimitePorMinuto`), mesmo quando o pedido dele depois sai 400 ou 403.
+  - Origem = `RemoteIpAddress`, nunca `X-Forwarded-For`, `Forwarded`, `X-Real-IP` ou `Tailscale-*`: não é forjável pela
+    requisição. IPv4 (e IPv4 mapeado) por endereço; IPv6 pelo /64, para que trocar o sufixo não renove o limite;
+    loopback e "sem endereço" são partições próprias.
+  - `CliRemota:TentativasNaoAutenticadasPorMinuto` (padrão 10, de 1 a 600, conferido na partida); janela fixa de um
+    minuto. Esgotada, **toda** requisição da origem sai 429 com `Retry-After`, sem `WWW-Authenticate`, com qualquer
+    credencial, válida ou não: o 429 não é oráculo de credencial e não enfraquece o 401/403 (que continuam iguais
+    até o limite). Um aviso de auditoria por janela e origem, e nenhum log por tentativa depois disso.
+  - Reservar e devolver sob trava: com requisições concorrentes, no máximo o limite chega à autenticação por janela.
+    A tabela acompanha até 4096 origens com janela aberta; cheia, poda as vencidas e, se continuar cheia, recusa a
+    origem nova (fail-closed). Configuração inválida depois de recarregada aperta o limite para 1.
+* **Cofre em arquivo** (`CofreEmArquivo`): o caminho do token não pode ser link simbólico (nem quebrado), na leitura e
+  na gravação, em qualquer sistema; fora do Windows, o diretório do token não pode ser gravável por grupo ou outros,
+  salvo com sticky bit (como `/tmp`), também na leitura e na gravação, e a CLI não corrige permissão: recusa
+  (`CredencialInsegura`, código 5, nada enviado nem gravado). O dono do arquivo fica implícito: sem permissão de grupo
+  e outros, um arquivo que o usuário lê é dele (salvo root).
+* **Gerenciador de Credenciais**: o blob é decodificado por uma função pura (UTF-16; vazio é "sem credencial", tamanho
+  ímpar ou acima de 4096 bytes é `CredencialMalformada`), e o `gerar` recusa se **qualquer** credencial `dante-cli`
+  existir, legível ou não. O resto do P/Invoke não muda.
+* **Smoke multiplataforma** em `deploy/cli-remota/smoke-cliente.{sh,ps1}`: publica a CLI (ou usa um executável dado),
+  usa um cofre em arquivo temporário e confere versão, credencial por argumento recusada sem eco, `credencial gerar`
+  (só o hash, 600/700, sem sobrescrever), cofre inseguro (Bash), URLs inválidas ou sem TLS (4), porta fechada (6) e
+  `--json` vazio em erro, sem serviço, porta ou rede externa. No PowerShell (5.1 e 7), `-GerenciadorDeCredenciais`
+  exercita `CredWriteW`/`CredReadW` reais e apaga só a credencial que ele mesmo criou. Com `--url`/`-Url`, só depois
+  de uma ativação autorizada, o smoke consulta o host com a credencial do usuário (sem lê-la).
+* **Checklist de ativação** separado (`docs/development/cli-remota-ativacao.md`): Kestrel só em loopback, TLS pelo
+  Tailscale Serve (nunca Funnel), configuração segregada `600`, origem e integridade do hash, um cliente e só os
+  repositórios necessários, logs sem segredo, revogação testada, como provar que nada é público e plano de
+  desligamento. Não é autorização de ativação.
+
+Alternativas descartadas:
+- limitar só por cliente autenticado (AD-87): deixa sem limite exatamente quem não tem credencial;
+- particionar por `X-Forwarded-For` ou cabeçalho do Tailscale: forjável sem proxy confiável configurado; atrás do
+  Serve, a partição comum de loopback é o preço aceito (só membros da tailnet chegam lá);
+- deixar a credencial válida passar mesmo com a origem esgotada: exigiria autenticar (hash e log) toda tentativa, que
+  é o custo que o limite existe para cortar, e transformaria o 429 em oráculo;
+- `RateLimiter` do ASP.NET com janela fixa: não devolve a permissão quando a autenticação dá certo, e conferir antes
+  e consumir depois abre corrida entre requisições concorrentes;
+- bloqueio por conta (lockout de cliente): o atacante sem credencial não tem conta; bloquear o cliente pelo erro de
+  outro seria negação de serviço dirigida;
+- conferir dono do arquivo por P/Invoke de `stat`: layout de `struct stat` varia por arquitetura e libc; a permissão
+  sem grupo e outros já implica o dono;
+- conferir a ACL do arquivo de token no Windows: sem máquina Windows para testar, código não executado seria risco
+  novo; o padrão no Windows é o Gerenciador de Credenciais (registrado como risco residual);
+- workflow com runner Windows para validar: alteraria workflow, fora do escopo autorizado.
+
+Consequências:
+- atrás de um proxy local todas as requisições dividem a partição `loopback`: credenciais inválidas de um membro da
+  tailnet podem deixar o cliente legítimo em 429 por até um minuto depois de pararem (disponibilidade, sem acesso);
+- uma pasta de token com permissão de grupo herdada (umask 002) passa a ser recusada com mensagem fixa; a pasta que a
+  própria CLI cria continua 700;
+- uma credencial `dante-cli` malformada no Windows passa a sair 5 em vez de "ausente", e o `gerar` não a substitui:
+  remove-se com `cmdkey /delete:dante-cli`;
+- **Windows continua não validado**: nem o P/Invoke do Gerenciador de Credenciais, nem o smoke PowerShell foram
+  executados num Windows real (e o PowerShell não foi executado em nenhum sistema nesta Issue). O smoke Bash rodou no
+  homelab; o modo `--url` dos dois smokes não foi executado (não há host ativo).
+
+Código: `src/Dante.WebApi/CliRemota/{LimiteDeTentativasDaCliRemota, ConfiguracaoDaCliRemota, AutenticacaoDaCliRemota,
+OpcoesDaCliRemota}.cs`, `src/Dante.Cli/Transporte/CredencialRemota.cs`, `src/Dante.Cli/AplicacaoDaCli.cs` (mensagens),
+`deploy/cli-remota/smoke-cliente.{sh,ps1}`. Testes: `CliRemotaTests.Endurecimento` (limite antes de autenticar: 401
+até o limite e 429 igual para qualquer credencial, um aviso por janela, cliente válido não consome, origens
+independentes, IPv6 por /64, cabeçalhos ignorados, revogada e HTTP fora de loopback contam, 100 tentativas concorrentes
+com limite 10, revogação concorrente, 429 na CLI como 6, configuração fora da faixa não sobe, partição, janela e
+tabela cheia; TLS real em Kestrel de loopback com certificado autoassinado recusado pelo cliente de produção sem enviar
+o token e aceito com o certificado fixado; cofre com link simbólico e diretório alheio na leitura, na gravação e na
+CLI; blob do Gerenciador de Credenciais).
