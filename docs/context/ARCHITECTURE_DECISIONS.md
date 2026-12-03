@@ -4050,6 +4050,10 @@ Testes:
 
 ## AD-80 — Porta neutra somente leitura de código, GitHub App dedicada e seleção de candidatas por política externa com hash (#346)
 
+Complementada pela AD-91 (#371): a última aplicação de cada label de autorização também precisa ter sido feita sem
+GitHub App delegada (`performed_via_github_app` nulo, nunca ausente), e a label só seleciona: a autorização humana
+verificável de uma execução é a aprovação do claim no gateway da AD-72.
+
 Status: **vigente como mecanismo, sem ativação** (Epic #334, primeiro incremento da integração GitHub). Reaproveita
 AD-07 (cadastro), AD-10 (segredo por binding do host), AD-76 (transporte GET e precedente de porta neutra) e o
 backlog (labels `status:*`, seção de dependências). Nada chama a seleção: nenhuma conexão, política, serviço, runner,
@@ -4924,3 +4928,60 @@ Consequências:
 
 Código: `src/Dante.Infrastructure/Banco/{BarreiraDeDestinoDaMigracao, AdministracaoDoBanco, ComandosDoBanco}.cs`.
 Testes: `MigracaoDaOrquestracaoComDestinoConfirmadoTests`, `LedgerDeExecucoesPostgreSqlTests`.
+
+## AD-91 — Autorização de Issue por label sem GitHub App delegada; autorização humana verificável é a aprovação do claim (#371)
+
+Status: **vigente como código, sem ativação** (achado da E2 da #369). Complementa a AD-80 (gate de autorização humana
+da seleção) e se apoia na AD-72 (aprovação do dono vinculada ao hash). Não muda labels, política, serviço, banco,
+migration, CLI nem o JSON v1 do plano; acrescenta dois motivos de exclusão, que saem como texto no JSON.
+
+Contexto: os eventos `labeled` da #370 têm ator humano `juanverass` (ID `57150322`, listado na política) e
+`performed_via_github_app = chatgpt-codex-connector` (App 1144995): quem aplicou foi um conector agindo com o token do
+usuário. A AD-80 olhava só o tipo e o ID do ator, e aceitava esses eventos como autorização humana. Lidos no repositório
+real (03/12/2026), o campo assume três formas: objeto quando uma GitHub App agiu (#370, #239); `null` quando nenhuma
+GitHub App agiu (#373, rotulada pela CLI `gh` com o token OAuth do dono); e ausente, que a resposta pode trazer. **O
+`null` não prova ação manual**: a interface web, a CLI `gh`, um OAuth App ou um token pessoal da mesma conta chegam
+iguais, e os agentes deste host usam a CLI `gh` com essa conta. Nenhum campo da API de eventos distingue esses casos.
+
+Decisão:
+
+* **Proveniência no evento** (`ProvenienciaDoEvento`, em `EventoDeLabelDto`): `ViaGitHubApp` com o ID da App (objeto
+  com ID), `Direta` (`null` declarado) e `Indeterminada` (chave ausente, e o padrão do tipo). Outro formato, ou App
+  sem ID, torna a resposta `Inconsistente` e falha a seleção inteira.
+* **Gate de autorização da seleção** (`ElegibilidadeDaIssue.AutorizadaPorHumano`): para cada label de autorização, a
+  última aplicação no histórico completo tem de ser de conta humana listada **e** `Direta`. `ViaGitHubApp` recusa com
+  `AutorizacaoDelegadaPorApp`, mesmo com o ator na política; `Indeterminada` recusa com
+  `ProvenienciaDaAutorizacaoIndeterminada`: ausência nunca vale como ação direta. As recusas por ator continuam
+  `NaoAutorizadaPorHumano`. Só a última aplicação decide: reaplicar diretamente depois da App autoriza, e a App
+  reaplicando depois tira a autorização.
+* **A label só seleciona.** Mesmo `Direta`, ela é declaração da conta, não prova de ação manual. A autorização humana
+  **verificável** de uma execução é a aprovação do dono no gateway da AD-72 para `github.reivindicar_issue`
+  (`EfeitoExterno`, política `Sempre`), decidida pelo canal do dono (Telegram, por ID de usuário), com o hash do
+  payload que congela a Issue (número e ID), a base lida e a política. Nenhum agente decide essa aprovação. O gate (b)
+  do plano Sombra diz isso no texto quando é satisfeito.
+* O claim relê a Issue pela mesma seleção: uma Issue autorizada via App não gera pedido, e uma reaplicação pela App
+  depois da aprovação revoga a execução sem escrever.
+
+Alternativas descartadas:
+- aceitar `null` ou ausência como prova de ação humana: os agentes do host aplicam labels com a CLI `gh` e chegam como
+  `null`; e ausência não prova nada;
+- heurísticas sobre o evento (horário, user agent, presença de comentário): não existem na API ou são forjáveis pela
+  mesma conta;
+- um canal novo de aprovação da Issue (comentário assinado, segunda conta): duplicaria a AD-72, que já liga a decisão
+  do dono ao hash do que será executado;
+- log de auditoria da organização: não existe para repositório de conta pessoal.
+
+Consequências:
+- a #370, rotulada pelo conector, deixa de ser candidata (`AutorizacaoDelegadaPorApp`), e o gate (b) do plano bloqueia
+  com esse motivo. Para uma Issue voltar a ser candidata, `status:ready` e `esteira:autorizada` precisam ser
+  reaplicadas sem GitHub App (interface web ou CLI `gh`);
+- quem controla a conta (inclusive um agente com a CLI `gh` dela) ainda torna uma Issue **candidata**; não a torna
+  **executável** sem a aprovação do dono na AD-72. Uma execução real que começasse antes do claim aprovado violaria
+  esta decisão: o claim aprovado é o primeiro passo de qualquer execução (já é a etapa 1 do plano);
+- o JSON v1 do plano não muda de forma: os motivos novos saem como texto em `excluidas[].motivo`, e a CLI só os repassa.
+
+Código: `src/Dante.Application/IntegracaoDeCodigo/{Contratos/ProvenienciaDoEvento, Contratos/EventoDeLabelDto,
+Contratos/MotivoDaExclusaoDaCandidata, CasosDeUso/ElegibilidadeDaIssue, SelecaoDeCandidatasAppService,
+PlanoDaEsteiraAppService}.cs`, `src/Dante.Infrastructure/IntegracaoDeCodigo/MapeamentoDeCodigoDoGitHub.cs`.
+Testes: `IntegracaoDeCodigoTests`, `ProvedorDeCodigoGitHubTests`, `PlanoDaEsteiraPostgreSqlTests`,
+`MutacoesDeCodigoPostgreSqlTests`.

@@ -19,23 +19,37 @@ public static class ElegibilidadeDaIssue
     }
 
     // Para cada label de autorização, o último evento dela no histórico completo tem de ser a aplicação por uma conta
-    // humana listada na política (por ID, nunca por login). Remoção posterior, aplicação por App ou bot, conta apagada,
-    // conta fora da lista ou histórico incompleto não autorizam. Devolve os autorizadores, ou null.
-    public static IReadOnlyList<UsuarioDeCodigoDto>? AutorizadaPorHumano(HistoricoDeLabelsDto historico, PoliticaDaEsteira politica)
+    // humana listada na política (por ID, nunca por login), sem GitHub App no meio (#371, AD-91). Remoção posterior,
+    // aplicação por App ou bot, conta apagada, conta fora da lista ou histórico incompleto não autorizam
+    // (NaoAutorizadaPorHumano). Aplicação por uma GitHub App em nome do autorizador também não (o ator é a pessoa, mas
+    // quem agiu foi a App), nem um evento cujo caminho o provedor não informou: ausência não é prova de ação direta.
+    // Devolve os autorizadores, ou o motivo da recusa da primeira label que não autoriza.
+    //
+    // Mesmo autorizada, a Issue só é candidata: Direta não distingue a pessoa na interface de um token OAuth ou pessoal
+    // da mesma conta (a CLI gh, um agente com essas credenciais). A autorização humana verificável de uma execução é a
+    // aprovação do claim pelo dono no gateway da AD-72, vinculada ao hash da identidade da Issue.
+    public static (IReadOnlyList<UsuarioDeCodigoDto>? Autorizadores, MotivoDaExclusaoDaCandidata? Recusa) AutorizadaPorHumano(
+        HistoricoDeLabelsDto historico, PoliticaDaEsteira politica)
     {
         ArgumentNullException.ThrowIfNull(historico);
         ArgumentNullException.ThrowIfNull(politica);
-        if (!historico.Completo) return null;
+        if (!historico.Completo) return (null, MotivoDaExclusaoDaCandidata.HistoricoIncompleto);
         var ordenados = historico.Eventos.OrderBy(e => e.Em).ThenBy(e => e.Id).ToArray();
         var autores = new List<UsuarioDeCodigoDto>();
         foreach (var label in PoliticaDaEsteira.LabelsDeAutorizacao)
         {
             var ultimo = ordenados.LastOrDefault(e => e.Label == label);
             if (ultimo is not { Adicionada: true, Ator: { Humano: true } ator } || !politica.Autorizadores.Contains(ator.Id))
-                return null;
+                return (null, MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano);
+            switch (ultimo.Proveniencia)
+            {
+                case ProvenienciaDoEvento.Direta: break;
+                case ProvenienciaDoEvento.ViaGitHubApp: return (null, MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp);
+                default: return (null, MotivoDaExclusaoDaCandidata.ProvenienciaDaAutorizacaoIndeterminada);
+            }
             autores.Add(ator);
         }
 
-        return autores.DistinctBy(a => a.Id).ToArray();
+        return (autores.DistinctBy(a => a.Id).ToArray(), null);
     }
 }

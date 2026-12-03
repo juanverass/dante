@@ -67,13 +67,18 @@ internal sealed class GitHubSimulado : HttpMessageHandler
         int pular = 0) =>
         falhas.Add(new Falha(metodo, prefixo, depoisDeAplicar, status, vezes, pular));
 
-    internal static JsonObject Evento(long id, string evento, string label, long ator, string tipo = "User") => new()
+    // performed_via_github_app (#371): null, como o GitHub declara quando nenhuma App agiu; com viaApp, a App que agiu
+    // em nome do ator (o conector da #370).
+    internal static JsonObject Evento(long id, string evento, string label, long ator, string tipo = "User", bool viaApp = false) => new()
     {
         ["id"] = id,
         ["event"] = evento,
         ["actor"] = new JsonObject { ["id"] = ator, ["login"] = $"conta{ator}", ["type"] = tipo },
         ["label"] = new JsonObject { ["name"] = label, ["color"] = "fff" },
-        ["created_at"] = new DateTimeOffset(2026, 11, 20, 12, 0, 0, TimeSpan.Zero).AddMinutes(id).ToString("O")
+        ["created_at"] = new DateTimeOffset(2026, 11, 20, 12, 0, 0, TimeSpan.Zero).AddMinutes(id).ToString("O"),
+        ["performed_via_github_app"] = viaApp
+            ? new JsonObject { ["id"] = 1144995, ["slug"] = "chatgpt-codex-connector" }
+            : null
     };
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

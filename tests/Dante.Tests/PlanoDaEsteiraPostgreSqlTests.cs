@@ -95,6 +95,11 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
             (GateDaEsteira.AutorizacaoOperacional, SituacaoDoGateDaEsteira.Pendente)
         ], primeiro.Gates.Select(g => (g.Gate, g.Situacao)));
         Assert.Contains("-m:1", primeiro.Gate(GateDaEsteira.CiNoHeadExato).Motivo);
+        // #371: a label satisfaz a seleção, e o gate diz que ela não prova ação manual nem autoriza a execução sozinha.
+        var issueAutorizada = primeiro.Gate(GateDaEsteira.PoliticaEIssueAutorizada).Motivo;
+        Assert.Contains("sem GitHub App delegada", issueAutorizada);
+        Assert.Contains("não prova ação manual", issueAutorizada);
+        Assert.Contains("aprovação do claim pelo dono no gateway (AD-72)", issueAutorizada);
         Assert.Equal(
         [
             TipoDeEtapaPrevista.ReivindicarIssue, TipoDeEtapaPrevista.Implementar, TipoDeEtapaPrevista.Revisar,
@@ -143,6 +148,7 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
     [InlineData("epic", nameof(MotivoDaExclusaoDaCandidata.LabelBloqueante))]
     [InlineData("autorizada_por_outro", nameof(MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano))]
     [InlineData("autorizada_por_bot", nameof(MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano))]
+    [InlineData("autorizada_via_app", nameof(MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp))]
     [InlineData("dependencia_pendente", nameof(MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida))]
     [InlineData("sem_dependencias", nameof(MotivoDaExclusaoDaCandidata.DependenciasNaoDeclaradas))]
     public async Task IssueForaDosGatesDaSelecaoBloqueiaComOMotivo(string caso, string motivo)
@@ -159,6 +165,12 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
             case "autorizada_por_bot":
                 issue.Eventos = new JsonArray(GitHubSimulado.Evento(3, "labeled", "status:ready", GitHubSimulado.Autorizador),
                     GitHubSimulado.Evento(4, "labeled", "esteira:autorizada", GitHubSimulado.Autorizador, "Bot"));
+                break;
+            case "autorizada_via_app":
+                // #371: o caso real da #370 — o ator é o autorizador, mas quem aplicou foi a App do conector.
+                issue.Eventos = new JsonArray(
+                    GitHubSimulado.Evento(3, "labeled", "status:ready", GitHubSimulado.Autorizador, viaApp: true),
+                    GitHubSimulado.Evento(4, "labeled", "esteira:autorizada", GitHubSimulado.Autorizador, viaApp: true));
                 break;
             case "dependencia_pendente":
                 issue.Corpo = "## Dependências\n\n- #5";

@@ -82,30 +82,113 @@ public sealed class IntegracaoDeCodigoTests : IDisposable
         Assert.Equal(motivo, ElegibilidadeDaIssue.Labels(labels.Split(','), politica));
     }
 
+    private static readonly UsuarioDeCodigoDto Juan = new(1001, "juan", humano: true);
+    private const long AppConector = 1144995;
+
+    private static EventoDeLabelDto Direto(long id, string label, UsuarioDeCodigoDto? ator, bool adicionada = true) =>
+        new(id, label, adicionada, ator, DateTimeOffset.UnixEpoch.AddMinutes(id), ProvenienciaDoEvento.Direta);
+
+    private static EventoDeLabelDto ViaApp(long id, string label, UsuarioDeCodigoDto? ator, bool adicionada = true) =>
+        new(id, label, adicionada, ator, DateTimeOffset.UnixEpoch.AddMinutes(id), ProvenienciaDoEvento.ViaGitHubApp, AppConector);
+
+    private static EventoDeLabelDto SemProveniencia(long id, string label, UsuarioDeCodigoDto? ator) =>
+        new(id, label, true, ator, DateTimeOffset.UnixEpoch.AddMinutes(id), ProvenienciaDoEvento.Indeterminada);
+
+    private static (IReadOnlyList<UsuarioDeCodigoDto>? Autorizadores, MotivoDaExclusaoDaCandidata? Recusa) Autorizacao(
+        params EventoDeLabelDto[] eventos) =>
+        ElegibilidadeDaIssue.AutorizadaPorHumano(new HistoricoDeLabelsDto { NumeroDaIssue = 1, Completo = true, Eventos = eventos },
+            Politica());
+
     [Fact]
     public void AutorizacaoExigeHistoricoCompletoEAutorHumanoDaPoliticaEmCadaLabel()
     {
-        var juan = new UsuarioDeCodigoDto(1001, "juan", humano: true);
         var bot = new UsuarioDeCodigoDto(77, "dante[bot]", humano: false);
         var agora = DateTimeOffset.UnixEpoch;
         var eventos = new[]
         {
-            new EventoDeLabelDto(1, "status:ready", true, juan, agora), new EventoDeLabelDto(2, "esteira:autorizada", true, juan, agora)
+            new EventoDeLabelDto(1, "status:ready", true, Juan, agora, ProvenienciaDoEvento.Direta),
+            new EventoDeLabelDto(2, "esteira:autorizada", true, Juan, agora, ProvenienciaDoEvento.Direta)
         };
 
-        Assert.Equal([juan], ElegibilidadeDaIssue.AutorizadaPorHumano(new HistoricoDeLabelsDto
+        var autorizada = ElegibilidadeDaIssue.AutorizadaPorHumano(new HistoricoDeLabelsDto
         {
             NumeroDaIssue = 1, Completo = true, Eventos = eventos
-        }, Politica()));
-        Assert.Null(ElegibilidadeDaIssue.AutorizadaPorHumano(new HistoricoDeLabelsDto
-        {
-            NumeroDaIssue = 1, Completo = false, Eventos = eventos
-        }, Politica()));
+        }, Politica());
+        Assert.Equal([Juan], autorizada.Autorizadores);
+        Assert.Null(autorizada.Recusa);
+        Assert.Equal((null, MotivoDaExclusaoDaCandidata.HistoricoIncompleto), ElegibilidadeDaIssue.AutorizadaPorHumano(
+            new HistoricoDeLabelsDto { NumeroDaIssue = 1, Completo = false, Eventos = eventos }, Politica()));
         // Mesmo instante: o ID desempata, e a última aplicação (do bot) vale.
-        Assert.Null(ElegibilidadeDaIssue.AutorizadaPorHumano(new HistoricoDeLabelsDto
-        {
-            NumeroDaIssue = 1, Completo = true, Eventos = [.. eventos, new EventoDeLabelDto(3, "status:ready", true, bot, agora)]
-        }, Politica()));
+        Assert.Equal((null, MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano), ElegibilidadeDaIssue.AutorizadaPorHumano(
+            new HistoricoDeLabelsDto
+            {
+                NumeroDaIssue = 1, Completo = true,
+                Eventos = [.. eventos, new EventoDeLabelDto(3, "status:ready", true, bot, agora, ProvenienciaDoEvento.Direta)]
+            }, Politica()));
+    }
+
+    // #371: uma GitHub App agindo em nome do autorizador (o caso real da #370: ator juanverass, App
+    // chatgpt-codex-connector) não autoriza, embora o ator seja a pessoa listada; nem um evento sem proveniência.
+    [Fact]
+    public void AutorizacaoPorGitHubAppEmNomeDoAutorizadorOuSemProvenienciaNaoAutoriza()
+    {
+        Assert.Equal((null, MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp),
+            Autorizacao(ViaApp(1, "status:ready", Juan), ViaApp(2, "esteira:autorizada", Juan)));
+        // Basta uma das duas labels ter vindo pela App.
+        Assert.Equal((null, MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp),
+            Autorizacao(Direto(1, "status:ready", Juan), ViaApp(2, "esteira:autorizada", Juan)));
+        Assert.Equal((null, MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp),
+            Autorizacao(ViaApp(1, "status:ready", Juan), Direto(2, "esteira:autorizada", Juan)));
+        // Campo ausente: nada prova que não houve App. Nunca vale como ação direta.
+        Assert.Equal((null, MotivoDaExclusaoDaCandidata.ProvenienciaDaAutorizacaoIndeterminada),
+            Autorizacao(Direto(1, "status:ready", Juan), SemProveniencia(2, "esteira:autorizada", Juan)));
+        // Ator fora da política continua sendo a recusa por autor, com ou sem App.
+        var outro = new UsuarioDeCodigoDto(4242, "outro", humano: true);
+        Assert.Equal((null, MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano),
+            Autorizacao(Direto(1, "status:ready", Juan), ViaApp(2, "esteira:autorizada", outro)));
+        Assert.Equal((null, MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano),
+            Autorizacao(Direto(1, "status:ready", Juan), Direto(2, "esteira:autorizada", outro)));
+    }
+
+    // Só a última aplicação de cada label decide: a App aplicando depois de uma aplicação direta tira a autorização, e a
+    // reaplicação direta depois da App (ou da remoção pela App) a devolve.
+    [Fact]
+    public void RemocaoEReaplicacaoDecidemPelaUltimaAplicacaoDeCadaLabel()
+    {
+        Assert.Equal((null, MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp), Autorizacao(
+            Direto(1, "status:ready", Juan), Direto(2, "esteira:autorizada", Juan),
+            ViaApp(3, "esteira:autorizada", Juan, adicionada: false), ViaApp(4, "esteira:autorizada", Juan)));
+
+        var reaplicada = Autorizacao(
+            ViaApp(1, "status:ready", Juan), ViaApp(2, "esteira:autorizada", Juan),
+            ViaApp(3, "status:ready", Juan, adicionada: false), Direto(4, "status:ready", Juan),
+            ViaApp(5, "esteira:autorizada", Juan, adicionada: false), Direto(6, "esteira:autorizada", Juan));
+        Assert.Equal([Juan], reaplicada.Autorizadores);
+        Assert.Null(reaplicada.Recusa);
+
+        // Removida por último (por qualquer caminho): não autoriza.
+        Assert.Equal((null, MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano), Autorizacao(
+            Direto(1, "status:ready", Juan), Direto(2, "esteira:autorizada", Juan),
+            Direto(3, "esteira:autorizada", Juan, adicionada: false)));
+    }
+
+    [Fact]
+    public void EventoDeLabelSoTemAppDelegadaQuandoAProvenienciaEViaGitHubApp()
+    {
+        var agora = DateTimeOffset.UnixEpoch;
+        Assert.Throws<ArgumentException>(() =>
+            new EventoDeLabelDto(1, "status:ready", true, Juan, agora, ProvenienciaDoEvento.ViaGitHubApp));
+        Assert.Throws<ArgumentException>(() =>
+            new EventoDeLabelDto(1, "status:ready", true, Juan, agora, ProvenienciaDoEvento.Direta, AppConector));
+        Assert.Throws<ArgumentException>(() =>
+            new EventoDeLabelDto(1, "status:ready", true, Juan, agora, ProvenienciaDoEvento.Indeterminada, AppConector));
+        Assert.ThrowsAny<ArgumentException>(() =>
+            new EventoDeLabelDto(1, "status:ready", true, Juan, agora, ProvenienciaDoEvento.ViaGitHubApp, 0));
+        Assert.ThrowsAny<ArgumentException>(() =>
+            new EventoDeLabelDto(1, "status:ready", true, Juan, agora, (ProvenienciaDoEvento)7));
+        Assert.Equal(ProvenienciaDoEvento.Indeterminada, default(ProvenienciaDoEvento));
+        Assert.Equal(AppConector,
+            new EventoDeLabelDto(1, "status:ready", true, Juan, agora, ProvenienciaDoEvento.ViaGitHubApp, AppConector).IdDaAppDelegada);
     }
 
     // ---- contratos ----

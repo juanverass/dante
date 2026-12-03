@@ -134,9 +134,12 @@ public sealed class PlanoDaEsteiraAppService(
                 $"O SHA base mudou: o plano anterior viu {Curto(esperado.Trim())}, o GitHub mostra agora " +
                 $"{identidade.ShaDaBase} em {identidade.BranchDaBase}. Refaça o plano sobre a base nova.");
         var autores = string.Join(", ", candidata.AutorizadaPor.Select(u => $"{u.Login} ({u.Id})"));
+        // #371 (AD-91): a label só seleciona. O texto diz o que ela prova e o que não prova.
         return new(gate, SituacaoDoGateDaEsteira.Satisfeito,
-            $"{politica}: Issue #{identidade.Numero} (ID {identidade.IdDaIssue}) autorizada por {autores}, sobre " +
-            $"{identidade.BranchDaBase} em {identidade.ShaDaBase}.");
+            $"{politica}: Issue #{identidade.Numero} (ID {identidade.IdDaIssue}) com as labels de autorização aplicadas " +
+            $"por {autores}, sem GitHub App delegada, sobre {identidade.BranchDaBase} em {identidade.ShaDaBase}. A label " +
+            "não prova ação manual (interface, CLI gh, OAuth ou token pessoal da mesma conta chegam iguais): a " +
+            "autorização humana verificável da execução é a aprovação do claim pelo dono no gateway (AD-72).");
     }
 
     private static GateDaEsteiraDto Falha(GateDaEsteira gate, SelecaoDeCandidatasDto lida)

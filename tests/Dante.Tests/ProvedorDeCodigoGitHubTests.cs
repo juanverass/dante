@@ -250,6 +250,85 @@ public sealed class ProvedorDeCodigoGitHubTests : IDisposable
         Assert.Equal([new ExclusaoDaCandidataDto(5, MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano)], resultado.Excluidas);
     }
 
+    // #371: o mesmo autorizador, mas pela GitHub App que age em nome dele (como na #370), ou sem o campo que diz se houve
+    // App, não autoriza. O motivo distingue os dois casos.
+    [Theory]
+    [InlineData("pronta-via-app", nameof(MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp))]
+    [InlineData("autorizada-via-app", nameof(MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp))]
+    [InlineData("reaplicada-via-app", nameof(MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp))]
+    [InlineData("autorizada-sem-proveniencia", nameof(MotivoDaExclusaoDaCandidata.ProvenienciaDaAutorizacaoIndeterminada))]
+    [InlineData("outro-via-app", nameof(MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano))]
+    public async Task AutorizacaoDelegadaPorGitHubAppOuSemProvenienciaNaoAutoriza(string caso, string motivo)
+    {
+        Politica();
+        Repositorio();
+        github.Em(Listagem, Ok(Lista(Issue(5))));
+        github.Em($"{Raiz}/issues/5", Ok(Issue(5)));
+        var eventos = caso switch
+        {
+            "pronta-via-app" => new JsonArray(Evento(1, "labeled", "status:ready", Juan, via: "app"),
+                Evento(2, "labeled", "esteira:autorizada", Juan)),
+            "autorizada-via-app" => new JsonArray(Evento(1, "labeled", "status:ready", Juan, via: "app"),
+                Evento(2, "labeled", "esteira:autorizada", Juan, via: "app")),
+            "reaplicada-via-app" => new JsonArray(Evento(1, "labeled", "status:ready", Juan),
+                Evento(2, "labeled", "esteira:autorizada", Juan), Evento(3, "unlabeled", "esteira:autorizada", Juan, via: "app"),
+                Evento(4, "labeled", "esteira:autorizada", Juan, via: "app")),
+            "autorizada-sem-proveniencia" => new JsonArray(Evento(1, "labeled", "status:ready", Juan),
+                Evento(2, "labeled", "esteira:autorizada", Juan, via: "ausente")),
+            _ => new JsonArray(Evento(1, "labeled", "status:ready", Juan), Evento(2, "labeled", "esteira:autorizada", Outro, via: "app"))
+        };
+        github.Em($"{Raiz}/issues/5/events?per_page=100&page=1", Ok(eventos));
+
+        var resultado = await Selecao().SelecionarAsync("@app");
+
+        Assert.Equal(SituacaoDaSelecao.Concluida, resultado.Situacao);
+        Assert.Empty(resultado.Candidatas);
+        Assert.Null(resultado.Proxima);
+        Assert.Equal([new ExclusaoDaCandidataDto(5, Enum.Parse<MotivoDaExclusaoDaCandidata>(motivo))], resultado.Excluidas);
+    }
+
+    // A App pode ter aplicado antes; vale a última aplicação, feita sem App pelo autorizador.
+    [Fact]
+    public async Task ReaplicacaoSemAppPeloAutorizadorDepoisDaAppAutoriza()
+    {
+        Politica();
+        Repositorio();
+        github.Em(Listagem, Ok(Lista(Issue(5))));
+        github.Em($"{Raiz}/issues/5", Ok(Issue(5)));
+        github.Em($"{Raiz}/issues/5/events?per_page=100&page=1", Ok(new JsonArray(
+            Evento(1, "labeled", "status:ready", Juan, via: "app"), Evento(2, "labeled", "esteira:autorizada", Juan, via: "app"),
+            Evento(3, "unlabeled", "status:ready", Juan, via: "app"), Evento(4, "labeled", "status:ready", Juan),
+            Evento(5, "unlabeled", "esteira:autorizada", Juan), Evento(6, "labeled", "esteira:autorizada", Juan),
+            Evento(7, "assigned", null, Outro, via: "app"))));
+
+        var resultado = await Selecao().SelecionarAsync("@app");
+
+        Assert.Equal(SituacaoDaSelecao.Concluida, resultado.Situacao);
+        Assert.Equal([Juan], Assert.IsType<CandidataDaEsteiraDto>(resultado.Proxima).AutorizadaPor.Select(a => a.Id));
+        Assert.Empty(resultado.Excluidas);
+    }
+
+    // O GitHub só devolve objeto (com ID) ou null nesse campo: outro formato num evento de label é resposta incoerente e
+    // falha a seleção inteira, nunca vira ação direta.
+    [Theory]
+    [InlineData("texto")]
+    [InlineData("app-sem-id")]
+    public async Task ProvenienciaEmFormatoInesperadoFalhaASelecao(string via)
+    {
+        Politica();
+        Repositorio();
+        github.Em(Listagem, Ok(Lista(Issue(5))));
+        github.Em($"{Raiz}/issues/5", Ok(Issue(5)));
+        github.Em($"{Raiz}/issues/5/events?per_page=100&page=1", Ok(new JsonArray(
+            Evento(1, "labeled", "status:ready", Juan), Evento(2, "labeled", "esteira:autorizada", Juan, via: via))));
+
+        var resultado = await Selecao().SelecionarAsync("@app");
+
+        Assert.Equal((SituacaoDaSelecao.Falhou, MotivoDaFalhaDeCodigo.Inconsistente), (resultado.Situacao, resultado.MotivoDaFalha));
+        Assert.Empty(resultado.Candidatas);
+        Assert.Null(resultado.Proxima);
+    }
+
     [Fact]
     public async Task HistoricoIncompletoDeixaASelecaoIncompletaSemProxima()
     {
@@ -907,14 +986,36 @@ public sealed class ProvedorDeCodigoGitHubTests : IDisposable
         Evento(3, "labeled", "status:ready", Juan), Evento(4, "labeled", "esteira:autorizada", Juan),
         Evento(5, "assigned", null, Outro));
 
-    private static JsonObject Evento(long id, string evento, string? label, long? ator, string tipo = "User", string? login = null) => new()
+    // via (#371): "direta" declara performed_via_github_app nulo, como o GitHub faz sem App; "app" é o conector que agiu
+    // na #370 em nome do ator; "ausente" omite a chave; os demais são formatos que o GitHub não devolve.
+    private static JsonObject Evento(long id, string evento, string? label, long? ator, string tipo = "User", string? login = null,
+        string via = "direta")
     {
-        ["id"] = id,
-        ["event"] = evento,
-        ["actor"] = ator is { } conta ? Usuario(conta, tipo, login) : null,
-        ["label"] = label is null ? null : new JsonObject { ["name"] = label, ["color"] = "fff" },
-        ["created_at"] = Agora.AddDays(-10).AddMinutes(id).ToString("O")
-    };
+        var objeto = new JsonObject
+        {
+            ["id"] = id,
+            ["event"] = evento,
+            ["actor"] = ator is { } conta ? Usuario(conta, tipo, login) : null,
+            ["label"] = label is null ? null : new JsonObject { ["name"] = label, ["color"] = "fff" },
+            ["created_at"] = Agora.AddDays(-10).AddMinutes(id).ToString("O")
+        };
+        switch (via)
+        {
+            case "direta": objeto["performed_via_github_app"] = null; break;
+            case "app":
+                objeto["performed_via_github_app"] = new JsonObject
+                {
+                    ["id"] = 1144995, ["slug"] = "chatgpt-codex-connector", ["name"] = "ChatGPT Codex Connector"
+                };
+                break;
+            case "app-sem-id": objeto["performed_via_github_app"] = new JsonObject { ["slug"] = "conector" }; break;
+            case "texto": objeto["performed_via_github_app"] = "chatgpt-codex-connector"; break;
+            case "ausente": break;
+            default: throw new ArgumentOutOfRangeException(nameof(via));
+        }
+
+        return objeto;
+    }
 
     private static JsonObject Usuario(long id, string tipo = "User", string? login = null) =>
         new() { ["id"] = id, ["login"] = login ?? $"conta{id}", ["type"] = tipo };

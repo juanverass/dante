@@ -1446,6 +1446,10 @@ Primeiro incremento da integração GitHub da Epic #334, **sem ativação**
   Ela exige sempre `status:ready` e `esteira:autorizada`, bloqueia `type:epic` e lista os autorizadores humanos por ID;
 - a seleção (`SelecaoDeCandidatasAppService`) relê cada Issue em ordem crescente e confere labels, exatamente uma
   `status:*`, dependências pela gramática fechada, autorização humana pelo histórico e dependências concluídas.
+  Desde a #371 (AD-91), a última aplicação de cada label de autorização também tem de ser sem GitHub App delegada
+  (`performed_via_github_app` nulo; App → `AutorizacaoDelegadaPorApp`, campo ausente →
+  `ProvenienciaDaAutorizacaoIndeterminada`). A label só seleciona: a autorização humana verificável da execução é a
+  aprovação do claim no gateway da AD-72.
   Qualquer falha encerra a seleção inteira, e só a `Concluida` tem próxima candidata, com identidade imutável
   (repositório, Issue, base SHA lida no GitHub, versão e hash da política);
 - não faz claim, comentário, mudança de label nem inicia agente.

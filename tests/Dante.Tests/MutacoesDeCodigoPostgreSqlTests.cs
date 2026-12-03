@@ -78,6 +78,7 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests : IDisposable
     [InlineData("politica", ResultadoDaExecucaoDeAcao.PayloadAlterado)]
     [InlineData("issue_id", ResultadoDaExecucaoDeAcao.PayloadAlterado)]
     [InlineData("autorizacao_removida", ResultadoDaExecucaoDeAcao.Revogada)]
+    [InlineData("autorizacao_reaplicada_via_app", ResultadoDaExecucaoDeAcao.Revogada)]
     [InlineData("dependencia_reaberta", ResultadoDaExecucaoDeAcao.Revogada)]
     [InlineData("ja_em_andamento", ResultadoDaExecucaoDeAcao.Revogada)]
     public async Task FatoAlteradoDepoisDaAprovacaoCancelaSemEscrever(string mudanca, ResultadoDaExecucaoDeAcao esperado)
@@ -99,6 +100,13 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests : IDisposable
                 github.Issues[7].Eventos.Add(GitHubSimulado.Evento(9, "unlabeled", "esteira:autorizada", GitHubSimulado.Autorizador));
                 github.Issues[7].Labels.Remove("esteira:autorizada");
                 break;
+            case "autorizacao_reaplicada_via_app":
+                // #371: a label continua lá, mas a última aplicação foi da App do conector em nome do autorizador.
+                github.Issues[7].Eventos.Add(GitHubSimulado.Evento(9, "unlabeled", "esteira:autorizada", GitHubSimulado.Autorizador,
+                    viaApp: true));
+                github.Issues[7].Eventos.Add(GitHubSimulado.Evento(10, "labeled", "esteira:autorizada", GitHubSimulado.Autorizador,
+                    viaApp: true));
+                break;
             case "dependencia_reaberta": github.Issues[3].Estado = "open"; break;
             default:
                 github.Issues[7].Labels.Remove("status:ready");
@@ -109,6 +117,27 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests : IDisposable
         var execucao = (await Mutacoes(provider, m => m.ExecutarAprovadaAsync(DonoDaRaiz, aprovacao.Id)))!;
         Assert.Equal(esperado, execucao.Resultado);
         Assert.Equal(EstadoDaAprovacaoDeAcao.Cancelada, execucao.Aprovacao!.Estado);
+        Assert.Empty(github.Escritas);
+        Assert.DoesNotContain(github.Emissoes, e => e["permissions"]!.ToJsonString().Contains("write"));
+    }
+
+    // #371: a Issue autorizada só pela App que age em nome do autorizador não é candidata: o claim nem chega a ser pedido.
+    [PostgreSqlFact]
+    public async Task IssueAutorizadaPorGitHubAppDelegadaNaoGeraPedidoDeClaim()
+    {
+        github.Issues[7] = new GitHubSimulado.IssueSimulada(7);
+        github.Issues[7].Eventos = new JsonArray(
+            GitHubSimulado.Evento(3, "labeled", "status:ready", GitHubSimulado.Autorizador, viaApp: true),
+            GitHubSimulado.Evento(4, "labeled", "esteira:autorizada", GitHubSimulado.Autorizador, viaApp: true));
+        await using var banco = await FilaAsync();
+        await using var provider = Provider(banco);
+        var raiz = (await CriarAsync(provider, "raiz:" + Guid.NewGuid())).Execucao;
+
+        var recusa = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Mutacoes(provider, m => m.SolicitarReivindicacaoAsync(DonoDaRaiz, raiz.Id, "@app", 7)));
+
+        Assert.Contains(nameof(MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp), recusa.Message);
+        Assert.Contains("nada foi pedido", recusa.Message);
         Assert.Empty(github.Escritas);
         Assert.DoesNotContain(github.Emissoes, e => e["permissions"]!.ToJsonString().Contains("write"));
     }
