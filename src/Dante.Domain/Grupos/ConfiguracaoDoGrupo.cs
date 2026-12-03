@@ -92,6 +92,35 @@ public sealed class ConfiguracaoDoGrupo
         return null;
     }
 
+    // Independência da revisão (#374): no Roteiro, o agente de um papel que revisa nunca é o agente de um papel que
+    // escreve (implementar, corrigir ou implementador da continuidade), qualquer que seja o nome dos papéis e a escrita
+    // de cada um no grupo. A identidade é o IdAgente: o handle é só como a interface informa um agente registrado, e um
+    // agente tem um handle só. Não é conferida no construtor porque ele também reconstrói cada versão gravada
+    // (VersaoDoGrupo.Configuracao): uma versão salva antes da regra continua íntegra, e é a Application que recusa
+    // salvá-la, ativá-la ou resolvê-la para uma execução. Devolve o primeiro conflito, em ordem de roteiro e de papel.
+    public (string PapelQueRevisa, string PapelQueEscreve)? ConflitoDeIndependencia()
+    {
+        if (Modo != ModoDeCoordenacao.Roteiro) return null;
+        foreach (var passo in Roteiro)
+        {
+            if (passo.Tipo != TipoDePassoDoRoteiro.Revisar || DoPapel(Participantes, passo.Papel) is not { } revisor)
+                continue;
+            foreach (var participante in Participantes)
+                if (participante.Papel != revisor.Papel && participante.IdAgente == revisor.IdAgente &&
+                    EscreveNoRoteiro(participante.Papel))
+                    return (revisor.Papel, participante.Papel);
+        }
+        return null;
+    }
+
+    private bool EscreveNoRoteiro(string papel)
+    {
+        if (Continuidade?.Implementa(papel) == true) return true;
+        foreach (var passo in Roteiro)
+            if (passo.Escreve && passo.Papel == papel) return true;
+        return false;
+    }
+
     public static bool PapelValido(string? papel) => papel is not null && FormatoDoPapel.IsMatch(papel);
 
     public string JsonCanonico()

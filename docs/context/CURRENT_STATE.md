@@ -805,7 +805,8 @@ participantes (agente registrado, papel, responsabilidades, escrita), roteiro de
 corrigir opcional, aprovação humana), política (rodadas de correção, paralelismo 1, repositórios, duração) e hash
 SHA-256 canônico, no schema `orquestracao` (migration `GruposDeAgentes`, triggers de imutabilidade). Participantes
 conferidos contra a versão atual de cada agente ao salvar, ativar e resolver: implementar/corrigir exigem Codex com
-escrita e `implementar`; revisar exige Codex sem escrita e `revisar`. Versão nova só vale depois de `/grupo ativar
+escrita e `implementar`; revisar exige Codex sem escrita e `revisar`; e o agente que revisa nunca é o mesmo de um papel
+que escreve (implementar, corrigir ou continuidade), conferido pelo `IdAgente` e não pelo papel (#374). Versão nova só vale depois de `/grupo ativar
 <nome> v<N> <hash>`, decisão humana gravada com o hash aprovado e conferida pelo banco. Telegram: `/grupos`,
 `/grupo criar|ver|editar|ativar|descricao|desativar|reativar|arquivar`. Ainda não há execução de grupo: o roteiro, o
 gate final e o `dante_coordenacao` vêm nas próximas entregas da #308. Exige banco e `Orquestracao:Habilitada`;
