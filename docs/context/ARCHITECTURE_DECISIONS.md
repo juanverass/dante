@@ -4556,7 +4556,8 @@ Alternativas descartadas:
 
 Consequências:
 - o plano lê a cota dos drivers do grupo, o que em produção abre o processo efêmero da CLI usado pela AD-31/AD-84 (sem
-  sessão, turno nem custo de modelo); nenhum processo de agente é lançado;
+  sessão, turno nem custo de modelo); nenhum processo de agente é lançado. **Refinado pela AD-92:** só quando (a) e (b)
+  não bloqueiam;
 - o plano reflete o banco do processo que o monta: os grupos e agentes precisam estar no banco desse Worker;
 - uma política de outro repositório é lida (versão e hash), e a recusa aparece no gate (a), com o (b) indeterminado,
   porque a seleção a confere depois de ler a política;
@@ -4985,3 +4986,50 @@ Contratos/MotivoDaExclusaoDaCandidata, CasosDeUso/ElegibilidadeDaIssue, SelecaoD
 PlanoDaEsteiraAppService}.cs`, `src/Dante.Infrastructure/IntegracaoDeCodigo/MapeamentoDeCodigoDoGitHub.cs`.
 Testes: `IntegracaoDeCodigoTests`, `ProvedorDeCodigoGitHubTests`, `PlanoDaEsteiraPostgreSqlTests`,
 `MutacoesDeCodigoPostgreSqlTests`.
+
+## AD-92 — Plano Sombra só lê cota de Issue que (a) e (b) deixam executar; veredito do revisor sem concessão na versão (#369)
+
+Status: **vigente como código, sem ativação** (achado da E4.5 da #369). Refina a AD-85 (leitura de cota do plano) e
+registra, sem mudar código, o mínimo privilégio do revisor da AD-69. Não muda serviço, banco, migration, cadastro nem a
+forma do JSON v1 do plano.
+
+Contexto: com o grupo `engenharia` ativo no laboratório, o plano resolvia o grupo e lia a cota de quem implementaria e
+revisaria **antes** de olhar o resultado dos gates (a) e (b). Na WebApi a leitura real é o `codex app-server` (AD-31):
+uma consulta à #370, que o gate (b) já exclui por `AutorizacaoDelegadaPorApp` (AD-91), iniciaria um processo de agente
+sem nenhum proveito, porque o plano sairia `Bloqueado` de qualquer jeito. Na mesma etapa ficou a dúvida se o revisor
+cadastrado (`ferramentas: []`) conseguiria entregar o veredito pelo `dante_coordenacao`.
+
+Decisão:
+* **Cota só para Issue executável em (a) e (b).** O `PlanoDaEsteiraAppService` avalia (a) e (b) antes dos agentes. Se
+  um deles bloqueia (`Bloqueado`, `NaoConfigurado` ou `Indeterminado`), o grupo continua resolvido pelo banco (leitura,
+  sem processo) e as recusas de estrutura continuam avaliadas (papel, escrita, confinamento, independência), mas
+  nenhuma cota é lida: cada driver recebe uma leitura `Indeterminada` com o motivo "cota não lida, porque o gate (b) já
+  impede a execução da Issue; nenhum processo de agente foi iniciado". (c) e (d) saem `Indeterminado` (fail-closed:
+  nunca `Satisfeito` nem `Pendente` sem cota) e passam a constar dos bloqueadores, ao lado de (b).
+* **O revisor não recebe concessão de `Coordenacao`.** O canal de veredito já é do executor (AD-69, #308): só a sessão
+  de revisão confinada (Codex, `plan`, `LeituraConfinada` e o escopo da revisão fixado pelo orquestrador) recebe o
+  `dante_coordenacao`, no perfil `revisao` (`estado_da_execucao`, leitura, e `entregar_resultado`, que grava o veredito
+  pela Application; nada pré-autorizado). Não depende de `Ferramentas` da versão. Conceder `Coordenacao` ao revisor não
+  amplia a revisão (mesmo canal, mesmo perfil), mas habilitaria o perfil `origem` (delegar) em sessões `plan` comuns se
+  a versão ganhasse `PodeConsultar`: é privilégio sem uso. O mínimo é `ferramentas: []`, como no laboratório.
+
+Alternativas descartadas:
+- `Pendente` em (c)/(d) quando (b) bloqueia: não bloquearia, e um gate de agentes "pendente" sem cota lida pareceria
+  avaliável; `Indeterminado` diz o que aconteceu e mantém o fail-closed;
+- não resolver o grupo quando (b) bloqueia: esconderia do dono recusas de estrutura do grupo que não custam processo;
+- uma chave de configuração para desligar a cota na WebApi: mais um estado operacional para errar, e impediria (c)/(d)
+  `Satisfeito` quando a Issue fosse elegível;
+- conceder `Coordenacao` na versão do revisor "para garantir": não é exigido pelo código e amplia o que a versão permite.
+
+Consequências:
+- a #370 e a #239 consultadas com `--grupo engenharia` não iniciam mais o `codex app-server`; uma Issue elegível em (a) e
+  (b) continua lendo a cota (uma vez por driver), e só com autorização operacional da leitura (D2 da #369);
+- o plano de uma Issue bloqueada em (b) lista `b, c, d` em `bloqueadores` (antes só `b`, com (c)(d) avaliados pela cota);
+  a situação e o código de saída não mudam (`Bloqueado`, 3), e o `HashDaIdentidade` não inclui cotas;
+- executar o roteiro real com o revisor do laboratório não exige nova versão do agente.
+
+Código: `src/Dante.Application/IntegracaoDeCodigo/PlanoDaEsteiraAppService.cs`. Testes: `PlanoDaEsteiraPostgreSqlTests`
+(`.SemProcesso`: o `UsageQuotaReader` da composição sobre um lançador que conta e recusa; bloqueado em (b) pelos
+motivos da seleção, sem candidata e sem App, nenhuma tentativa; Issue elegível, uma tentativa do `codex app-server` como
+controle positivo; recusa de estrutura visível sem leitura), `PlanoDaEsteiraPostgreSqlTests.Cli` e
+`CoordenacaoDoRoteiroTests.RevisorDaE45SemConcessaoRecebeSoOCanalDeRevisaoEConcederNaoAmplia`.

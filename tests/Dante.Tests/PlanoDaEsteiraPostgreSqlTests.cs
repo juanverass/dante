@@ -444,15 +444,16 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
 
     // ---- apoio ----
 
+    // cotaReal: mantém o UsageQuotaReader da composição (o da WebApi), que chega ao lançador falso (#369).
     private ServiceProvider Provider(Banco banco, ConfinamentoDeEscrita? confinamento = null, bool comApp = true,
-        bool comCi = true) =>
+        bool comCi = true, bool cotaReal = false) =>
         FilaDuravelPostgreSqlTests.Provider(banco.ConnectionString,
-            configurar: services => Substituir(services, confinamento, comApp, comCi));
+            configurar: services => Substituir(services, confinamento, comApp, comCi, cotaReal));
 
     // GitHub simulado com a App de leitura, cadastro e política do diretório do teste, CI sem rede, cotas, lançador e
     // catálogo falsos. Também usado pela composição da CLI (#361), sobre a mesma configuração do host.
     private void Substituir(IServiceCollection services, ConfinamentoDeEscrita? confinamento = null, bool comApp = true,
-        bool comCi = true)
+        bool comCi = true, bool cotaReal = false)
     {
         var catalogo = Path.Combine(diretorio, "repositories.json");
         File.WriteAllText(catalogo, JsonSerializer.Serialize(new object[]
@@ -474,7 +475,7 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
         services.AddSingleton<IProvedorDeCodigo>(new ProvedorDeCodigoGitHub(conexoes, cadastro, api,
             new TokensDeInstalacaoDoGitHubApp(http, TimeProvider.System), PoliticaDeLeituraDeCodigo.Padrao, TimeProvider.System));
         services.Replace(ServiceDescriptor.Singleton<IRepositoriosDeCi>(new RepositoriosDeCiFixos(comCi)));
-        services.Replace(ServiceDescriptor.Singleton<IUsageQuotaReader>(cotas));
+        if (!cotaReal) services.Replace(ServiceDescriptor.Singleton<IUsageQuotaReader>(cotas));
         services.Replace(ServiceDescriptor.Singleton<IInteractiveAgentProcessLauncher>(lancador));
         services.Replace(ServiceDescriptor.Singleton<IAgentModelCatalog>(new CatalogoDeModelosFixo()));
         services.Replace(ServiceDescriptor.Singleton(confinamento ?? ConfinamentoDeEscrita.Padrao));
@@ -552,15 +553,16 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
         Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(diretorio, "esteira", "app.json"))));
 
     // Nenhum efeito: o GitHub só recebeu leituras (e a troca do token de leitura), nenhum processo foi lançado e o banco
-    // está idêntico, linha a linha e sequência a sequência.
-    private async Task SemEfeitosAsync(Banco banco, string retrato)
+    // está idêntico, linha a linha e sequência a sequência. processos: tentativas esperadas no lançador falso (só o
+    // controle positivo da #369 espera alguma, sempre recusada).
+    private async Task SemEfeitosAsync(Banco banco, string retrato, int processos = 0)
     {
         Assert.Empty(github.Escritas);
         Assert.All(github.Requisicoes, r => Assert.True(r.Metodo == "GET" || r.Caminho.StartsWith("app/installations/", StringComparison.Ordinal),
             $"{r.Metodo} {r.Caminho}"));
         Assert.All(github.Emissoes, emissao => Assert.All(emissao["permissions"]!.AsObject(),
             permissao => Assert.Equal("read", permissao.Value!.GetValue<string>())));
-        Assert.Equal(0, lancador.Chamadas);
+        Assert.Equal(processos, lancador.Chamadas);
         Assert.Equal(retrato, await RetratoAsync(banco));
     }
 
@@ -633,11 +635,14 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
     {
         private int chamadas;
         public int Chamadas => Volatile.Read(ref chamadas);
+        // O que cada tentativa pediu (driver e argumentos), para distinguir a leitura de cota (app-server) de outro uso.
+        public System.Collections.Concurrent.ConcurrentQueue<string> Pedidos { get; } = new();
 
         public Task<InteractiveAgentProcess> StartAsync(AgentProcessRequest request, Func<string, string>? redactOutput = null,
             CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref chamadas);
+            Pedidos.Enqueue($"{request.Agent} {string.Join(' ', request.Arguments)}");
             throw new AgentProcessStartException("O plano Sombra não lança processos.");
         }
     }

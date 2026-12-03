@@ -181,6 +181,67 @@ public sealed class CoordenacaoDoRoteiroTests : IDisposable
         Assert.Equal(criados, drivers.Created.Count);
     }
 
+    // #369 (E4.5): o revisor cadastrado no laboratório (Codex, plan/plan, sem escrita, ferramentas: []) entrega o
+    // veredito pelo dante_coordenacao sem concessão na versão: o canal é aberto pelo executor só para a sessão de revisão
+    // confinada, no perfil revisao (estado_da_execucao e entregar_resultado, nada pré-autorizado). Conceder Coordenacao
+    // (ou Brain) à versão não amplia a revisão: mesmo canal, mesmo perfil, nenhum outro servidor. Sem escopo da revisão
+    // ou fora de plan, nenhum canal; o implementador de escrita confinada nunca recebe perfil de coordenação.
+    [Fact]
+    public async Task RevisorDaE45SemConcessaoRecebeSoOCanalDeRevisaoEConcederNaoAmplia()
+    {
+        var escopo = new EscopoDaRevisaoDto(Guid.NewGuid(), "E9", Guid.NewGuid(), 0, Hash);
+        var contexto = JobExecutionContext.Repository("@dante", "/wt/dante/E9");
+        AgenteDaSessao Revisor(params FerramentaDoDante[] ferramentas) => new("codex-revisor", new VersaoDoAgenteDto
+        {
+            Id = Guid.NewGuid(), Numero = 1,
+            Configuracao = new ConfiguracaoDoAgente(AgentKind.Codex, AgentPermissionProfile.Plan, AgentPermissionProfile.Plan,
+                false, capacidades: [CapacidadeDoAgente.Revisar], repositorios: ["@dante"], ferramentas: ferramentas),
+            HashDaConfiguracao = Hash
+        })
+        {
+            TetoDaExecucao = AgentPermissionProfile.Plan, LeituraConfinada = true, EscopoDaRevisao = escopo
+        };
+
+        Assert.Equal(["estado_da_execucao", "entregar_resultado"],
+            ServidorMcpDeCoordenacao.Catalogo(PerfilDeCoordenacao.Revisao).Select(f => f.Nome));
+        Assert.Equal(["estado_da_execucao"], ServidorMcpDeCoordenacao.FerramentasDeLeitura);
+        Assert.Empty(ServidorMcpDeCoordenacao.PreAutorizadas(PerfilDeCoordenacao.Revisao));
+
+        var drivers = new FakeSessionDriverFactory();
+        await using var sessoes = new SessionRegistry(drivers, NullLogger<SessionRegistry>.Instance,
+            toolServers: new ServidoresFixos());
+        var usuario = 1L;
+        foreach (var ferramentas in new[] { Array.Empty<FerramentaDoDante>(), [FerramentaDoDante.Coordenacao, FerramentaDoDante.Brain] })
+        {
+            var pedido = new SessionStartRequest(usuario++, AgentKind.Codex, contexto, Profile: AgentPermissionProfile.Plan,
+                RegisteredAgent: Revisor(ferramentas), Observer: new ObservadorNulo());
+            Assert.Equal(PerfilDeCoordenacao.Revisao, FerramentasDeCoordenacao.Perfil(pedido));
+            var iniciada = await sessoes.StartAsync(pedido);
+            Assert.True(iniciada.Accepted, iniciada.Error);
+            var opcoes = drivers.Created[^1].StartOptions!;
+            Assert.True(opcoes.LeituraConfinada);
+            Assert.Equal([ServidorMcpDeCoordenacao.Nome], (opcoes.ToolServers ?? []).Select(s => s.Name));
+        }
+
+        // Sem o escopo que só o executor fixa, ou num modo de escrita, a mesma versão não tem canal de coordenação.
+        Assert.Null(FerramentasDeCoordenacao.Perfil(new SessionStartRequest(9, AgentKind.Codex, contexto,
+            Profile: AgentPermissionProfile.Plan, RegisteredAgent: Revisor() with { EscopoDaRevisao = null })));
+        Assert.Null(FerramentasDeCoordenacao.Perfil(new SessionStartRequest(9, AgentKind.Codex, contexto,
+            Profile: AgentPermissionProfile.Plan, RegisteredAgent: Revisor() with { LeituraConfinada = false })));
+        // O implementador da E4.5 (Codex, manual, escrita confinada) nunca recebe perfil de coordenação.
+        var implementador = new AgenteDaSessao("codex-implementador", new VersaoDoAgenteDto
+        {
+            Id = Guid.NewGuid(), Numero = 1,
+            Configuracao = new ConfiguracaoDoAgente(AgentKind.Codex, AgentPermissionProfile.Manual,
+                AgentPermissionProfile.Manual, true, capacidades: [CapacidadeDoAgente.Implementar], repositorios: ["@dante"],
+                ferramentas: []),
+            HashDaConfiguracao = Hash
+        }) { TetoDaExecucao = AgentPermissionProfile.Manual, EscritaConfinada = true };
+        foreach (var perfil in new[] { AgentPermissionProfile.Manual, AgentPermissionProfile.Plan })
+            Assert.Null(FerramentasDeCoordenacao.Perfil(new SessionStartRequest(9, AgentKind.Codex, contexto,
+                Profile: perfil, RegisteredAgent: implementador, Observer: new ObservadorNulo())));
+    }
+
     // Review do PR #317: a revisão confinada lê só a worktree, o mínimo de runtime e o diretório do Codex, por um perfil
     // de permissões imposto pelo sandbox do SO; ferramentas que agem fora do sandbox ficam desligadas; a política nunca
     // escala o sandbox. Só começa quando o thread/start confirma o perfil ativo, a política, o cwd e a ausência de rede.

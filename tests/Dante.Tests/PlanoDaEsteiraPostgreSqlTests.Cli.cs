@@ -64,7 +64,8 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests
             "--sha", OutraBase, "--json");
         Assert.Equal(CodigosDeSaida.PlanoBloqueado, outro.Codigo);
         using var bloqueado = JsonDocument.Parse(outro.Saida);
-        Assert.Equal(["b"], bloqueado.RootElement.GetProperty("bloqueadores").EnumerateArray().Select(e => e.GetString()));
+        // #369: com (b) bloqueado a cota não é lida, e (c)(d) ficam Indeterminado (fail-closed).
+        Assert.Equal(["b", "c", "d"], bloqueado.RootElement.GetProperty("bloqueadores").EnumerateArray().Select(e => e.GetString()));
         Assert.Contains("O SHA base mudou", bloqueado.RootElement.GetProperty("gates")[1].GetProperty("motivo").GetString());
 
         await SemEfeitosAsync(banco, retrato);
@@ -140,7 +141,7 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests
                 documento.RootElement.GetProperty("hashDaIdentidade").GetString());
         Assert.Equal(CodigosDeSaida.PlanoBloqueado, bloqueado.Codigo);
         using (var documento = JsonDocument.Parse(bloqueado.Saida))
-            Assert.Equal(["b"], documento.RootElement.GetProperty("bloqueadores").EnumerateArray().Select(e => e.GetString()!));
+            Assert.Equal(["b", "c", "d"], documento.RootElement.GetProperty("bloqueadores").EnumerateArray().Select(e => e.GetString()!));
 
         await SemEfeitosAsync(banco, retrato);
     }

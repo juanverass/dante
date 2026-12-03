@@ -1525,10 +1525,14 @@ Primeiro ensaio integrado da Epic #334, **sem efeitos**, consultável pela CLI e
   `HashDaIdentidade`;
 - situação `Bloqueado` ou `AguardandoAutorizacaoHumana`, nunca "executável"; CI, mutações, proteção do push e ativação
   ficam sempre `Pendente`; falta de App, política, banco, grupo, conexão ou cota dá `NaoConfigurado`/`Indeterminado`;
+- a cota (o `codex app-server` na WebApi) só é lida quando (a) e (b) não bloqueiam (AD-92, #369): Issue inelegível
+  deixa (c)(d) `Indeterminado` "cota não lida", sem processo; o revisor entrega o veredito pelo canal de revisão do
+  executor, sem concessão de `Coordenacao` na versão;
 - nada é gravado, pedido ou lançado: nem claim, label, comentário, push, PR, execução, worktree, processo de agente,
   token de escrita, workflow ou configuração.
 
-Testes: `PlanoDaEsteiraPostgreSqlTests` (21 casos: candidata válida, nenhuma Issue, labels/autorização ausentes,
+Testes: `PlanoDaEsteiraPostgreSqlTests` (21 casos da #359 e, da #369, a ausência de tentativa de processo com o
+leitor de cota real nos bloqueios de (a)/(b) e o controle positivo da Issue elegível: candidata válida, nenhuma Issue, labels/autorização ausentes,
 dependência pendente, política inválida, App ausente, cota que falha, Claude e Codex saturados, sandbox sem
 autorização, revisão indisponível, SHA base modificado, consulta repetida e reinício, composição sem banco; em todos,
 nenhuma escrita no GitHub, banco idêntico e nenhum processo lançado).
