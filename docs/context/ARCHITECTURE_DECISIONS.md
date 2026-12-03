@@ -2775,6 +2775,25 @@ Testes: `GruposDominioTests`, `CadastroDeGruposAppServiceTests`, `GruposDeAgente
 `CoordenacaoDoRoteiroTests`, `RoteiroPelaFilaEndToEndTests` e a evidência opt-in
 `LiveCodexSandboxEvidenceTests.RevisaoConfinadaDoCodexSoLeEEntregaOVereditoPeloCoordenacao` (`DANTE_LIVE_CODEX_SANDBOX=1`).
 
+**Complemento (#374) — independência da revisão pela identidade do agente.** No Roteiro, o agente de um papel que
+revisa nunca é o agente de um papel que escreve (implementar, corrigir ou implementador da continuidade), qualquer que
+seja o nome dos papéis e a escrita do papel no grupo. Antes, o domínio só proibia escrita no papel que revisa, e o mesmo
+agente podia ocupar `dev` e `rev`; o gate (d) do plano Sombra (AD-85) já recusava esse grupo, mas o cadastro (Telegram e
+CLI) o aceitava e ativava. A identidade canônica é o `IdAgente`: o handle é só como a interface informa um agente
+registrado (um agente tem um handle, nunca reutilizado; embutidos não entram em grupos).
+- A regra é do domínio (`ConfiguracaoDoGrupo.ConflitoDeIndependencia`, laços sem closure) e a Application a aplica em
+  `ConferirParticipantes`, o mesmo ponto das conferências de capacidade e confinamento: ao **criar**, **editar**,
+  **ativar** e **resolver para execução**, depois delas, com a mensagem "implementador e revisor precisam ser agentes
+  distintos". Nenhuma interface (Telegram, CLI) tem regra própria.
+- **Não** é conferida no construtor de `ConfiguracaoDoGrupo`, que também reconstrói cada versão gravada
+  (`VersaoDoGrupo.Configuracao`): uma versão salva antes da regra continua íntegra, com o mesmo hash e legível. Ela só
+  deixa de ser ativada e, já ativa, de ser resolvida (`ParticipanteInvalido`; no plano, (c) e (d) `Bloqueado`). Nenhum
+  dado é alterado nem migrado. No homelab não há grupos gravados (o banco canônico não tem o schema `orquestracao`).
+- Descartado: validar na interface (duplicaria regra), comparar handles (o `IdAgente` é a identidade gravada) e
+  invalidar versões antigas no construtor (marcaria como adulterada uma versão íntegra).
+- Testes: `IndependenciaDaRevisaoTests`, `TelegramAgentesTests.GrupoPeloTelegramRecusaOMesmoAgenteComoImplementadorERevisor`,
+  `PlanoDaEsteiraPostgreSqlTests.Independencia`.
+
 ## AD-70 — Delegação rastreada entre execuções, com contratos tipados e hierarquia no ledger (#309)
 
 Status: vigente no domínio e na persistência (PR 1 da #309), na Application, fila e executor (PR 2 da #309) e nas
