@@ -231,6 +231,10 @@ Detalhes de uso: [README](../../README.md).
   `CadastroLocal:Autores` presente em `Telegram:AllowedUserIds`, sem migrar, com auditoria local `cli-local` (700/600)
   e recusa do domínio no código 7. Testado com PostgreSQL 17 descartável; **não executado em banco real ou
   laboratório** e a CLI não foi publicada no homelab. O mesmo agente como implementador e revisor é recusado pelo domínio (#374) e sai 7 sem gravar;
+- migração da orquestração com destino confirmado (#369, AD-90): `--orquestracao migrate` exige `--destino`,
+  `--usuario` e `--cluster`, conexão só pelo ambiente e sem `PG*`, recusa a porta 5432 e confere database, usuário e
+  `cluster_name` na mesma sessão que migra, antes de qualquer DDL (código 2 na recusa). A forma sem argumentos deixou de
+  migrar. Testado com PostgreSQL 17 descartável; **nenhuma migration real executada** (nem no laboratório);
 - CI no GitHub só por disparo manual (`dante-ci.yml`, `workflow_dispatch`, #337): runner self-hosted persistente do
   homelab, checkout com histórico completo e PostgreSQL 17 descartável do próprio job
   (`.github/scripts/postgres-efemero.sh`, binários pgdg fixados, sem Docker nem root); não roda em PR até o runner ser

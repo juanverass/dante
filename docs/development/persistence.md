@@ -93,11 +93,19 @@ conflitos como o `UnitOfWork` do Brain.
 dotnet ef migrations add NomeDaMudanca --project src/Dante.Infrastructure --context OrquestracaoDbContext \
   --output-dir Data/Orquestracao/Migrations
 dotnet ef migrations has-pending-model-changes --project src/Dante.Infrastructure --context OrquestracaoDbContext
-dotnet run --project src/Dante.Worker -- --orquestracao migrate
+# ConnectionStrings__Dante só no ambiente do processo, sem variáveis PG*; destino confirmado (#369, AD-90)
+dotnet run --project src/Dante.Worker -- --orquestracao migrate \
+  --destino <host>:<porta>/<database> --usuario <papel> --cluster <cluster_name do servidor>
 ```
 
-`--brain migrate` nunca toca o schema `orquestracao`, e `--orquestracao migrate` nunca toca o Brain. Aplicar no
-banco canônico do homelab é passo operacional com autorização própria. `LedgerDeExecucoesPostgreSqlTests` cobre
+`--brain migrate` nunca toca o schema `orquestracao`, e `--orquestracao migrate` nunca toca o Brain. O
+`--orquestracao migrate` passa por uma barreira fail-closed (AD-90): sem a confirmação completa sai com o código 2 sem
+conectar; a conexão tem de vir só do ambiente, com host TCP único, `Port`, `Database` e `Username` explícitos, sem
+`Options` e iguais aos confirmados; e, na mesma sessão que aplica as migrations, `current_database`, `session_user`,
+`current_user` e o `cluster_name` do servidor têm de conferir antes de qualquer DDL. A porta 5432 é recusada nesta
+versão, então aplicar no banco canônico do homelab exige decisão própria além da autorização operacional. Testes de
+suíte migram bancos descartáveis direto pelo contexto; a barreira é coberta por
+`MigracaoDaOrquestracaoComDestinoConfirmadoTests`. `LedgerDeExecucoesPostgreSqlTests` cobre
 migration, integridade, `xmin`, sequências e o espelho de jobs/sessões contra `DANTE_TEST_POSTGRES`.
 
 O cadastro de agentes (AD-68) usa o mesmo contexto, schema e histórico: mappings e repositories em

@@ -11,9 +11,30 @@ public sealed class AdministracaoDoBanco(DanteDbContext context, OrquestracaoDbC
     public Task MigrarAsync(CancellationToken cancellationToken = default) => context.Database.MigrateAsync(cancellationToken);
 
     // Schema do ledger (AD-66), com histórico próprio: migrar o Brain nunca cria nem altera o ledger, e vice-versa.
-    public Task MigrarOrquestracaoAsync(CancellationToken cancellationToken = default) =>
-        (orquestracao ?? throw new InvalidOperationException("Ledger de orquestração não configurado."))
-        .Database.MigrateAsync(cancellationToken);
+    // Só com destino confirmado e conferido pela barreira (#369, E4.3): conexão no cliente antes de conectar e identidade
+    // da sessão na MESMA conexão que aplica as migrations, aberta da conferência até o fim. Devolve o PID do backend que
+    // migrou. Uma sessão trocada no meio do caminho é falha, nunca sucesso silencioso.
+    public Task<int> MigrarOrquestracaoAsync(DestinoDaMigracao destino, Func<string, string?> ambiente,
+        CancellationToken cancellationToken = default) =>
+        MigrarOrquestracaoAsync(destino, ambiente, BarreiraDeDestinoDaMigracao.ExpressaoDaSentinela, cancellationToken);
+
+    internal async Task<int> MigrarOrquestracaoAsync(DestinoDaMigracao destino, Func<string, string?> ambiente,
+        string expressaoDaSentinela, CancellationToken cancellationToken)
+    {
+        var ledger = orquestracao ?? throw new InvalidOperationException("Ledger de orquestração não configurado.");
+        BarreiraDeDestinoDaMigracao.ConferirConexao(ambiente, ledger.Database.GetConnectionString(), destino);
+        await ledger.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            var conexao = (NpgsqlConnection)ledger.Database.GetDbConnection();
+            var pid = await BarreiraDeDestinoDaMigracao.ConferirSessaoAsync(conexao, destino, expressaoDaSentinela, cancellationToken);
+            await ledger.Database.MigrateAsync(cancellationToken);
+            if (conexao.State != System.Data.ConnectionState.Open || conexao.ProcessID != pid)
+                throw new InvalidOperationException("A sessão conferida não foi a que concluiu a migração.");
+            return pid;
+        }
+        finally { await ledger.Database.CloseConnectionAsync(); }
+    }
 
     public async Task<bool> VerificarSaudeAsync(CancellationToken cancellationToken = default)
     {

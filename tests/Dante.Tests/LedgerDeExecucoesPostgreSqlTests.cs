@@ -34,9 +34,16 @@ public sealed class LedgerDeExecucoesPostgreSqlTests
         using var provider = Provider(banco.ConnectionString);
         Assert.Equal(1, await ComandosDoBanco.ExecutarAsync(provider, ["--orquestracao", "desconhecido"]));
         Assert.Empty(await Tabelas(banco, "orquestracao"));
+        // #369: sem destino confirmado o comando é recusado antes de conectar.
+        Assert.Equal(ComandosDoBanco.MigracaoRecusada, await ComandosDoBanco.ExecutarAsync(provider, ["--orquestracao", "migrate"]));
+        Assert.Empty(await Tabelas(banco, "orquestracao"));
 
-        Assert.Equal(0, await ComandosDoBanco.ExecutarAsync(provider, ["--orquestracao", "migrate"]));
-        Assert.Equal(0, await ComandosDoBanco.ExecutarAsync(provider, ["--orquestracao", "migrate"]));
+        // Destino confirmado; a sentinela de teste é derivada da sessão (o contêiner de testes não tem cluster_name).
+        var confirmacao = MigracaoDaOrquestracaoComDestinoConfirmadoTests.Confirmacao(banco);
+        Func<string, string?> ambiente = nome => nome == "ConnectionStrings__Dante" ? banco.ConnectionString : null;
+        string[] migrar = ["--orquestracao", "migrate", .. confirmacao];
+        Assert.Equal(0, await ComandosDoBanco.ExecutarAsync(provider, migrar, ambiente, MigracaoDaOrquestracaoComDestinoConfirmadoTests.SentinelaDeTeste));
+        Assert.Equal(0, await ComandosDoBanco.ExecutarAsync(provider, migrar, ambiente, MigracaoDaOrquestracaoComDestinoConfirmadoTests.SentinelaDeTeste));
         Assert.Equal(["__historico_de_migrations", "agentes", "aprovacoes_de_acao", "ativacoes_de_grupo", "checkpoints_de_continuidade", "continuidades_da_execucao", "coordenacoes_da_execucao", "delegacoes", "dependencias_de_etapa", "etapas_da_execucao",
             "eventos", "execucoes", "grupos_de_agentes", "participantes_da_execucao", "participantes_de_grupo",
             "pedidos_de_aprovacao", "planos_da_coordenacao", "reservas_de_worktree", "roteiros_da_execucao", "sessoes_de_agente", "sinteses_da_coordenacao", "trabalhos_da_fila",
@@ -447,8 +454,8 @@ public sealed class LedgerDeExecucoesPostgreSqlTests
     {
         var banco = await Banco.CriarAsync(migrar: false);
         await using var contexto = new OrquestracaoDbContext(OrquestracaoDbContextFactory.Opcoes(banco.ConnectionString));
-        await using var brain = banco.Contexto();
-        await new AdministracaoDoBanco(brain, contexto).MigrarOrquestracaoAsync();
+        // Banco descartável da suíte: migra direto pelo contexto (a barreira do comando é coberta em MigracaoDaOrquestracaoComDestinoConfirmadoTests).
+        await contexto.Database.MigrateAsync();
         return banco;
     }
 

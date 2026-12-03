@@ -1374,9 +1374,15 @@ registrados no PostgreSQL e os códigos `J…`/`S…` não recomeçam após o re
 Desligado por padrão. Exige o mesmo banco do Brain e uma chave própria:
 
 ```bash
-dotnet run --project src/Dante.Worker -- --orquestracao migrate   # conta administrativa; nunca automático
+# conta administrativa; nunca automático; conexão só em ConnectionStrings__Dante do ambiente, sem PG*
+dotnet run --project src/Dante.Worker -- --orquestracao migrate \
+  --destino 127.0.0.1:55434/dante_lab_e4 --usuario lab_migrador --cluster dante-lab-e4
 export Orquestracao__Habilitada=true                               # sem a chave, nada é gravado
 ```
+
+Sem `--destino`, `--usuario` e `--cluster` o comando é recusado (código 2) antes de conectar; a identidade é conferida
+na própria sessão que migra (database, usuário e `cluster_name` do servidor) e a porta 5432 é recusada nesta versão
+([AD-90](docs/context/ARCHITECTURE_DECISIONS.md)).
 
 A connection string sozinha não liga o ledger. Sem banco, com a chave ausente ou com o banco fora do ar, o Worker
 funciona como antes. Detalhes na [AD-66](docs/context/ARCHITECTURE_DECISIONS.md).
