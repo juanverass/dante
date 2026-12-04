@@ -2206,6 +2206,7 @@ instância do homelab permanece lexical. Relatório:
 Status: implementação isolada para revisão independente, autorizada pelo mantenedor.
 Substitui o lançamento e a garantia baseada em polling da AD-17. Não habilitada no
 Worker em execução. Executores one-shot não mudam.
+A barreira STOP/CONT do bootstrap foi **substituída pela AD-93** (pipe de liberação explícita, #381); o restante vale.
 
 O contraexemplo reproduzido na PR #283 criou filho após EOF e encerrou o pai antes de
 outro snapshot: Completion confirmou sucesso com filho vivo. Sincronizar a última
@@ -5033,3 +5034,40 @@ Código: `src/Dante.Application/IntegracaoDeCodigo/PlanoDaEsteiraAppService.cs`.
 motivos da seleção, sem candidata e sem App, nenhuma tentativa; Issue elegível, uma tentativa do `codex app-server` como
 controle positivo; recusa de estrutura visível sem leitura), `PlanoDaEsteiraPostgreSqlTests.Cli` e
 `CoordenacaoDoRoteiroTests.RevisorDaE45SemConcessaoRecebeSoOCanalDeRevisaoEConcederNaoAmplia`.
+
+## AD-93 — Barreira do bootstrap por pipe de liberação explícita, independente de ptrace (#381)
+
+Status: **vigente como código** (B3 da #369). Substitui, na AD-63 e no [contrato de contenção](../development/contencao-de-agentes.md),
+a barreira STOP/CONT do bootstrap. Não muda unidade, propriedades do scope, ambiente, limpeza nem os demais drivers e modos.
+
+Contexto: o bootstrap fazia `kill -STOP $$` e o lançador só liberava (SIGCONT pelo pidfd) ao ler `State: T` em
+`/proc/<pid>/status`. Sob ptrace o mesmo SIGSTOP aparece como `t (tracing stop)`: com a WebApi rastreada por strace
+(janelas AD-92 da #369), toda leitura de cota abortava em 5 s e o codex nunca executava. Aceitar `t` não resolve: o
+`/proc` não distingue signal-delivery-stop de group-stop, e um SIGCONT anterior à reinjeção do SIGSTOP deixaria o
+bootstrap parado até o prazo.
+
+Decisão:
+* pipe por lançamento com `O_CLOEXEC` e escrita não bloqueante. O bootstrap abre o fd 3 por
+  `/proc/<lançador>/fd/<n>`. O lançador valida identidade (PID anunciado, início, pidfd), cgroup
+  e inode do pipe antes de escrever e fechar;
+* o argumento público é o SHA-256 de uma mensagem com segredo aleatório de 256 bits. Só a
+  mensagem completa, seguida de EOF, autoriza. O script fixo em Bash usa `/usr/bin/sha256sum`
+  para conferir a mensagem com o fd 3 fechado no verificador. O bootstrap fecha o fd 3 antes de
+  executar o alvo. A autorização nunca passa por stdin/stdout/stderr do agente;
+* o lançador fecha o canal antes da limpeza e o bootstrap aplica prazo de leitura próprio.
+  EOF prematuro, mensagem inválida, dados excedentes, erro do verificador e timeout recusam o exec.
+
+Alternativas descartadas:
+- aceitar `t` com `TracerPid ≠ 0`: corrida entre signal-delivery-stop e group-stop, travamento até o prazo;
+- herdar um descritor pelo `Process.Start`: um descritor sem `O_CLOEXEC` vazaria para lançamentos concorrentes e para
+  qualquer outro filho criado no mesmo intervalo;
+- FIFO num diretório: mesmo alcance para o usuário, mas sem EOF automático quando o lançador morre;
+- observação sem ptrace (auditd, eBPF, fanotify): exige privilégio.
+
+Consequências:
+- lançamentos contidos funcionam sob strace ou depurador; a regressão (leitura de cota real com fake codex sob strace)
+  falha no 53329e1 e passa aqui;
+- acesso aos descritores por `/proc` permite interferir na disponibilidade do lançamento.
+  O resumo público não autoriza o exec. A proteção pressupõe memória e executáveis íntegros;
+- o strace 6.19 com `--seccomp-bpf` aborta (`PTRACE_LISTEN` EIO) quando um descendente .NET recebe `SIGRTMIN`; isso é do
+  strace, não da barreira: quem rastreia processos .NET deve dispensar `--seccomp-bpf`.

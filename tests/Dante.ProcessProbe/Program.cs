@@ -145,6 +145,10 @@ internal static class Program
                 return 0;
             case "fake-codex":
                 return FakeCodex.Run(args);
+            case "aguardar-bootstrap-contido" when OperatingSystem.IsLinux():
+                return await LeituraDeCotaContidaDoProbe.AguardarBootstrapAsync(args[1]);
+            case "ler-cota-contida" when OperatingSystem.IsLinux():
+                return await LeituraDeCotaContidaDoProbe.RunAsync(args);
             case "processador-da-fila":
                 return await ProcessadorDaFilaDoProbe.RunAsync(args);
             default:

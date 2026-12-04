@@ -1,12 +1,16 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace Dante.Infrastructure.Agentes;
 
 // Um escopo aleatório por lançamento, nunca o cgroup do Worker. systemd associa o bootstrap antes do exec.
+// Estado = "barreira": o bootstrap está no scope, com o fd 3 apontando para o pipe de liberação deste lançamento
+// (Barreira = "pipe:[inode]"), e ainda não executou a CLI.
 internal sealed record DiagnosticoBootstrapLinux(int PidCliente, int PidBootstrap, int PidDoPidfd,
-    DateTime InicioUtc, string Unidade, string Cgroup, string Estado);
+    DateTime InicioUtc, string Unidade, string Cgroup, string Estado, string Barreira = "", int DescritorDeEscrita = -1);
 
 internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : IContencaoDeAgente
 {
@@ -18,7 +22,7 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
     // saber se a sessão ainda existe). propriedades: limites do scope, só no formato fixo de PropriedadeValida.
     internal static async Task<ProcessoContido> IniciarAsync(ProcessStartInfo agente, CancellationToken cancellationToken,
         Func<DiagnosticoBootstrapLinux, CancellationToken, Task>? antesDeLiberar = null, string? identificador = null,
-        IReadOnlyList<string>? propriedades = null)
+        IReadOnlyList<string>? propriedades = null, Func<int, string[]>? lerCgroups = null)
     {
         if (access(agente.FileName, 1) != 0)
             throw new AgentProcessStartException("Executável do agente inexistente ou sem permissão de execução.");
@@ -30,14 +34,16 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
         foreach (var propriedade in propriedades ?? [])
             if (!PropriedadeValida(propriedade))
                 throw new AgentProcessStartException("Propriedade da unidade de contenção fora do formato permitido.");
+        lerCgroups ??= static pid => File.ReadAllLines($"/proc/{pid}/cgroup");
         var unidade = $"dante-agent-{identificador}.scope";
         var identificadorHandshake = Guid.NewGuid().ToString("N");
+        var tokenDeLiberacao = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         // O script é fixo. Executável e argumentos passam por "$@", nunca por interpolação shell.
-        // A barreira STOP permite confirmar cgroup + identidade antes de liberar qualquer código da CLI.
-        var limparRuntime = !agente.Environment.ContainsKey("XDG_RUNTIME_DIR");
-        var limparBus = !agente.Environment.ContainsKey("DBUS_SESSION_BUS_ADDRESS");
-        var script = "printf '%s:%s\\n' \"$1\" \"$$\"; shift; kill -STOP $$; " + (limparRuntime ? "unset XDG_RUNTIME_DIR; " : "") +
-                     (limparBus ? "unset DBUS_SESSION_BUS_ADDRESS; " : "") + "exec \"$@\"";
+        // A barreira (#381) é um pipe deste lançamento: o bootstrap abre a ponta de leitura e espera a liberação explícita
+        // depois de confirmados cgroup + identidade. Não depende de SIGSTOP/SIGCONT nem do estado do processo, que sob
+        // ptrace aparece como "t (tracing stop)" e nunca como "T".
+        var script = ScriptDoBootstrap(!agente.Environment.ContainsKey("XDG_RUNTIME_DIR"),
+            !agente.Environment.ContainsKey("DBUS_SESSION_BUS_ADDRESS"));
         var comando = new ProcessStartInfo("/usr/bin/systemd-run")
         {
             UseShellExecute = false, WorkingDirectory = agente.WorkingDirectory,
@@ -54,7 +60,11 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
                      "--property=TimeoutStopSec=3s" })
             comando.ArgumentList.Add(arg);
         foreach (var propriedade in propriedades ?? []) comando.ArgumentList.Add("--property=" + propriedade);
-        foreach (var arg in new[] { "--", "/bin/sh", "-c", script, "dante-bootstrap", identificadorHandshake, agente.FileName })
+        using var barreira = BarreiraDeLiberacao.Criar();
+        foreach (var arg in new[] { "--", "/usr/bin/bash", "-pc", script, "dante-bootstrap", identificadorHandshake,
+                     Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                     barreira.DescritorDeLeitura.ToString(System.Globalization.CultureInfo.InvariantCulture), ResumoDaLiberacao(tokenDeLiberacao),
+                     agente.FileName })
             comando.ArgumentList.Add(arg);
         foreach (var arg in agente.ArgumentList) comando.ArgumentList.Add(arg);
         var processo = new Process { StartInfo = comando };
@@ -86,11 +96,12 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
             {
                 prazo.Token.ThrowIfCancellationRequested();
                 ValidarIdentidadeBootstrap(processo, pidBootstrap, inicioBootstrap);
-                var cgroup = File.ReadAllLines($"/proc/{pidBootstrap}/cgroup")
+                var cgroup = lerCgroups(pidBootstrap)
                     .SingleOrDefault(l => l.StartsWith("0::", StringComparison.Ordinal))?[3..];
-                var parado = File.ReadAllLines($"/proc/{pidBootstrap}/status")
-                    .Any(l => l.StartsWith("State:\tT", StringComparison.Ordinal));
-                if (parado && cgroup is not null && cgroup.EndsWith("/" + unidade, StringComparison.Ordinal))
+                // Na barreira: o fd 3 do bootstrap é o pipe deste lançamento (mesmo inode). Antes disso, ou com outro
+                // alvo, segue esperando até o prazo; o bootstrap não tem como executar a CLI sem a liberação.
+                var naBarreira = barreira.AbertaPor(pidBootstrap);
+                if (naBarreira && cgroup is not null && cgroup.EndsWith("/" + unidade, StringComparison.Ordinal))
                 {
                     var caminho = Path.GetFullPath(Raiz + cgroup);
                     if (!caminho.StartsWith(Raiz + "/", StringComparison.Ordinal))
@@ -98,16 +109,17 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
                     contencao = new ContencaoSystemd(unidade, caminho);
                     if (contencao.EstaVazia()) throw new AgentProcessStartException("Bootstrap não está na contenção.");
                     var diagnostico = new DiagnosticoBootstrapLinux(processo.Id, pidBootstrap, pidDoPidfd,
-                        inicioBootstrap.ToUniversalTime(), unidade, cgroup, "T");
+                        inicioBootstrap.ToUniversalTime(), unidade, cgroup, "barreira", barreira.Alvo,
+                        barreira.DescritorDeEscrita);
                     if (antesDeLiberar is not null) await antesDeLiberar(diagnostico, prazo.Token);
                     ValidarIdentidadeBootstrap(processo, pidBootstrap, inicioBootstrap);
-                    if (!File.ReadAllLines($"/proc/{pidBootstrap}/status").Any(l => l.StartsWith("State:\tT", StringComparison.Ordinal)) ||
-                        !File.ReadAllLines($"/proc/{pidBootstrap}/cgroup").Contains("0::" + cgroup))
-                        throw new AgentProcessStartException("Estado ou cgroup do bootstrap mudou antes da liberação.");
-                    // pidfd fixa a identidade mesmo se o PID numérico for reciclado durante o cancelamento.
+                    if (!barreira.AbertaPor(pidBootstrap) ||
+                        !lerCgroups(pidBootstrap).Contains("0::" + cgroup))
+                        throw new AgentProcessStartException("Barreira ou cgroup do bootstrap mudou antes da liberação.");
                     prazo.Token.ThrowIfCancellationRequested();
-                    if (pidfd_send_signal(pidfd, 18, IntPtr.Zero, 0) != 0)
-                        throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+                    // Liberação explícita: só depois de todas as conferências. Fechar as duas pontas a seguir faz qualquer
+                    // outra leitura ver EOF; a falha antes daqui fecha sem liberar (EOF no bootstrap, que sai sem exec).
+                    barreira.Liberar(tokenDeLiberacao);
                     var resultado = new ProcessoContido(processo, contencao, processo.StandardInput, processo.StandardOutput, processo.StandardError);
                     transferido = true;
                     return resultado;
@@ -117,6 +129,7 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
         }
         catch (Exception falha)
         {
+            barreira.Dispose();
             var erroLimpeza = await LimpezaDaInicializacao.TentarAsync(falha,
                 async token =>
                 {
@@ -151,13 +164,29 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
                 throw new OperationCanceledException("Lançamento contido cancelado; raiz encerrada e contenção vazia confirmadas.", falha, cancellationToken);
             throw new AgentProcessStartException("Não foi possível estabelecer contenção systemd; lançamento recusado.", falha);
         }
-        finally { pidfd?.Dispose(); if (!transferido) processo.Dispose(); }
+        finally { barreira.Dispose(); pidfd?.Dispose(); if (!transferido) processo.Dispose(); }
     }
 
     // Limites aceitos do sandbox (#341): prazo, memória sem swap, número de tarefas e coleta da unidade que terminou em
     // falha (prazo ou OOM). Valores só numéricos ou fixos.
     internal static bool PropriedadeValida(string? propriedade) => propriedade is not null &&
         System.Text.RegularExpressions.Regex.IsMatch(propriedade, "^(RuntimeMaxSec=[0-9]{1,6}s|MemoryMax=[0-9]{1,15}|MemorySwapMax=0|TasksMax=[0-9]{1,6}|CollectMode=inactive-or-failed)$");
+
+    // Só o resumo é público no argv. A mensagem é revelada pelo lançador após validar o bootstrap.
+    // Bash em modo privilegiado (-p) ignora BASH_ENV e funções exportadas, sem elevar privilégios.
+    internal static string ResumoDaLiberacao(string token) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes("liberar:" + token + "\n")));
+
+    internal static string ScriptDoBootstrap(bool limparRuntime, bool limparBus) =>
+        "printf '%s:%s\\n' \"$1\" \"$$\"; exec 3<\"/proc/$2/fd/$3\" || exit 97; " +
+        "LC_ALL=C IFS= read -u 3 -r -d '' -n 73 -t 7 dante_liberacao || exit 98; " +
+        "[ \"${#dante_liberacao}\" -eq 73 ] && [[ \"$dante_liberacao\" == $'liberar:'*$'\\n' ]] || exit 99; " +
+        "dante_resumo=$(exec 3<&-; exec /usr/bin/sha256sum /proc/self/fd/4 4<<<${dante_liberacao%$'\n'}) || exit 99; " +
+        "[ \"$dante_resumo\" = \"$4  /proc/self/fd/4\" ] || exit 99; " +
+        "IFS= read -u 3 -r -d '' -n 1 -t 7 dante_extra; [ \"$?\" -eq 1 ] || exit 99; " +
+        "exec 3<&-; unset dante_liberacao dante_resumo dante_extra; shift 4; " +
+        (limparRuntime ? "unset XDG_RUNTIME_DIR; " : "") + (limparBus ? "unset DBUS_SESSION_BUS_ADDRESS; " : "") +
+        "exec \"$@\"";
 
     internal static int LerPidDoHandshake(string? linha, string identificador)
     {
@@ -282,6 +311,74 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
     }
 
     public void Dispose() { }
+
+    // Pipe de liberação de um lançamento (#381). As duas pontas nascem com O_CLOEXEC: nenhum processo filho as herda,
+    // nem de outro lançamento concorrente. O bootstrap alcança a ponta de leitura por /proc/<lançador>/fd/<n>; a de
+    // escrita fica só no lançador, então a morte dele é EOF para o bootstrap.
+    internal sealed class BarreiraDeLiberacao : IDisposable
+    {
+        private readonly SafeFileHandle leitura;
+        private readonly SafeFileHandle escrita;
+        internal int DescritorDeLeitura { get; }
+        internal int DescritorDeEscrita { get; }
+        internal string Alvo { get; }
+
+        private BarreiraDeLiberacao(int leitura, int escrita)
+        {
+            this.leitura = new SafeFileHandle(leitura, ownsHandle: true);
+            this.escrita = new SafeFileHandle(escrita, ownsHandle: true);
+            DescritorDeLeitura = leitura;
+            DescritorDeEscrita = escrita;
+            try
+            {
+                Alvo = new FileInfo($"/proc/self/fd/{leitura}").LinkTarget
+                       ?? throw new AgentProcessStartException("Pipe de liberação sem identidade.");
+                if (!Alvo.StartsWith("pipe:[", StringComparison.Ordinal))
+                    throw new AgentProcessStartException("Descritor de liberação não é um pipe.");
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        internal static BarreiraDeLiberacao Criar()
+        {
+            var fds = new int[2];
+            if (pipe2(fds, OCloexec | ONonblock) != 0)
+                throw new AgentProcessStartException("Não foi possível criar o pipe de liberação do bootstrap.");
+            return new BarreiraDeLiberacao(fds[0], fds[1]);
+        }
+
+        // O bootstrap abriu o pipe DESTE lançamento como fd 3 (o mesmo inode).
+        internal bool AbertaPor(int pid)
+        {
+            try { return new FileInfo($"/proc/{pid}/fd/3").LinkTarget == Alvo; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        internal void Liberar(string token)
+        {
+            var linha = Encoding.ASCII.GetBytes("liberar:" + token + "\n");
+            // Menor que PIPE_BUF: escrita atômica. O_NONBLOCK impede que um pipe cheio paralise o lançador.
+            if (write(escrita, linha, linha.Length) != linha.Length)
+                throw new AgentProcessStartException("Não foi possível liberar o bootstrap.");
+            Dispose();
+        }
+
+        public void Dispose()
+        {
+            escrita.Dispose();
+            leitura.Dispose();
+        }
+
+        private const int OCloexec = 0x80000;
+        private const int ONonblock = 0x800;
+        [DllImport("libc", SetLastError = true)] private static extern int pipe2(int[] fds, int flags);
+        [DllImport("libc", SetLastError = true)] private static extern nint write(SafeFileHandle fd, byte[] buffer, nint count);
+    }
     [DllImport("libc", SetLastError = true)] private static extern int pidfd_open(int pid, uint flags);
     [DllImport("libc", SetLastError = true)] private static extern int pidfd_send_signal(SafeFileHandle pidfd, int sig, IntPtr info, uint flags);
     [DllImport("libc")] private static extern uint geteuid();

@@ -29,21 +29,37 @@ experimentar esta funcionalidade.
 Uma unidade aleatória `dante-agent-<guid>.scope` é criada por lançamento, com descrição
 fixa, KillMode=control-group, SendSIGKILL=yes e TimeoutStopSec=3s.
 
-Um bootstrap `/bin/sh` usa **script fixo**, sem interpolação de prompt, executável ou
-argumentos: anuncia `identificador-aleatório:PID` em uma linha exclusiva de stdout,
-para com STOP e depois executa `exec "$@"`. A infraestrutura consome a linha antes de
-entregar stdout à CLI, valida o identificador e obtém o PID anunciado pelo próprio
-bootstrap. Confirma o horário de início, abre pidfd desse PID e verifica o campo Pid
-em `/proc/self/fdinfo`. Em seguida confirma estado parado e cgroup v2 específico antes
-de enviar CONT por **esse pidfd**. Identidade, STOP e associação ao scope são
-revalidados imediatamente antes da liberação; a mesma janela de 5s cobre todo o protocolo.
-Handshake ausente/inválido, saída antecipada, divergência ou prazo excedido recusam o lançamento.
+O bootstrap usa um script fixo com `/usr/bin/bash -p`, que ignora `BASH_ENV` e funções
+exportadas. Executável e argumentos são encaminhados literalmente. O bootstrap anuncia
+`identificador-aleatório:PID` antes de iniciar o protocolo do agente. O lançador consome essa
+linha, confere a identidade do processo original e compara o campo `Pid` em `/proc/self/fdinfo`
+com o PID anunciado.
+
+A liberação usa um pipe dedicado por lançamento (#381, AD-93). As duas pontas nascem com
+`O_CLOEXEC` e a escrita é atômica e não bloqueante. O bootstrap abre a ponta de leitura por
+`/proc/<lançador>/fd/<n>` como fd 3. O lançador confirma o inode, a identidade por pidfd e
+o cgroup do scope e repete as conferências imediatamente antes de escrever a autorização.
+Só o SHA-256 da mensagem vai no argv. A mensagem contém um segredo aleatório de 256 bits que
+o lançador escreve somente após concluir as verificações. O bootstrap confere o resumo com
+`/usr/bin/sha256sum`, exige EOF após a mensagem e fecha o fd 3 antes do exec. O verificador
+também executa com o fd 3 fechado. Os fluxos do agente não transportam a autorização.
+
+EOF antes de uma mensagem completa, dados adicionais, pipe inacessível, falha de verificação
+ou prazo esgotado fazem o bootstrap sair sem executar o alvo. O lançador tem cinco segundos
+para autorizar e fecha o pipe antes da limpeza em caso de falha. O bootstrap também limita
+suas leituras para evitar espera indefinida, inclusive se outra ponta de escrita ficar aberta.
+O processo que consegue abrir o pipe por `/proc` pode causar recusa ou atraso, mas o resumo
+público não concede autorização. O mecanismo pressupõe que o sistema protege a memória do
+lançador e a integridade dos executáveis.
+
+A barreira independe de SIGSTOP/SIGCONT e do estado reportado pelo kernel. Sob ptrace, a
+barreira anterior esperava `T` e abortava quando o kernel reportava `t (tracing stop)`.
 
 Em `--scope`, a implementação upstream de systemd-run v259 chama `execvpe` depois de
 StartTransientUnit e de aguardar a ativação; diferentemente de `--service`, não delega
 esse exec ao manager. Os PIDs do processo iniciado e do bootstrap coincidem na versão
 avaliada (systemd 259), mas essa igualdade agora é **medida pelo handshake**, não inferida de Process.Id.
-A versão que anunciar PID distinto é recusada explicitamente antes do CONT, pois o
+A versão que anunciar PID distinto é recusada explicitamente antes da liberação, pois o
 monitor usa o processo original do scope; não se tenta adaptar por polling ou liberar
 um comando cuja identidade não foi confirmada.
 A CLI e todos os filhos criados diretamente por fork/exec nascem nesse grupo, mesmo
@@ -159,8 +175,11 @@ Completion, falha de observação e timeout. Testes de protocolo existentes sele
 compatibilidade explicitamente; não se confundem com evidência de contenção nativa.
 
 O teste da barreira registra PID inicial, PID anunciado, PID do pidfd, horário de início,
-unidade, caminho do cgroup e estado T no TRX. Um arquivo marcador, escrito somente pela
-CLI simulada, está ausente durante a barreira e só aparece após o CONT. Outro teste
+unidade, caminho do cgroup e o pipe da barreira no TRX. Um arquivo marcador, escrito somente pela
+CLI simulada, está ausente durante a barreira e só aparece após a liberação. A semântica do script
+(liberação, EOF, linhas inválidas, escritor sem token, pipe inacessível, fd 3 fechado no alvo) roda
+sem systemd em qualquer Linux; a leitura de cota real da composição com o fake codex roda com e sem
+strace (`BarreiraDoBootstrapTests`). Outro teste
 cria dois forks com setsid, aguarda a saída do intermediário, comprova associação dos
 filhos reparentados ao mesmo scope e verifica limpeza após morte inesperada da raiz.
 Os registros não incluem variáveis de ambiente, argumentos de tarefas ou segredos.

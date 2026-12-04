@@ -20,5 +20,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Dante.Tests" />
+    <InternalsVisibleTo Include="Dante.ProcessProbe" />
   </ItemGroup>
 </Project>

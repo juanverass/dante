@@ -155,7 +155,8 @@ public sealed class ContencaoNativaTests(Xunit.Abstractions.ITestOutputHelper ou
     [LinuxNativeFact]
     public async Task CancelamentoNaBarreiraNaoLiberaCLI()
     {
-        Assert.True(AgentProcessStartInfo.TryCreate(Pedido("interactive"), new Resolver(Dotnet), out var start, out _));
+        var marcador = Path.Combine(Path.GetTempPath(), $"dante-381-alvo-{Guid.NewGuid():N}");
+        Assert.True(AgentProcessStartInfo.TryCreate(Pedido("marcar-inicio", marcador), new Resolver(Dotnet), out var start, out _));
         using var cancelar = new CancellationTokenSource();
         var passouPelaBarreira = false;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ContencaoSystemd.IniciarAsync(start, cancelar.Token, (diagnostico, token) =>
@@ -167,6 +168,7 @@ public sealed class ContencaoNativaTests(Xunit.Abstractions.ITestOutputHelper ou
             return Task.CompletedTask;
         }));
         Assert.True(passouPelaBarreira);
+        Assert.False(File.Exists(marcador));
     }
 
     [Theory]
@@ -201,8 +203,10 @@ public sealed class ContencaoNativaTests(Xunit.Abstractions.ITestOutputHelper ou
             Assert.Equal(diagnostico.PidBootstrap, diagnostico.PidDoPidfd);
             Assert.Equal(diagnostico.PidCliente, diagnostico.PidBootstrap); // Medido via handshake, não inferido.
             Assert.Contains("/" + diagnostico.Unidade, diagnostico.Cgroup);
-            Assert.Equal("T", diagnostico.Estado);
-            Assert.Contains(File.ReadAllLines($"/proc/{diagnostico.PidBootstrap}/status"), l => l.StartsWith("State:\tT"));
+            // #381: na barreira o bootstrap tem o pipe de liberação deste lançamento como fd 3 (sem SIGSTOP).
+            Assert.Equal("barreira", diagnostico.Estado);
+            Assert.StartsWith("pipe:[", diagnostico.Barreira);
+            Assert.Equal(diagnostico.Barreira, new FileInfo($"/proc/{diagnostico.PidBootstrap}/fd/3").LinkTarget);
             Assert.Contains("0::" + diagnostico.Cgroup, File.ReadAllLines($"/proc/{diagnostico.PidBootstrap}/cgroup"));
             using var bootstrap = Process.GetProcessById(diagnostico.PidBootstrap);
             Assert.Equal(diagnostico.InicioUtc, bootstrap.StartTime.ToUniversalTime());
@@ -226,7 +230,8 @@ public sealed class ContencaoNativaTests(Xunit.Abstractions.ITestOutputHelper ou
     [LinuxNativeFact]
     public async Task SaidaDoBootstrapNaBarreiraFalhaSemExecutarCLI()
     {
-        Assert.True(AgentProcessStartInfo.TryCreate(Pedido("interactive"), new Resolver(Dotnet), out var start, out _));
+        var marcador = Path.Combine(Path.GetTempPath(), $"dante-381-alvo-{Guid.NewGuid():N}");
+        Assert.True(AgentProcessStartInfo.TryCreate(Pedido("marcar-inicio", marcador), new Resolver(Dotnet), out var start, out _));
         await Assert.ThrowsAsync<AgentProcessStartException>(() => ContencaoSystemd.IniciarAsync(start, CancellationToken.None,
             async (diagnostico, token) =>
             {
@@ -236,12 +241,14 @@ public sealed class ContencaoNativaTests(Xunit.Abstractions.ITestOutputHelper ou
                 bootstrap.Kill();
                 await bootstrap.WaitForExitAsync(token);
             }));
+        Assert.False(File.Exists(marcador));
     }
 
     [LinuxNativeFact]
     public async Task TimeoutNaBarreiraNaoLiberaCLI()
     {
-        Assert.True(AgentProcessStartInfo.TryCreate(Pedido("interactive"), new Resolver(Dotnet), out var start, out _));
+        var marcador = Path.Combine(Path.GetTempPath(), $"dante-381-alvo-{Guid.NewGuid():N}");
+        Assert.True(AgentProcessStartInfo.TryCreate(Pedido("marcar-inicio", marcador), new Resolver(Dotnet), out var start, out _));
         var erro = await Assert.ThrowsAsync<AgentProcessStartException>(() => ContencaoSystemd.IniciarAsync(start, CancellationToken.None,
             async (diagnostico, token) =>
             {
@@ -249,6 +256,7 @@ public sealed class ContencaoNativaTests(Xunit.Abstractions.ITestOutputHelper ou
                 await Task.Delay(Timeout.Infinite, token);
             }));
         Assert.IsAssignableFrom<OperationCanceledException>(erro.InnerException);
+        Assert.False(File.Exists(marcador));
     }
 
     [LinuxNativeFact]
