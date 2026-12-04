@@ -152,6 +152,26 @@ public sealed class BarreiraDoBootstrapTests(Xunit.Abstractions.ITestOutputHelpe
     // ---- integração nativa ----
 
     [LinuxNativeFact]
+    public async Task CgroupDivergenteNaConferenciaFinalRecusaOAlvoELimpaOScope()
+    {
+        var marcador = Marcador();
+        Assert.True(AgentProcessStartInfo.TryCreate(Pedido("marcar-inicio", marcador), new Resolver(Dotnet), out var start, out _));
+        string? unidade = null;
+        var erro = await Assert.ThrowsAsync<AgentProcessStartException>(() => ContencaoSystemd.IniciarAsync(
+            start, CancellationToken.None,
+            (diagnostico, _) =>
+            {
+                unidade = diagnostico.Unidade;
+                return Task.CompletedTask;
+            },
+            lerCgroups: pid => unidade is null ? File.ReadAllLines($"/proc/{pid}/cgroup") : ["0::/outro.scope"]));
+        Assert.Contains("cgroup do bootstrap mudou", erro.InnerException?.Message);
+        Assert.False(File.Exists(marcador));
+        Assert.NotNull(unidade);
+        AssertScopeVazio(unidade);
+    }
+
+    [LinuxNativeFact]
     public async Task MorteDoLancadorFechaOCanalSemExecutarOAlvo()
     {
         var marcador = Marcador();
@@ -170,9 +190,7 @@ public sealed class BarreiraDoBootstrapTests(Xunit.Abstractions.ITestOutputHelpe
             await lancador.WaitForExitAsync().WaitAsync(Prazo);
             await bootstrap.WaitForExitAsync().WaitAsync(Prazo);
             Assert.False(File.Exists(marcador));
-            Assert.Empty(Directory.GetDirectories("/sys/fs/cgroup/user.slice", campos[1], SearchOption.AllDirectories)
-                .Where(d => File.Exists(Path.Combine(d, "cgroup.events")) &&
-                    File.ReadAllText(Path.Combine(d, "cgroup.events")).Contains("populated 1")));
+            AssertScopeVazio(campos[1]);
         }
         finally
         {
@@ -200,8 +218,7 @@ public sealed class BarreiraDoBootstrapTests(Xunit.Abstractions.ITestOutputHelpe
             }));
         Assert.False(File.Exists(marcador));
         Assert.NotNull(unidade);
-        Assert.Empty(Directory.GetDirectories("/sys/fs/cgroup/user.slice", unidade!, SearchOption.AllDirectories)
-            .Where(d => File.ReadAllText(Path.Combine(d, "cgroup.events")).Contains("populated 1")));
+        AssertScopeVazio(unidade);
     }
 
     [LinuxNativeFact]
@@ -249,7 +266,7 @@ public sealed class BarreiraDoBootstrapTests(Xunit.Abstractions.ITestOutputHelpe
             var home = Directory.CreateDirectory(Path.Combine(raiz.FullName, "home")).FullName;
             var codex = Path.Combine(bin, "codex");
             File.WriteAllText(codex, $"#!/bin/sh\nexec {Dotnet} exec --runtimeconfig '{Runtime}' '{Probe}' fake-codex \"$@\"\n");
-            File.SetUnixFileMode(codex, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            if (OperatingSystem.IsLinux()) File.SetUnixFileMode(codex, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             var probe = new[] { Dotnet, "exec", "--runtimeconfig", Runtime, Probe, "ler-cota-contida", repeticoes.ToString() };
             var argv = sobStrace
                 // Sem --seccomp-bpf: o strace 6.19 com seccomp aborta (PTRACE_LISTEN EIO) quando um descendente .NET recebe
@@ -285,6 +302,18 @@ public sealed class BarreiraDoBootstrapTests(Xunit.Abstractions.ITestOutputHelpe
     private static string Dotnet => Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "/usr/bin/dotnet";
     private static readonly string Runtime = Path.Combine(AppContext.BaseDirectory, "Dante.Tests.runtimeconfig.json");
     private static readonly string Probe = typeof(ProbeMarker).Assembly.Location;
+
+    private static void AssertScopeVazio(string unidade)
+    {
+        var grupos = Directory.GetDirectories("/sys/fs/cgroup/user.slice", unidade, SearchOption.AllDirectories);
+        Assert.DoesNotContain(grupos, grupo =>
+        {
+            var eventos = Path.Combine(grupo, "cgroup.events");
+            try { return File.ReadLines(eventos).Contains("populated 1"); }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        });
+    }
 
     private static string Marcador() => Path.Combine(Path.GetTempPath(), "dante-381-alvo-" + Guid.NewGuid().ToString("N"));
 

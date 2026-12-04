@@ -22,7 +22,7 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
     // saber se a sessão ainda existe). propriedades: limites do scope, só no formato fixo de PropriedadeValida.
     internal static async Task<ProcessoContido> IniciarAsync(ProcessStartInfo agente, CancellationToken cancellationToken,
         Func<DiagnosticoBootstrapLinux, CancellationToken, Task>? antesDeLiberar = null, string? identificador = null,
-        IReadOnlyList<string>? propriedades = null)
+        IReadOnlyList<string>? propriedades = null, Func<int, string[]>? lerCgroups = null)
     {
         if (access(agente.FileName, 1) != 0)
             throw new AgentProcessStartException("Executável do agente inexistente ou sem permissão de execução.");
@@ -34,6 +34,7 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
         foreach (var propriedade in propriedades ?? [])
             if (!PropriedadeValida(propriedade))
                 throw new AgentProcessStartException("Propriedade da unidade de contenção fora do formato permitido.");
+        lerCgroups ??= static pid => File.ReadAllLines($"/proc/{pid}/cgroup");
         var unidade = $"dante-agent-{identificador}.scope";
         var identificadorHandshake = Guid.NewGuid().ToString("N");
         var tokenDeLiberacao = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -95,7 +96,7 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
             {
                 prazo.Token.ThrowIfCancellationRequested();
                 ValidarIdentidadeBootstrap(processo, pidBootstrap, inicioBootstrap);
-                var cgroup = File.ReadAllLines($"/proc/{pidBootstrap}/cgroup")
+                var cgroup = lerCgroups(pidBootstrap)
                     .SingleOrDefault(l => l.StartsWith("0::", StringComparison.Ordinal))?[3..];
                 // Na barreira: o fd 3 do bootstrap é o pipe deste lançamento (mesmo inode). Antes disso, ou com outro
                 // alvo, segue esperando até o prazo; o bootstrap não tem como executar a CLI sem a liberação.
@@ -113,7 +114,7 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
                     if (antesDeLiberar is not null) await antesDeLiberar(diagnostico, prazo.Token);
                     ValidarIdentidadeBootstrap(processo, pidBootstrap, inicioBootstrap);
                     if (!barreira.AbertaPor(pidBootstrap) ||
-                        !File.ReadAllLines($"/proc/{pidBootstrap}/cgroup").Contains("0::" + cgroup))
+                        !lerCgroups(pidBootstrap).Contains("0::" + cgroup))
                         throw new AgentProcessStartException("Barreira ou cgroup do bootstrap mudou antes da liberação.");
                     prazo.Token.ThrowIfCancellationRequested();
                     // Liberação explícita: só depois de todas as conferências. Fechar as duas pontas a seguir faz qualquer
@@ -328,10 +329,18 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
             this.escrita = new SafeFileHandle(escrita, ownsHandle: true);
             DescritorDeLeitura = leitura;
             DescritorDeEscrita = escrita;
-            Alvo = new FileInfo($"/proc/self/fd/{leitura}").LinkTarget
-                   ?? throw new AgentProcessStartException("Pipe de liberação sem identidade.");
-            if (!Alvo.StartsWith("pipe:[", StringComparison.Ordinal))
-                throw new AgentProcessStartException("Descritor de liberação não é um pipe.");
+            try
+            {
+                Alvo = new FileInfo($"/proc/self/fd/{leitura}").LinkTarget
+                       ?? throw new AgentProcessStartException("Pipe de liberação sem identidade.");
+                if (!Alvo.StartsWith("pipe:[", StringComparison.Ordinal))
+                    throw new AgentProcessStartException("Descritor de liberação não é um pipe.");
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         internal static BarreiraDeLiberacao Criar()
