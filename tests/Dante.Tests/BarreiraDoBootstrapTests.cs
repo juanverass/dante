@@ -263,30 +263,17 @@ public sealed class BarreiraDoBootstrapTests(Xunit.Abstractions.ITestOutputHelpe
         try
         {
             var bin = Directory.CreateDirectory(Path.Combine(raiz.FullName, "bin")).FullName;
-            var home = Directory.CreateDirectory(Path.Combine(raiz.FullName, "home")).FullName;
             var codex = Path.Combine(bin, "codex");
-            File.WriteAllText(codex, $"#!/bin/sh\nexec {Dotnet} exec --runtimeconfig '{Runtime}' '{Probe}' fake-codex \"$@\"\n");
+            File.WriteAllText(codex, ScriptDoCodex($"exec {Dotnet} exec --runtimeconfig '{Runtime}' '{Probe}' fake-codex \"$@\""));
             if (OperatingSystem.IsLinux()) File.SetUnixFileMode(codex, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            var probe = new[] { Dotnet, "exec", "--runtimeconfig", Runtime, Probe, "ler-cota-contida", repeticoes.ToString() };
-            var argv = sobStrace
-                // Sem --seccomp-bpf: o strace 6.19 com seccomp aborta (PTRACE_LISTEN EIO) quando um descendente .NET recebe
-                // SIGRTMIN, como o fake codex; isso é do strace, não da barreira (#381).
-                ? new[] { "/usr/bin/strace", "-f", "-qq", "-o", Path.Combine(raiz.FullName, "strace.txt"),
-                    "-e", "trace=execve,clone,clone3,vfork", "-e", "signal=none" }.Concat(probe).ToArray()
-                : probe;
-            var start = new ProcessStartInfo(argv[0]) { RedirectStandardOutput = true, RedirectStandardError = true };
-            foreach (var a in argv.Skip(1)) start.ArgumentList.Add(a);
-            start.Environment.Clear();
-            start.Environment["PATH"] = bin + ":/usr/bin:/bin";
-            start.Environment["HOME"] = home;
-            start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+            var start = ComandoDaLeitura(raiz.FullName, sobStrace, repeticoes);
             var relogio = Stopwatch.StartNew();
-            using var processo = Process.Start(start)!;
-            var saida = await processo.StandardOutput.ReadToEndAsync();
-            await processo.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(3));
+            var (codigo, saida, stderr) = await ExecutarLeituraAsync(start, raiz.FullName, TimeSpan.FromMinutes(3),
+                CancellationToken.None);
             output.WriteLine($"strace={sobStrace} {relogio.Elapsed.TotalSeconds:F1}s\n{saida}");
             Assert.Equal(Enumerable.Repeat("ok 37 62", repeticoes), saida.Split('\n', StringSplitOptions.RemoveEmptyEntries));
-            Assert.Equal(0, processo.ExitCode);
+            Assert.True(codigo == 0, stderr);
+            Assert.Equal(256 * 1024, stderr.Length);
             if (sobStrace)
             {
                 var traco = File.ReadAllText(Path.Combine(raiz.FullName, "strace.txt"));
@@ -294,7 +281,121 @@ public sealed class BarreiraDoBootstrapTests(Xunit.Abstractions.ITestOutputHelpe
                 Assert.Equal(repeticoes, traco.Split('\n').Count(l => l.Contains("execve(\"" + codex + "\"") && l.EndsWith("= 0")));
             }
         }
-        finally { raiz.Delete(recursive: true); }
+        finally { ExcluirRaizDaLeitura(raiz); }
+    }
+
+    [LinuxNativeStraceTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task LeituraTravadaExpiraELimpaProcessosEScope(bool sobStrace, bool cancelar)
+    {
+        var raiz = Directory.CreateTempSubdirectory("dante-381-trava-");
+        try
+        {
+            var bin = Directory.CreateDirectory(Path.Combine(raiz.FullName, "bin")).FullName;
+            var codex = Path.Combine(bin, "codex");
+            File.WriteAllText(codex, ScriptDoCodex("/usr/bin/sleep 60 &\nprintf '%s' \"$!\" > \"$HOME/filho\"\nwait"));
+            if (OperatingSystem.IsLinux()) File.SetUnixFileMode(codex, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var start = ComandoDaLeitura(raiz.FullName, sobStrace, 1);
+            var relogio = Stopwatch.StartNew();
+            using var cancelamento = new CancellationTokenSource();
+            if (cancelar)
+            {
+                cancelamento.CancelAfter(TimeSpan.FromSeconds(3));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ExecutarLeituraAsync(start, raiz.FullName,
+                    Prazo, cancelamento.Token));
+            }
+            else
+            {
+                await Assert.ThrowsAsync<TimeoutException>(() => ExecutarLeituraAsync(start, raiz.FullName,
+                    TimeSpan.FromSeconds(3), CancellationToken.None));
+            }
+            output.WriteLine($"strace={sobStrace} cancelamento={cancelar} tempo com limpeza={relogio.Elapsed.TotalSeconds:F2}s");
+            Assert.True(relogio.Elapsed < TimeSpan.FromSeconds(20), $"Tempo de teste e limpeza: {relogio.Elapsed}.");
+            var home = Path.Combine(raiz.FullName, "home");
+            var scope = Assert.Single(Directory.GetFiles(home, "scope-*"));
+            AssertScopeVazio(Path.GetFileName(File.ReadAllText(scope).Trim()));
+            var pid = File.ReadAllText(Path.Combine(home, "filho"));
+            Assert.Null(new FileInfo($"/proc/{pid}/exe").LinkTarget); // Um zombie pode aguardar coleta pelo init.
+        }
+        finally { ExcluirRaizDaLeitura(raiz); }
+    }
+
+    private static void ExcluirRaizDaLeitura(DirectoryInfo raiz)
+    {
+        foreach (var arquivo in ArquivosDeScope(raiz.FullName))
+            AssertScopeVazio(Path.GetFileName(File.ReadAllText(arquivo).Trim()));
+        raiz.Delete(recursive: true);
+    }
+
+    private static IEnumerable<string> ArquivosDeScope(string raiz)
+    {
+        var home = Path.Combine(raiz, "home");
+        return Directory.Exists(home) ? Directory.EnumerateFiles(home, "scope-*") : [];
+    }
+
+    private static string ScriptDoCodex(string comando) =>
+        "#!/bin/sh\nIFS= read -r grupo < /proc/self/cgroup\n" +
+        "printf '%s\\n' \"${grupo#0::}\" > \"$HOME/scope-$$\"\n" + comando + "\n";
+
+    private static ProcessStartInfo ComandoDaLeitura(string raiz, bool sobStrace, int repeticoes)
+    {
+        // A pressão em stderr é externa ao protocolo do agente e supera a capacidade do pipe.
+        var probe = new[] { "/bin/sh", "-c", "/usr/bin/head -c 262144 /dev/zero >&2; exec \"$@\"", "probe",
+            Dotnet, "exec", "--runtimeconfig", Runtime, Probe, "ler-cota-contida", repeticoes.ToString() };
+        // Sem --seccomp-bpf: o strace 6.19 pode abortar com PTRACE_LISTEN EIO ao rastrear SIGRTMIN do .NET.
+        var argv = sobStrace
+            ? new[] { "/usr/bin/strace", "--kill-on-exit", "-f", "-qq", "-o", Path.Combine(raiz, "strace.txt"),
+                "-e", "trace=execve,clone,clone3,vfork", "-e", "signal=none" }.Concat(probe).ToArray()
+            : probe;
+        var start = new ProcessStartInfo(argv[0]) { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var argumento in argv.Skip(1)) start.ArgumentList.Add(argumento);
+        start.Environment.Clear();
+        start.Environment["PATH"] = Path.Combine(raiz, "bin") + ":/usr/bin:/bin";
+        start.Environment["HOME"] = Directory.CreateDirectory(Path.Combine(raiz, "home")).FullName;
+        start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        return start;
+    }
+
+    private static async Task<(int Codigo, string Saida, string Erro)> ExecutarLeituraAsync(
+        ProcessStartInfo start, string raiz, TimeSpan limite, CancellationToken cancellationToken)
+    {
+        using var prazo = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        prazo.CancelAfter(limite);
+        prazo.Token.ThrowIfCancellationRequested();
+        using var processo = Process.Start(start)!;
+        var saida = processo.StandardOutput.ReadToEndAsync(prazo.Token);
+        var erro = processo.StandardError.ReadToEndAsync(prazo.Token);
+        try
+        {
+            await Task.WhenAll(saida, erro, processo.WaitForExitAsync(prazo.Token)).WaitAsync(prazo.Token);
+            return (processo.ExitCode, await saida, await erro);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && prazo.IsCancellationRequested)
+        {
+            throw new TimeoutException("A leitura simulada excedeu o prazo global.", ex);
+        }
+        finally
+        {
+            using var limpeza = new CancellationTokenSource(Prazo);
+            if (!processo.HasExited)
+            {
+                try { processo.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (processo.HasExited) { }
+                await processo.WaitForExitAsync(limpeza.Token);
+            }
+            foreach (var arquivo in ArquivosDeScope(raiz))
+            {
+                var cgroup = (await File.ReadAllTextAsync(arquivo, limpeza.Token)).Trim();
+                var unidade = Path.GetFileName(cgroup);
+                if (!cgroup.StartsWith("/user.slice/", StringComparison.Ordinal) || !UnidadesDeContencaoSystemd.NomeValido(unidade))
+                    throw new InvalidOperationException("Scope inesperado no registro do fake.");
+                using var contencao = new ContencaoSystemd(unidade, "/sys/fs/cgroup" + cgroup);
+                await contencao.EncerrarEConfirmarVaziaAsync(limpeza.Token);
+            }
+        }
     }
 
     // ---- apoio ----
