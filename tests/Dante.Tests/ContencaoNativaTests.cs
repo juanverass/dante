@@ -201,8 +201,10 @@ public sealed class ContencaoNativaTests(Xunit.Abstractions.ITestOutputHelper ou
             Assert.Equal(diagnostico.PidBootstrap, diagnostico.PidDoPidfd);
             Assert.Equal(diagnostico.PidCliente, diagnostico.PidBootstrap); // Medido via handshake, não inferido.
             Assert.Contains("/" + diagnostico.Unidade, diagnostico.Cgroup);
-            Assert.Equal("T", diagnostico.Estado);
-            Assert.Contains(File.ReadAllLines($"/proc/{diagnostico.PidBootstrap}/status"), l => l.StartsWith("State:\tT"));
+            // #381: na barreira o bootstrap tem o pipe de liberação deste lançamento como fd 3 (sem SIGSTOP).
+            Assert.Equal("barreira", diagnostico.Estado);
+            Assert.StartsWith("pipe:[", diagnostico.Barreira);
+            Assert.Equal(diagnostico.Barreira, new FileInfo($"/proc/{diagnostico.PidBootstrap}/fd/3").LinkTarget);
             Assert.Contains("0::" + diagnostico.Cgroup, File.ReadAllLines($"/proc/{diagnostico.PidBootstrap}/cgroup"));
             using var bootstrap = Process.GetProcessById(diagnostico.PidBootstrap);
             Assert.Equal(diagnostico.InicioUtc, bootstrap.StartTime.ToUniversalTime());
