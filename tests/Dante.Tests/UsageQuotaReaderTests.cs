@@ -5,6 +5,7 @@ using Dante.Infrastructure.Agentes;
 using Dante.Infrastructure.Contextos;
 using Dante.Infrastructure.Uso;
 using Dante.ProcessProbe;
+using Microsoft.Extensions.Logging;
 
 namespace Dante.Tests;
 
@@ -36,6 +37,126 @@ public sealed class UsageQuotaReaderTests : IDisposable
         Assert.True(request.IsGeneral);
         Assert.Equal(Workspace().Path, request.WorkingDirectory);
         await WaitUntilExitedAsync(launcher.Started.Single().ProcessId);
+    }
+
+    [Fact]
+    public async Task EvidenciaTemOrdemIdentidadeEIdEfemeroEmLeiturasConcorrentes()
+    {
+        var launcher = new ProbeLauncher();
+        var log = new LogRpc();
+        var reader = new UsageQuotaReader(launcher, Workspace(), logger: log);
+        await Task.WhenAll(reader.ReadAsync(AgentKind.Codex), reader.ReadAsync(AgentKind.Codex));
+
+        var grupos = log.Eventos.GroupBy(e => e[1]).ToArray();
+        Assert.Equal(2, grupos.Length);
+        for (var indice = 0; indice < grupos.Length; indice++)
+        {
+            var grupo = grupos[indice];
+            Assert.True(Guid.TryParseExact(grupo.Key, "N", out _));
+            Assert.Equal(["1 1", "1 2", "2 1", "3 1", "3 2", "4 1", "4 2", "0 9"],
+                grupo.Select(e => string.Join(' ', e[7..])));
+            Assert.Equal(Enumerable.Range(1, 8), grupo.Select(e => int.Parse(e[6])));
+            Assert.All(grupo, e =>
+            {
+                Assert.Equal(Environment.ProcessId.ToString(), e[2]);
+                Assert.Equal(launcher.Started[indice].ProcessId.ToString(), e[3]);
+                if (OperatingSystem.IsLinux()) Assert.True(long.Parse(e[4]) > 0);
+            });
+            var tempos = grupo.Select(e => long.Parse(e[5])).ToArray();
+            Assert.Equal(tempos.Order(), tempos);
+        }
+    }
+
+    [Fact]
+    public async Task EvidenciaRegistraRespostaInvalidaSemConteudoENaoAvanca()
+    {
+        var log = new LogRpc();
+        var reader = new UsageQuotaReader(new ProbeLauncher("invalid-initialize"), Workspace(), logger: log);
+        var erro = await Assert.ThrowsAsync<UsageQueryException>(() => reader.ReadAsync(AgentKind.Codex));
+        Assert.Equal(UsageQueryFailure.Unsupported, erro.Failure);
+        Assert.Equal(["1 1", "1 4", "1 8"], log.Resultados);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FalhaDeEscritaOuFlushNaoRegistraEmissao(bool falhaNaEscrita)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var log = new LogRpc();
+        var launcher = new LancadorComEntradaFalha(falhaNaEscrita);
+        var reader = new UsageQuotaReader(launcher, Workspace(), logger: log);
+        var erro = await Assert.ThrowsAsync<UsageQueryException>(() => reader.ReadAsync(AgentKind.Codex));
+        Assert.Equal(UsageQueryFailure.Unsupported, erro.Failure);
+        Assert.True(launcher.Entrada.EscritaTentada);
+        Assert.Equal(!falhaNaEscrita, launcher.Entrada.FlushTentado);
+        Assert.Equal(["1 5", "1 8"], log.Resultados);
+    }
+
+    private sealed class LancadorComEntradaFalha(bool falhaNaEscrita) : IInteractiveAgentProcessLauncher
+    {
+        public EscritorComEntradaFalha Entrada { get; private set; } = null!;
+
+        public Task<InteractiveAgentProcess> StartAsync(AgentProcessRequest request,
+            Func<string, string>? redactOutput = null, CancellationToken cancellationToken = default)
+        {
+            var process = Process.Start(new ProcessStartInfo("/usr/bin/cat")
+            {
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+            })!;
+            Entrada = new EscritorComEntradaFalha(falhaNaEscrita);
+            var contido = new ProcessoContido(process, new ContencaoDoTeste(process), Entrada,
+                process.StandardOutput, process.StandardError);
+            return Task.FromResult(new InteractiveAgentProcess(process, redactOutput, contido: contido));
+        }
+    }
+
+    private sealed class EscritorComEntradaFalha(bool falhaNaEscrita) : StreamWriter(new MemoryStream())
+    {
+        public bool EscritaTentada { get; private set; }
+        public bool FlushTentado { get; private set; }
+
+        public override Task WriteAsync(string? value)
+        {
+            EscritaTentada = true;
+            return falhaNaEscrita
+                ? Task.FromException(new IOException("MARCADOR_EXCECAO_ESCRITA"))
+                : base.WriteAsync(value);
+        }
+
+        public override Task FlushAsync()
+        {
+            FlushTentado = true;
+            return Task.FromException(new IOException("MARCADOR_EXCECAO_FLUSH"));
+        }
+    }
+
+    private sealed class ContencaoDoTeste(Process processo) : IContencaoDeAgente
+    {
+        public async Task EncerrarEConfirmarVaziaAsync(CancellationToken cancellationToken)
+        {
+            if (!processo.HasExited) processo.Kill();
+            await processo.WaitForExitAsync(cancellationToken);
+        }
+
+        public void Dispose() { }
+    }
+
+    private sealed class LogRpc : ILogger<UsageQuotaReader>
+    {
+        public List<string[]> Eventos { get; } = [];
+        public IEnumerable<string> Resultados => Eventos.Select(e => string.Join(' ', e[7..]));
+        public bool IsEnabled(LogLevel level) => true;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Assert.Null(exception);
+            Assert.Equal(383, id.Id);
+            var mensagem = formatter(state, exception);
+            Assert.Matches(@"^DANTE_COTA_RPC_V1 [0-9a-f]{32}( [0-9]+){7}$", mensagem);
+            Eventos.Add(mensagem.Split(' '));
+        }
     }
 
     [Fact]
@@ -109,15 +230,20 @@ public sealed class UsageQuotaReaderTests : IDisposable
     public async Task SlowAnswerTimesOutAndCancellationIsNotATimeout()
     {
         var launcher = new ProbeLauncher("hang-limits");
-        var reader = new UsageQuotaReader(launcher, Workspace(), timeout: TimeSpan.FromSeconds(2));
+        var log = new LogRpc();
+        var reader = new UsageQuotaReader(launcher, Workspace(), timeout: TimeSpan.FromSeconds(2), logger: log);
         var exception = await Assert.ThrowsAsync<UsageQueryException>(() => reader.ReadAsync(AgentKind.Codex));
         Assert.Equal(UsageQueryFailure.Timeout, exception.Failure);
+        Assert.Equal(["1 1", "1 2", "2 1", "3 1", "3 2", "4 1", "4 6"], log.Resultados);
         await WaitUntilExitedAsync(launcher.Started.Single().ProcessId);
 
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        var patient = new UsageQuotaReader(new ProbeLauncher("hang-limits"), Workspace(), timeout: TimeSpan.FromMinutes(1));
+        var cancelLog = new LogRpc();
+        var patient = new UsageQuotaReader(new ProbeLauncher("hang-limits"), Workspace(),
+            timeout: TimeSpan.FromMinutes(1), logger: cancelLog);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             patient.ReadAsync(AgentKind.Codex, cancellation.Token));
+        Assert.EndsWith(" 7", cancelLog.Resultados.Last());
     }
 
     [Fact]

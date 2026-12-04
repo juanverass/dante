@@ -138,6 +138,11 @@ internal static class FakeCodex
             switch (method)
             {
                 case "initialize":
+                    if (args.Contains("invalid-initialize"))
+                    {
+                        Console.WriteLine("{MARCADOR_RESPOSTA_INVALIDA");
+                        break;
+                    }
                     Reply(new JsonObject { ["userAgent"] = "fake-codex/0.157.1" });
                     break;
                 case "initialized":
