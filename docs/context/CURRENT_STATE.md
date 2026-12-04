@@ -409,6 +409,9 @@ em implementação isolada, usa scopes systemd/cgroup v2 somente no Linux; o bac
 Windows foi removido e o modo estrito recusa outras plataformas. Completion exige contenção vazia. O bootstrap Linux anuncia seu PID por
 handshake; identidade, pidfd, cgroup e a barreira (pipe de liberação explícita do lançamento, sem SIGSTOP, #381/AD-93)
 são confirmados antes de liberar a CLI, também sob ptrace.
+A leitura de cota do Codex emite metadados RPC de esquema fechado (#383). O
+[plano de evidência D2](../development/d2-evidencia-rpc.md) descreve a correlação com
+a cadeia contida e as lacunas que exigem decisão antes da janela operacional.
 Falhas de inicialização sempre tentam encerrar o bootstrap, parar a unidade e confirmar
 vazio, com prazos independentes e agregação da falha original e dos erros de limpeza. Não há fallback automático e o modo de
 compatibilidade requer configuração explícita. Homelab permanece sem migração operacional.

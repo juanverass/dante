@@ -4,6 +4,7 @@ using Dante.Application.Uso;
 using Dante.Domain.Agentes;
 using Dante.Infrastructure.Agentes;
 using Dante.Infrastructure.Contextos;
+using Microsoft.Extensions.Logging;
 
 namespace Dante.Infrastructure.Uso;
 
@@ -16,7 +17,8 @@ public sealed class UsageQuotaReader(
     IInteractiveAgentProcessLauncher launcher,
     GeneralWorkspace workspace,
     TimeProvider? time = null,
-    TimeSpan? timeout = null) : IUsageQuotaReader
+    TimeSpan? timeout = null,
+    ILogger<UsageQuotaReader>? logger = null) : IUsageQuotaReader
 {
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan CloseGracePeriod = TimeSpan.FromSeconds(5);
@@ -36,7 +38,7 @@ public sealed class UsageQuotaReader(
             try
             {
                 return agent == AgentKind.Codex
-                    ? await QueryCodexAsync(limit.Token)
+                    ? await QueryCodexAsync(limit.Token, cancellationToken)
                     : await QueryClaudeAsync(limit.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -62,61 +64,148 @@ public sealed class UsageQuotaReader(
         }
     }
 
-    private async Task<UsageReport> QueryCodexAsync(CancellationToken cancellationToken)
+    private async Task<UsageReport> QueryCodexAsync(CancellationToken cancellationToken, CancellationToken solicitante)
     {
-        await using var process = await launcher.StartAsync(new AgentProcessRequest(AgentKind.Codex, workspace.Path,
-            ["app-server", "--listen", "stdio://"], IsGeneral: true), cancellationToken: cancellationToken);
-        var nextId = 0;
+        var leitura = Guid.NewGuid();
+        var pid = 0;
+        long inicio = 0;
+        var ordem = 0;
+        var metodo = MetodoRpcDeCota.Nenhum;
 
-        async Task<(JsonObject? Result, string? Error)> RequestAsync(string method, JsonObject parameters)
+        void Registrar(ResultadoRpcDeCota resultado)
         {
-            var id = ++nextId;
-            await process.WriteLineAsync(new JsonObject
+            ++ordem;
+            try
             {
-                ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method, ["params"] = parameters
-            }.ToJsonString(), cancellationToken);
-            var reply = await ReadUntilAsync(process, message =>
-                message["method"] is null && message["id"] is JsonValue value &&
-                value.TryGetValue<int>(out var replyId) && replyId == id, cancellationToken);
-            return reply["result"] is JsonObject result
-                ? (result, null)
-                : (null, (string?)reply["error"]?["message"] ?? string.Empty);
+                EvidenciaRpcDeCota.Registrar(logger, leitura, Environment.ProcessId, pid, inicio,
+                    System.Diagnostics.Stopwatch.GetTimestamp(), ordem, (int)metodo, (int)resultado);
+            }
+            catch (Exception)
+            {
+                // Uma falha do provedor de log deixa uma lacuna na evidência, sem interferir na leitura.
+            }
         }
 
-        var (initialized, _) = await RequestAsync("initialize", new JsonObject
+        try
         {
-            ["clientInfo"] = new JsonObject { ["name"] = "dante", ["version"] = "1.0" }
-        });
-        if (initialized is null)
-            throw new UsageQueryException(UsageQueryFailure.Unsupported, "o Codex recusou o initialize");
-        await process.WriteLineAsync(new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "initialized" }.ToJsonString(),
-            cancellationToken);
+            UsageReport report;
+            await using (var process = await launcher.StartAsync(new AgentProcessRequest(AgentKind.Codex, workspace.Path,
+                ["app-server", "--listen", "stdio://"], IsGeneral: true), cancellationToken: cancellationToken))
+            {
+                pid = process.ProcessId;
+                inicio = process.ObterInicioLinux();
+                var nextId = 0;
 
-        // Only the account type is read: e-mail and ids never leave this method.
-        var (account, accountError) = await RequestAsync("account/read", new JsonObject());
-        if (account is null) throw CodexFailure(accountError!);
-        switch ((string?)account["account"]?["type"])
-        {
-            case null:
-                throw new UsageQueryException(UsageQueryFailure.NotAuthenticated,
-                    "o Codex não está autenticado neste host; entre com `codex login` na máquina do D.A.N.T.E.");
-            case "chatgpt":
-                break;
-            case "apiKey":
-                throw new UsageQueryException(UsageQueryFailure.NoSubscription,
-                    "o Codex está autenticado por API key, que não tem cota de assinatura ChatGPT");
-            default:
-                throw new UsageQueryException(UsageQueryFailure.NoSubscription,
-                    "o Codex não está autenticado com uma conta ChatGPT, então não há cota de assinatura");
+                async Task EmitirAsync(MetodoRpcDeCota atual, JsonObject mensagem)
+                {
+                    metodo = atual;
+                    try
+                    {
+                        await process.WriteLineAsync(mensagem.ToJsonString(), cancellationToken);
+                    }
+                    catch (AgentProcessInputClosedException)
+                    {
+                        Registrar(ResultadoRpcDeCota.FalhaDeEmissao);
+                        throw;
+                    }
+
+                    Registrar(ResultadoRpcDeCota.Emitido);
+                }
+
+                async Task<(JsonObject? Result, string? Error)> RequestAsync(
+                    MetodoRpcDeCota atual, JsonObject parameters)
+                {
+                    var id = ++nextId;
+                    await EmitirAsync(atual, new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = NomeRpc(atual), ["params"] = parameters
+                    });
+
+                    try
+                    {
+                        var reply = await ReadUntilAsync(process, message =>
+                            message["method"] is null && message["id"] is JsonValue value &&
+                            value.TryGetValue<int>(out var replyId) && replyId == id, cancellationToken);
+                        if (reply["result"] is JsonObject result)
+                        {
+                            Registrar(ResultadoRpcDeCota.RespostaAceita);
+                            return (result, null);
+                        }
+
+                        var error = (string?)reply["error"]?["message"] ?? string.Empty;
+                        Registrar(reply["error"] is JsonObject
+                            ? ResultadoRpcDeCota.RespostaDeErro
+                            : ResultadoRpcDeCota.RespostaInvalida);
+                        return (null, error);
+                    }
+                    catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException)
+                    {
+                        Registrar(ResultadoRpcDeCota.RespostaInvalida);
+                        throw;
+                    }
+                }
+
+                var (initialized, _) = await RequestAsync(MetodoRpcDeCota.Initialize, new JsonObject
+                {
+                    ["clientInfo"] = new JsonObject { ["name"] = "dante", ["version"] = "1.0" }
+                });
+                if (initialized is null)
+                    throw new UsageQueryException(UsageQueryFailure.Unsupported, "o Codex recusou o initialize");
+                await EmitirAsync(MetodoRpcDeCota.Initialized, new JsonObject
+                {
+                    ["jsonrpc"] = "2.0", ["method"] = NomeRpc(MetodoRpcDeCota.Initialized)
+                });
+
+                // Only the account type is read: e-mail and ids never leave this method.
+                var (account, accountError) = await RequestAsync(MetodoRpcDeCota.AccountRead, new JsonObject());
+                if (account is null) throw CodexFailure(accountError!);
+                switch ((string?)account["account"]?["type"])
+                {
+                    case null:
+                        throw new UsageQueryException(UsageQueryFailure.NotAuthenticated,
+                            "o Codex não está autenticado neste host; entre com `codex login` na máquina do D.A.N.T.E.");
+                    case "chatgpt":
+                        break;
+                    case "apiKey":
+                        throw new UsageQueryException(UsageQueryFailure.NoSubscription,
+                            "o Codex está autenticado por API key, que não tem cota de assinatura ChatGPT");
+                    default:
+                        throw new UsageQueryException(UsageQueryFailure.NoSubscription,
+                            "o Codex não está autenticado com uma conta ChatGPT, então não há cota de assinatura");
+                }
+
+                var (limits, limitsError) = await RequestAsync(MetodoRpcDeCota.RateLimitsRead,
+                    new JsonObject { ["excludeResetCreditDetails"] = true });
+                if (limits is null) throw CodexFailure(limitsError!);
+
+                var queriedAt = time.GetUtcNow();
+                await process.StopAsync(CloseGracePeriod);
+                report = ParseCodex(limits, queriedAt);
+            }
+            metodo = MetodoRpcDeCota.Nenhum;
+            Registrar(ResultadoRpcDeCota.Concluido);
+            return report;
         }
-
-        var (limits, limitsError) = await RequestAsync("account/rateLimits/read",
-            new JsonObject { ["excludeResetCreditDetails"] = true });
-        if (limits is null) throw CodexFailure(limitsError!);
-        var queriedAt = time.GetUtcNow();
-        await process.StopAsync(CloseGracePeriod);
-        return ParseCodex(limits, queriedAt);
+        catch (OperationCanceledException)
+        {
+            Registrar(solicitante.IsCancellationRequested ? ResultadoRpcDeCota.Cancelado : ResultadoRpcDeCota.Timeout);
+            throw;
+        }
+        catch (Exception)
+        {
+            Registrar(ResultadoRpcDeCota.Falhou);
+            throw;
+        }
     }
+
+    private static string NomeRpc(MetodoRpcDeCota metodo) => metodo switch
+    {
+        MetodoRpcDeCota.Initialize => "initialize",
+        MetodoRpcDeCota.Initialized => "initialized",
+        MetodoRpcDeCota.AccountRead => "account/read",
+        MetodoRpcDeCota.RateLimitsRead => "account/rateLimits/read",
+        _ => throw new ArgumentOutOfRangeException(nameof(metodo))
+    };
 
     private async Task<UsageReport> QueryClaudeAsync(CancellationToken cancellationToken)
     {

@@ -119,6 +119,28 @@ public sealed class InteractiveAgentProcess : IAsyncDisposable
 
     public int ProcessId { get; }
 
+    // /proc/<pid>/stat, campo 22 em ticks desde boot. Zero significa identidade indisponível.
+    internal long ObterInicioLinux()
+    {
+        if (!OperatingSystem.IsLinux()) return 0;
+        try
+        {
+            if (process.HasExited) return 0;
+            var stat = File.ReadAllText($"/proc/{ProcessId}/stat");
+            var campos = stat[(stat.LastIndexOf(')') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (!process.HasExited && campos.Length > 19 &&
+                long.TryParse(campos[19], System.Globalization.CultureInfo.InvariantCulture, out var inicio))
+                return inicio;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                                              or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // O coletor reprova a ausência de identidade, sem alterar o comportamento do processo.
+        }
+
+        return 0;
+    }
+
     public DateTimeOffset StartedAtUtc { get; }
 
     public InteractiveAgentProcessState State
