@@ -336,17 +336,16 @@ Só estas quatro operações: sem editar, desativar, arquivar ou forçar. `--jso
 | --- | --- |
 | `ConnectionStrings__Dante` | só do **ambiente do processo**; no `appsettings.json` ao lado do executável é recusada; nunca argumento ou JSON |
 | `--banco host:porta/database` | igual ao destino da conexão (host TCP único, porta e database) **e** presente em `CadastroLocal__BancosPermitidos` (lista separada por vírgula; vazia recusa tudo). A porta **5432** (banco canônico) é sempre recusada nesta versão, mesmo se permitida |
-| `--autor <apelido>` | `CadastroLocal__Autores__<apelido>__Id` com ID positivo, e esse ID presente em `Telegram__AllowedUserIds` (a allowlist do proprietário que o Worker já autoriza, lida como no `TelegramUserAuthorizer`). A associação é declarada à mão; nada vem do login do SO ou do GitHub, e nenhum ID aparece na saída |
+| `--autor <apelido>` | `CadastroLocal__Autores__<apelido>__Id` com ID positivo, e esse ID presente em `CadastroLocal__ProprietariosPermitidos` (IDs separados por vírgula). Na ausência dessa configuração, o cadastro usa a lista legada `Telegram__AllowedUserIds`. A associação é declarada à mão; nada vem do login do SO ou do GitHub, e nenhum ID aparece na saída |
 | migrations | o ledger (`orquestracao`) sem migrations pendentes; o cadastro nunca migra |
 | `DANTE_MODO` | diferente de `local` recusa o cadastro (código 2), sem cair para o local |
 
-Exemplo, num subshell, exportando só o necessário (a conexão do laboratório vem de um arquivo 600 dele; a allowlist do
-proprietário é lida do `dante.env` sem ser impressa):
+Exemplo em um subshell com a conexão do laboratório em um arquivo de modo 0600 e um ID de proprietário de exemplo:
 
 ```bash
 ( set -a; . ~/.config/dante/lab-e4/cadastro.env; set +a
-  export Telegram__AllowedUserIds="$(sed -n 's/^Telegram__AllowedUserIds=//p' ~/.config/dante/dante.env)"
-  export CadastroLocal__BancosPermitidos=127.0.0.1:55434/dante_lab_e4 CadastroLocal__Autores__dono__Id=<id do proprietário>
+  export CadastroLocal__BancosPermitidos=127.0.0.1:55434/dante_lab_e4
+  export CadastroLocal__Autores__dono__Id=42 CadastroLocal__ProprietariosPermitidos=42
   dante cadastro listar --banco 127.0.0.1:55434/dante_lab_e4 )
 ```
 

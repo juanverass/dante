@@ -216,6 +216,26 @@ public sealed class CadastroLocalTests : IDisposable
         Assert.False(File.Exists(Auditoria()));
     }
 
+    [Theory]
+    [InlineData("42", null, true)]
+    [InlineData("", "42", false)]
+    [InlineData("42,inválido", "42", false)]
+    [InlineData("99", "42", false)]
+    public void ListaDeProprietariosDaCliTemPrecedenciaSobreTelegram(string local, string? telegram, bool autorizado)
+    {
+        var configuracao = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["CadastroLocal:Autores:dono:Id"] = "42",
+            ["CadastroLocal:ProprietariosPermitidos"] = local,
+            ["Telegram:AllowedUserIds"] = telegram
+        }).Build();
+
+        if (autorizado)
+            Assert.Equal(42L, ConfiguracaoDoCadastroLocal.ConferirAutor(configuracao, "dono").Id);
+        else
+            Assert.Throws<CadastroLocalRecusadoException>(() => ConfiguracaoDoCadastroLocal.ConferirAutor(configuracao, "dono"));
+    }
+
     [Fact]
     public void AutorDaAllowlistLocalPresenteNaDoProprietarioEAceitoSemDiferenciarCaixaDoApelido()
     {

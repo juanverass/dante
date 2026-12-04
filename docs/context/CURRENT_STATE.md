@@ -228,7 +228,8 @@ Detalhes de uso: [README](../../README.md).
 - cadastro administrativo local pela CLI (#373, AD-89): `dante cadastro agente criar`, `grupo criar`, `grupo ativar` e
   `listar`, sobre os AppServices do Telegram, só no host (sem `--modo`, sem rota na WebApi), conexão só pelo ambiente,
   `--banco` conferido contra a conexão e `CadastroLocal:BancosPermitidos`, porta 5432 sempre recusada, autor de
-  `CadastroLocal:Autores` presente em `Telegram:AllowedUserIds`, sem migrar, com auditoria local `cli-local` (700/600)
+  `CadastroLocal:Autores` presente em `CadastroLocal:ProprietariosPermitidos` (com fallback legado para
+  `Telegram:AllowedUserIds`), sem migrar, com auditoria local `cli-local` (700/600)
   e recusa do domínio no código 7. Testado com PostgreSQL 17 descartável; **não executado em banco real ou
   laboratório** e a CLI não foi publicada no homelab. O mesmo agente como implementador e revisor é recusado pelo domínio (#374) e sai 7 sem gravar;
 - migração da orquestração com destino confirmado (#369, AD-90): `--orquestracao migrate` exige `--destino`,

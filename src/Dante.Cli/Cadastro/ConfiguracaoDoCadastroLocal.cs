@@ -24,15 +24,16 @@ public sealed record AutorDoCadastro(string Apelido, long Id);
 //   (vazia recusa tudo). A porta 5432 do banco canônico é recusada mesmo se permitida por engano; socket Unix e mais de
 //   um host também, porque o destino deixaria de ser verificável;
 // * autor: --autor é um apelido de CadastroLocal:Autores:<apelido>:Id, e esse ID precisa estar em
-//   Telegram:AllowedUserIds, a allowlist do proprietário que o Worker já autoriza, com a mesma leitura estrita do
-//   TelegramUserAuthorizer (uma entrada malformada não autoriza ninguém). Nada é derivado do login do SO ou do GitHub, e
+//   CadastroLocal:ProprietariosPermitidos. Instalações anteriores podem continuar usando Telegram:AllowedUserIds
+//   quando a chave local estiver ausente. Uma lista malformada não autoriza ninguém. Nada é derivado do login do SO ou do GitHub, e
 //   nenhuma mensagem mostra IDs ou o conteúdo das allowlists.
 public static class ConfiguracaoDoCadastroLocal
 {
     public const string ChaveDaConexao = "ConnectionStrings:Dante";
     public const string ChaveDosBancos = "CadastroLocal:BancosPermitidos";
     public const string SecaoDosAutores = "CadastroLocal:Autores";
-    public const string ChaveDoProprietario = "Telegram:AllowedUserIds";
+    public const string ChaveDoProprietario = "CadastroLocal:ProprietariosPermitidos";
+    private const string ChaveLegadaDoProprietario = "Telegram:AllowedUserIds";
     public const int PortaDoBancoCanonico = 5432;
 
     public static DestinoDoCadastro LerDestino(string banco)
@@ -99,9 +100,10 @@ public static class ConfiguracaoDoCadastroLocal
         if (!long.TryParse(escolhido[0]["Id"], NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0)
             throw new CadastroLocalRecusadoException($"o autor escolhido não tem Id numérico positivo em {SecaoDosAutores}. " +
                 "Nada foi lido.");
-        if (!Proprietarios(configuracao[ChaveDoProprietario]).Contains(id))
+        var chave = configuracao[ChaveDoProprietario] is null ? ChaveLegadaDoProprietario : ChaveDoProprietario;
+        if (!Proprietarios(configuracao[chave]).Contains(id))
             throw new CadastroLocalRecusadoException("não foi possível conferir o autor na allowlist do proprietário " +
-                $"({ChaveDoProprietario}): ausente, malformada ou sem esse ID. Nada foi lido.");
+                $"({chave}): ausente, malformada ou sem esse ID. Nada foi lido.");
         return new AutorDoCadastro(escolhido[0].Key, id);
     }
 
