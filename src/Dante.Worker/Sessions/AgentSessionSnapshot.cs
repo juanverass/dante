@@ -1,3 +1,4 @@
+using Dante.Worker.Execucoes;
 using Dante.Application.Agentes;
 using Dante.Worker.Jobs;
 
@@ -52,7 +53,9 @@ public sealed record SessionStartRequest(
     AgenteDaSessao? RegisteredAgent = null,
     // Reserved session of a task step (AD-68): its events go only to this observer, it never becomes the owner's
     // active session and the owner's commands do not reach it. Null keeps every session exactly as before.
-    IAgentSessionEventSink? Observer = null);
+    IAgentSessionEventSink? Observer = null,
+    // Channel of OwnerUserId in the ledger: the supervised CLI (#369) owns its roteiros as cli-local.
+    string Canal = LedgerChannel.Telegram);
 
 // DiscardedMessages: queued messages dropped by an interrupt.
 public sealed record SessionResult(

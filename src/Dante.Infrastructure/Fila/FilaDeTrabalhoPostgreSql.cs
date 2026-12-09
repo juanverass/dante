@@ -218,6 +218,17 @@ public sealed class FilaDeTrabalhoPostgreSql(OrquestracaoDbContext context, Time
         return await comando.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
+    public async Task<bool> LiberarAguardandoClaimAsync(Guid idTrabalho, CancellationToken cancellationToken = default)
+    {
+        if (context.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Liberar o trabalho exige a transação que o travou.");
+        var agora = Agora;
+        return await context.Set<TrabalhoDaFila>()
+            .Where(x => x.Id == idTrabalho && x.Estado == EstadoDoTrabalho.Pendente &&
+                        x.DisponivelEm == DateTimeOffset.MaxValue)
+            .ExecuteUpdateAsync(x => x.SetProperty(t => t.DisponivelEm, agora), cancellationToken) == 1;
+    }
+
     public async Task<IReadOnlyList<TrabalhoDaFila>> ListarAtivosAsync(IReadOnlyCollection<Guid> idsExecucao,
         CancellationToken cancellationToken = default) =>
         idsExecucao.Count == 0 ? [] : await context.Set<TrabalhoDaFila>().AsNoTracking()

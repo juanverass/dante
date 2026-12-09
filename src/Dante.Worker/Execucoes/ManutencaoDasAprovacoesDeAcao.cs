@@ -14,7 +14,8 @@ public sealed class ManutencaoDasAprovacoesDeAcao(IServiceScopeFactory escopos, 
     public static readonly TimeSpan IntervaloPadrao = TimeSpan.FromMinutes(1);
 
     private readonly TimeSpan intervalo = intervalo ?? IntervaloPadrao;
-    private bool recuperado;
+    private volatile bool recuperado;
+    internal bool RecuperacaoConcluida => recuperado;
 
     public override async Task StartAsync(CancellationToken cancellationToken)
     {

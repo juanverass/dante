@@ -1595,3 +1595,11 @@ Nenhuma credencial do Worker chega a Claude ou Codex, em nenhum modo:
 Testes: `AmbienteDosAgentesTests` (filhos reais com canários de CI, GitHub App, GitHub, Telegram, banco, Brain,
 Google, coordenação, AWS/NPM e agentes SSH/D-Bus; scope estrito e sandbox real como testes opt-in), `AgentProcessExecutorTests`
 e `InteractiveAgentProcessTests`.
+
+## Supervisão local pela CLI (#369, AD-94)
+
+O Worker Linux pode compor a supervisão por socket Unix local (#369, AD-94), opt-in
+e acessível à conta dedicada autorizada. A CLI consulta o plano, prepara e libera
+o roteiro após claim executado, acompanha a revisão, decide o artefato, solicita,
+aprova e executa ações individuais no gateway e confere o CI no head informado.
+O piloto #385 depende de revisão, credenciais dedicadas e autorização da janela.

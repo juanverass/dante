@@ -14,6 +14,10 @@ public interface IEntregaDoArtefatoAppService
     Task<SolicitacaoDeEntregaDto> SolicitarAsync(ProprietarioDaExecucao dono, string codigo, string? mensagem,
         CancellationToken cancellationToken = default);
 
+    // Mesmo pedido, mantendo uma aprovação já gravada disponível para a execução explícita.
+    Task<SolicitacaoDeEntregaDto> PedirSemExecutarAsync(ProprietarioDaExecucao dono, string codigo, string? mensagem,
+        CancellationToken cancellationToken = default);
+
     // Executa a entrega aprovada pelo dono. Nulo quando o pedido não é uma entrega do artefato (ou não é do dono): quem
     // decide no gateway chama isto depois de toda aprovação, e só a entrega responde. O gateway confere o resto:
     // aprovação válida, prazo, payload remontado com os fatos atuais (conteúdo e HEAD da worktree, autor configurado) e a

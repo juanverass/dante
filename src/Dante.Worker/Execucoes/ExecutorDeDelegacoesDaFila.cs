@@ -106,6 +106,7 @@ public sealed class ExecutorDeDelegacoesDaFila(
         // perfil delegacao, com o escopo desta etapa: a única forma de entregar o resultado.
         var pedido = new SessionStartRequest(delegada.IdDoUsuarioNoCanal, configuracao.Driver, contexto, AmbienteMinimo,
             AgentPermissionProfile.Plan, new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
+            Canal: delegada.Canal,
             RegisteredAgent: new AgenteDaSessao(delegada.Delegacao.Destinatario, delegada.Versao, Instrucoes(delegada))
             {
                 TetoDaExecucao = AgentPermissionProfile.Plan,

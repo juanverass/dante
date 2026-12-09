@@ -15,6 +15,7 @@ public static class TextosDeAjuda
 
         Comandos:
           esteira plano             Mostra o plano Sombra da esteira para uma Issue (somente leitura).
+          supervisionar             Opera o Worker local com aprovações humanas.
           cadastro                  Cadastro administrativo local de agentes e grupos (só no host).
           remoto credencial gerar   Gera a credencial deste cliente para o modo remoto (só o hash é exibido).
 

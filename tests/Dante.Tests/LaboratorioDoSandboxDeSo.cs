@@ -157,6 +157,11 @@ internal sealed class ResolvedorFixo(string executavel) : IAgentExecutableResolv
     public string? Resolve(AgentKind agent) => executavel;
 }
 
+internal sealed class SandboxDeSoTheoryAttribute : TheoryAttribute
+{
+    public SandboxDeSoTheoryAttribute() => Skip = new SandboxDeSoFactAttribute().Skip;
+}
+
 internal sealed class SandboxDeSoFactAttribute : FactAttribute
 {
     public SandboxDeSoFactAttribute()

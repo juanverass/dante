@@ -52,5 +52,6 @@ public enum TipoDeEventoDeOrquestracao
     ImplementadorTransferido,
     AguardandoCota,
     ContinuidadeRetomada,
-    ContinuidadeBloqueada
+    ContinuidadeBloqueada,
+    RoteiroLiberadoAposClaim
 }
