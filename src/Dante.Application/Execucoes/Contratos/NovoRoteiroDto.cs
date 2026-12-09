@@ -7,4 +7,4 @@ namespace Dante.Application.Execucoes;
 // conferidas), o objetivo bruto (redigido antes de qualquer gravação; o bruto nunca é persistido), o contexto de
 // repositório e a origem. Número já reservado; a chave deduplica a mensagem da interface.
 public sealed record NovoRoteiroDto(ResolucaoDeGrupoDto Grupo, string Objetivo, JobExecutionContext Contexto, long Numero,
-    string Canal, long IdDoUsuarioNoCanal, string ChaveDeDeduplicacao);
+    string Canal, long IdDoUsuarioNoCanal, string ChaveDeDeduplicacao, bool AguardarClaim = false);

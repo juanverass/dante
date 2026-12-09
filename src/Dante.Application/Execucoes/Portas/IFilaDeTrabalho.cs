@@ -66,6 +66,9 @@ public interface IFilaDeTrabalho
     // Na mesma transação que travou o trabalho: Pendente → Descartado. Falso se ele não estava mais pendente.
     Task<bool> DescartarPendenteAsync(Guid idTrabalho, string motivo, CancellationToken cancellationToken = default);
 
+    // Disponibiliza uma única vez o trabalho inicial de um roteiro supervisionado, na transação que o travou.
+    Task<bool> LiberarAguardandoClaimAsync(Guid idTrabalho, CancellationToken cancellationToken = default);
+
     // Leitura sem rastreamento dos trabalhos não terminais de várias execuções (#305), para classificar a espera.
     Task<IReadOnlyList<TrabalhoDaFila>> ListarAtivosAsync(IReadOnlyCollection<Guid> idsExecucao,
         CancellationToken cancellationToken = default);

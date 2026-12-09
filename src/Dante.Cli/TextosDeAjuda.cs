@@ -15,6 +15,7 @@ public static class TextosDeAjuda
 
         Comandos:
           esteira plano             Mostra o plano Sombra da esteira para uma Issue (somente leitura).
+          supervisionar             Opera o Worker local com aprovações humanas.
           cadastro                  Cadastro administrativo local de agentes e grupos (só no host).
           remoto credencial gerar   Gera a credencial deste cliente para o modo remoto (só o hash é exibido).
 
@@ -130,7 +131,7 @@ public static class TextosDeAjuda
         Opções:
           --arquivo <caminho>  JSON com a configuração (arquivo regular de até 64 KiB). Sem autor, banco ou credencial.
           --autor <apelido>    Apelido de CadastroLocal:Autores:<apelido>:Id; o ID precisa estar em
-                               Telegram:AllowedUserIds (o proprietário que o Worker autoriza).
+                               CadastroLocal:ProprietariosPermitidos.
           --banco <destino>    Confirmação do destino: igual ao de ConnectionStrings__Dante e presente em
                                CadastroLocal:BancosPermitidos. A porta 5432 (banco canônico) é sempre recusada.
           --versao <n>         Versão do grupo a ativar.
@@ -142,7 +143,8 @@ public static class TextosDeAjuda
           ConnectionStrings__Dante       só pelo ambiente do processo; nunca argumento, JSON ou appsettings.json.
           CadastroLocal__BancosPermitidos  destinos host:porta/database aceitos, separados por vírgula (vazia recusa).
           CadastroLocal__Autores__<apelido>__Id  ID gravado como autor.
-          Telegram__AllowedUserIds       allowlist do proprietário, usada só para conferir o autor (nada é exibido).
+          CadastroLocal__ProprietariosPermitidos  IDs autorizados, separados por vírgula.
+          Telegram__AllowedUserIds       lista legada, consultada se a lista local estiver ausente.
 
         Cada gravação registra intenção e resultado em ~/.local/state/dante/cadastro-local.jsonl (600), com a origem
         cli-local. Modelo ou esforço no JSON do agente fazem o catálogo do driver ser consultado (processo efêmero).

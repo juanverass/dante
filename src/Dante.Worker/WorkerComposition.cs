@@ -7,6 +7,7 @@ using Dante.Worker.Jobs;
 using Dante.Worker.Planilhas;
 using Dante.Worker.Sessions;
 using Dante.Worker.Telegram;
+using Dante.Worker.Supervisao;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -83,6 +84,10 @@ internal static class WorkerComposition
         services.AddSingleton<ITelegramBotApi, TelegramBotApi>();
         services.AddHostedService<Worker>();
         services.AddHostedService<TelegramPollingService>();
+        if (OperatingSystem.IsLinux())
+            SocketDaSupervisao.Registrar(services, configuration, OrquestracaoHabilitada(configuration));
+        else if (configuration.GetValue<bool>("CliSupervisionada:Habilitada"))
+            throw new InvalidOperationException("A supervisão por socket Unix exige Linux.");
         return services;
     }
 

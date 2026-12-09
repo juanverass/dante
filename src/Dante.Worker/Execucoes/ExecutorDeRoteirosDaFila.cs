@@ -63,8 +63,14 @@ public sealed class ExecutorDeRoteirosDaFila(
     public bool PodeExecutar(AlvoDoTrabalhoDto alvo) => true;
 
     // Grupo resolvido, contexto e objetivo bruto → execução, snapshot e trabalho numa transação; só então a resposta.
-    public async Task<CriacaoDaTarefa> CriarAsync(ResolucaoDeGrupoDto grupo, string objetivo, JobExecutionContext contexto,
-        long idDoUsuario, string chaveDeDeduplicacao, long acimaDe, CancellationToken cancellationToken)
+    public Task<CriacaoDaTarefa> CriarAsync(ResolucaoDeGrupoDto grupo, string objetivo, JobExecutionContext contexto,
+        long idDoUsuario, string chaveDeDeduplicacao, long acimaDe, CancellationToken cancellationToken) =>
+        CriarAsync(grupo, objetivo, contexto, new(LedgerChannel.Telegram, idDoUsuario), chaveDeDeduplicacao, acimaDe,
+            aguardarClaim: false, cancellationToken);
+
+    internal async Task<CriacaoDaTarefa> CriarAsync(ResolucaoDeGrupoDto grupo, string objetivo, JobExecutionContext contexto,
+        ProprietarioDaExecucao dono, string chaveDeDeduplicacao, long acimaDe, bool aguardarClaim,
+        CancellationToken cancellationToken)
     {
         if (await espelho.ReservarNumeroDeExecucaoAsync(acimaDe, cancellationToken) is not { } numero)
             return new CriacaoDaTarefa(null, null, ExecutorDeTarefasDaFila.FilaIndisponivel);
@@ -74,17 +80,24 @@ public sealed class ExecutorDeRoteirosDaFila(
         {
             await using var escopo = escopos.CreateAsyncScope();
             var criado = await escopo.ServiceProvider.GetRequiredService<IRoteirosAppService>().EnfileirarAsync(
-                new NovoRoteiroDto(grupo, objetivo, contexto, numero, LedgerChannel.Telegram, idDoUsuario,
-                    chaveDeDeduplicacao), cancellationToken);
+                new NovoRoteiroDto(grupo, objetivo, contexto, numero, dono.Canal, dono.IdDoUsuario,
+                    chaveDeDeduplicacao, aguardarClaim), cancellationToken);
             if (!criado.Execucao.Novo)
             {
                 objetivos.TryRemove(numero, out _);
-                return new CriacaoDaTarefa(null, null, $"Pedido já recebido como {criado.Execucao.Codigo}.");
+                return aguardarClaim
+                    ? new CriacaoDaTarefa(criado.Execucao.Numero, criado.Execucao.Codigo, null)
+                    : new CriacaoDaTarefa(null, null, $"Pedido já recebido como {criado.Execucao.Codigo}.");
             }
             logger.LogInformation("Roteiro {Execucao} do grupo {Grupo} v{Versao} enfileirado.", criado.Execucao.Codigo,
                 grupo.Nome, grupo.Versao?.Numero);
             sinal.Sinalizar();
             return new CriacaoDaTarefa(numero, criado.Execucao.Codigo, null);
+        }
+        catch (OperationCanceledException)
+        {
+            objetivos.TryRemove(numero, out _);
+            throw;
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {
@@ -252,7 +265,7 @@ public sealed class ExecutorDeRoteirosDaFila(
         var principal = controle.Worktrees.Single(w => w.Principal);
         var pedido = new SessionStartRequest(roteiro.IdDoUsuarioNoCanal, configuracao.Driver,
             JobExecutionContext.Repository(principal.Alias, principal.Caminho), AmbienteMinimo, perfil,
-            new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
+            new AgentModelSelection(configuracao.Modelo, configuracao.Esforco), Canal: roteiro.Canal,
             RegisteredAgent: new AgenteDaSessao(participante.Handle, versao, Instrucoes(roteiro, participante, escreve: true))
             {
                 TetoDaExecucao = perfil,
@@ -391,7 +404,7 @@ public sealed class ExecutorDeRoteirosDaFila(
         var configuracao = versao.Configuracao;
         var pedido = new SessionStartRequest(roteiro.IdDoUsuarioNoCanal, configuracao.Driver,
             JobExecutionContext.Repository(principal.Alias, principal.Caminho), AmbienteMinimo, AgentPermissionProfile.Plan,
-            new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
+            new AgentModelSelection(configuracao.Modelo, configuracao.Esforco), Canal: roteiro.Canal,
             RegisteredAgent: new AgenteDaSessao(participante.Handle, versao, Instrucoes(roteiro, participante, escreve: false))
             {
                 TetoDaExecucao = AgentPermissionProfile.Plan,

@@ -81,7 +81,7 @@ public sealed class SessionRegistry(
                     // The agent is frozen in the record too: the registered version, or the built-in materialized from
                     // the preferences this session starts with (AD-68).
                     var agent = request.RegisteredAgent;
-                    var registered = new SessaoRegistradaDto(number, request.Agent, LedgerChannel.Telegram,
+                    var registered = new SessaoRegistradaDto(number, request.Agent, request.Canal,
                         request.OwnerUserId, request.Context, request.Profile, request.ModelSelection?.Model,
                         request.ModelSelection?.Effort, entry.CreatedAtUtc,
                         BootDoWorker: ledger!.Identidade?.Boot, MaquinaDoWorker: ledger.Identidade?.Host,

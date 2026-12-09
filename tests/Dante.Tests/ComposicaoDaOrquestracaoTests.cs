@@ -43,6 +43,57 @@ public sealed class ComposicaoDaOrquestracaoTests
         Assert.False(WorkerComposition.OrquestracaoHabilitada(configuracao));
     }
 
+    // Supervisão local (#369): desligada por padrão; a recuperação que ela consulta é a do próprio serviço hospedado.
+    [Fact]
+    public void SupervisaoLocalDesligadaPorPadraoEARecuperacaoEUnica()
+    {
+        var configuracao = Configuracao(BancoFicticio, "true");
+        var services = new ServiceCollection().AddLogging().AddApplication().AddInfrastructure(configuracao)
+            .AddWorker(configuracao);
+        Assert.DoesNotContain(services, s => s.ServiceType == typeof(Dante.Worker.Supervisao.ComandosDaSupervisao));
+        Assert.Single(services, s => s.ImplementationType == typeof(ManutencaoDasAprovacoesDeAcao));
+    }
+
+    // Habilitada, sem token do Telegram: o Worker real resolve o serviço e tudo o que os comandos pedem ao escopo.
+    [Fact]
+    public void SupervisaoLocalHabilitadaResolveNaComposicaoDoWorkerSemTelegram()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var uid = Dante.Infrastructure.Supervisao.IdentidadeDoSocketLocal.UidAtual;
+        if (uid == 0) return;
+        var configuracao = new ConfigurationBuilder().AddConfiguration(Configuracao(BancoFicticio, "true"))
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["CliSupervisionada:Habilitada"] = "true", ["CliSupervisionada:UidDoOperador"] = uid.ToString()
+            }).Build();
+        Assert.Null(configuracao["Telegram:BotToken"]);
+        // O mesmo builder do Program: o host fornece IHostApplicationLifetime e IConfiguration.
+        var services = Microsoft.Extensions.Hosting.Host.CreateEmptyApplicationBuilder(null).Services;
+        services.AddSingleton<IConfiguration>(configuracao).AddApplication().AddInfrastructure(configuracao);
+        // A configuração de supervisão entra à parte: a contenção estrita vem do ambiente do processo, não do teste.
+        services.AddWorker(Configuracao(BancoFicticio, "true"));
+        Dante.Worker.Supervisao.SocketDaSupervisao.Registrar(services, configuracao, orquestracao: true, contencaoEstrita: true);
+        using var provider = services.BuildServiceProvider(validateScopes: true);
+
+        Assert.Single(provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
+            .OfType<Dante.Worker.Supervisao.SocketDaSupervisao>());
+        using var escopo = provider.CreateScope();
+        foreach (var servico in new[]
+                 {
+                     typeof(Dante.Application.IntegracaoDeCodigo.IPlanoDaEsteiraAppService),
+                     typeof(Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService),
+                     typeof(Dante.Application.IntegracaoDeCi.IAcompanhamentoDeCiAppService),
+                     typeof(Dante.Application.Grupos.ICadastroDeGruposAppService),
+                     typeof(Dante.Application.Execucoes.IRoteirosAppService),
+                     typeof(Dante.Application.Execucoes.IEntregaDoArtefatoAppService),
+                     typeof(Dante.Application.Execucoes.IAprovacoesDeAcaoAppService),
+                     typeof(Dante.Application.Execucoes.IConsumidorDeAcoesAprovadas),
+                     typeof(Dante.Application.Execucoes.IControleDeExecucoesAppService),
+                     typeof(Dante.Application.Execucoes.IAcompanhamentoDeExecucoesAppService)
+                 })
+            Assert.NotNull(escopo.ServiceProvider.GetRequiredService(servico));
+    }
+
     [Fact]
     public void ComBancoEAChaveOEspelhoChegaAosRegistriesSemConectarNemMigrar()
     {

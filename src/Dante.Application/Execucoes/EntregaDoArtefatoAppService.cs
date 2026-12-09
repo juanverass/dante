@@ -29,8 +29,14 @@ public sealed class EntregaDoArtefatoAppService(
     private readonly OpcoesDaEntrega opcoes = opcoes ?? new OpcoesDaEntrega();
     private string Maquina => identidade?.Host ?? Environment.MachineName;
 
-    public async Task<SolicitacaoDeEntregaDto> SolicitarAsync(ProprietarioDaExecucao dono, string codigo, string? mensagem,
-        CancellationToken cancellationToken = default)
+    public Task<SolicitacaoDeEntregaDto> SolicitarAsync(ProprietarioDaExecucao dono, string codigo, string? mensagem,
+        CancellationToken cancellationToken = default) => SolicitarAsync(dono, codigo, mensagem, true, cancellationToken);
+
+    public Task<SolicitacaoDeEntregaDto> PedirSemExecutarAsync(ProprietarioDaExecucao dono, string codigo, string? mensagem,
+        CancellationToken cancellationToken = default) => SolicitarAsync(dono, codigo, mensagem, false, cancellationToken);
+
+    private async Task<SolicitacaoDeEntregaDto> SolicitarAsync(ProprietarioDaExecucao dono, string codigo, string? mensagem,
+        bool executarSeAprovada, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(dono);
         var execucao = await LocalizarAsync(dono, codigo, cancellationToken);
@@ -70,7 +76,7 @@ public sealed class EntregaDoArtefatoAppService(
                     mensagemNormalizada != PayloadDaAcao.Parametro(aberta.Payload, "mensagem"))
                     throw new InvalidOperationException($"Já há um pedido de entrega de {execucao.Codigo} em aberto, com outra " +
                         "mensagem. Recuse-o em /acoes antes de pedir outro.");
-                if (aberta.Estado == EstadoDaAprovacaoDeAcao.Pendente)
+                if (aberta.Estado == EstadoDaAprovacaoDeAcao.Pendente || !executarSeAprovada)
                     resultado = new(ResultadoDaSolicitacaoDeEntrega.EmAberto, execucao.Codigo, await DtoAsync(dono, aberta, token));
                 else aprovadaParaExecutar = aberta;
                 return;

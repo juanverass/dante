@@ -83,7 +83,8 @@ public sealed class RoteirosAppService(
                 ["snapshot"] = roteiro.HashDoSnapshot[..12],
                 ["objetivoRedigido"] = alterado ? "sim" : "nao"
             }), agora), cancellationToken);
-        await fila.EnfileirarAsync(TrabalhoDaFila.AvancarExecucao(execucao, primeira, novo.ChaveDeDeduplicacao, agora),
+        await fila.EnfileirarAsync(TrabalhoDaFila.AvancarExecucao(execucao, primeira, novo.ChaveDeDeduplicacao, agora,
+                disponivelEm: novo.AguardarClaim ? DateTimeOffset.MaxValue : null),
             cancellationToken);
         await unidade.SalvarAlteracoesAsync(cancellationToken);
         return new RoteiroCriadoDto(new ExecucaoNaFilaDto(execucao.Numero, execucao.Codigo, execucao.Id, true), alterado);

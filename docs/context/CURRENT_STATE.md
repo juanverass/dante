@@ -228,7 +228,8 @@ Detalhes de uso: [README](../../README.md).
 - cadastro administrativo local pela CLI (#373, AD-89): `dante cadastro agente criar`, `grupo criar`, `grupo ativar` e
   `listar`, sobre os AppServices do Telegram, só no host (sem `--modo`, sem rota na WebApi), conexão só pelo ambiente,
   `--banco` conferido contra a conexão e `CadastroLocal:BancosPermitidos`, porta 5432 sempre recusada, autor de
-  `CadastroLocal:Autores` presente em `Telegram:AllowedUserIds`, sem migrar, com auditoria local `cli-local` (700/600)
+  `CadastroLocal:Autores` presente em `CadastroLocal:ProprietariosPermitidos` (com fallback legado para
+  `Telegram:AllowedUserIds`), sem migrar, com auditoria local `cli-local` (700/600)
   e recusa do domínio no código 7. Testado com PostgreSQL 17 descartável; **não executado em banco real ou
   laboratório** e a CLI não foi publicada no homelab. O mesmo agente como implementador e revisor é recusado pelo domínio (#374) e sai 7 sem gravar;
 - migração da orquestração com destino confirmado (#369, AD-90): `--orquestracao migrate` exige `--destino`,
@@ -1594,3 +1595,11 @@ Nenhuma credencial do Worker chega a Claude ou Codex, em nenhum modo:
 Testes: `AmbienteDosAgentesTests` (filhos reais com canários de CI, GitHub App, GitHub, Telegram, banco, Brain,
 Google, coordenação, AWS/NPM e agentes SSH/D-Bus; scope estrito e sandbox real como testes opt-in), `AgentProcessExecutorTests`
 e `InteractiveAgentProcessTests`.
+
+## Supervisão local pela CLI (#369, AD-94)
+
+O Worker Linux pode compor a supervisão por socket Unix local (#369, AD-94), opt-in
+e acessível à conta dedicada autorizada. A CLI consulta o plano, prepara e libera
+o roteiro após claim executado, acompanha a revisão, decide o artefato, solicita,
+aprova e executa ações individuais no gateway e confere o CI no head informado.
+O piloto #385 depende de revisão, credenciais dedicadas e autorização da janela.

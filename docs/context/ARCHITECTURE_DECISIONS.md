@@ -5071,3 +5071,25 @@ Consequências:
   O resumo público não autoriza o exec. A proteção pressupõe memória e executáveis íntegros;
 - o strace 6.19 com `--seccomp-bpf` aborta (`PTRACE_LISTEN` EIO) quando um descendente .NET recebe `SIGRTMIN`; isso é do
   strace, não da barreira: quem rastreia processos .NET deve dispensar `--seccomp-bpf`.
+
+## AD-94 — Operação supervisionada da CLI por socket Unix do Worker (#369)
+
+Status: implementação opt-in, condicionada à revisão e à autorização operacional.
+
+A CLI local pode apresentar os planos e executar comandos supervisionados no próprio
+Worker. Usa um socket Unix com permissões privadas sob o runtime da conta dedicada.
+O UID autorizado é explícito na configuração e deve ser o UID dessa conta. Ambos os
+lados verificam as credenciais do peer no kernel e o namespace de montagem. No
+piloto, os ambientes de escritor e revisor mantêm suas raízes isoladas, sem o socket
+do operador montado. O protocolo versionado tem uma solicitação por conexão, tamanho
+e prazo limitados e comandos fechados. A configuração vem desabilitada.
+
+A identidade no ledger é derivada do peer como `cli-local:<uid>`. O Worker usa os
+casos de uso de roteiro, ações protegidas, código e CI existentes. A preparação cria
+a execução com um trabalho inicial indisponível. O claim confirmado no gateway é
+pré-requisito para liberar esse trabalho na fila durável. A liberação e o evento de
+auditoria são atômicos. O identificador do pedido deduplica a preparação. A aprovação
+do hash e a execução explícita continuam sob o gateway e sua recuperação no Worker.
+A interface do Telegram mantém o comportamento anterior e pode ficar sem token.
+
+Configuração e sequência supervisionada: [CLI](../development/cli.md#operação-supervisionada-no-worker-local-369).

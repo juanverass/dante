@@ -15,6 +15,10 @@ public static class Program
             evento.Cancel = true;
             cancelamento.Cancel();
         };
+        if (args.FirstOrDefault() == "supervisionar")
+            return await Supervisao.ClienteDaSupervisao.ExecutarAsync(args[1..], Console.Out, Console.Error,
+                cancelamento.Token);
+
         // A fonte só é criada para o modo escolhido, dentro da consulta: a remota lê DANTE_REMOTO_URL e o cofre; a local,
         // a configuração do host. Nenhuma das duas é tentada quando a outra falha.
         var aplicacao = new AplicacaoDaCli(

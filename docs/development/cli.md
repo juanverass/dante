@@ -336,17 +336,16 @@ Só estas quatro operações: sem editar, desativar, arquivar ou forçar. `--jso
 | --- | --- |
 | `ConnectionStrings__Dante` | só do **ambiente do processo**; no `appsettings.json` ao lado do executável é recusada; nunca argumento ou JSON |
 | `--banco host:porta/database` | igual ao destino da conexão (host TCP único, porta e database) **e** presente em `CadastroLocal__BancosPermitidos` (lista separada por vírgula; vazia recusa tudo). A porta **5432** (banco canônico) é sempre recusada nesta versão, mesmo se permitida |
-| `--autor <apelido>` | `CadastroLocal__Autores__<apelido>__Id` com ID positivo, e esse ID presente em `Telegram__AllowedUserIds` (a allowlist do proprietário que o Worker já autoriza, lida como no `TelegramUserAuthorizer`). A associação é declarada à mão; nada vem do login do SO ou do GitHub, e nenhum ID aparece na saída |
+| `--autor <apelido>` | `CadastroLocal__Autores__<apelido>__Id` com ID positivo, e esse ID presente em `CadastroLocal__ProprietariosPermitidos` (IDs separados por vírgula). Na ausência dessa configuração, o cadastro usa a lista legada `Telegram__AllowedUserIds`. A associação é declarada à mão; nada vem do login do SO ou do GitHub, e nenhum ID aparece na saída |
 | migrations | o ledger (`orquestracao`) sem migrations pendentes; o cadastro nunca migra |
 | `DANTE_MODO` | diferente de `local` recusa o cadastro (código 2), sem cair para o local |
 
-Exemplo, num subshell, exportando só o necessário (a conexão do laboratório vem de um arquivo 600 dele; a allowlist do
-proprietário é lida do `dante.env` sem ser impressa):
+Exemplo em um subshell com a conexão do laboratório em um arquivo de modo 0600 e um ID de proprietário de exemplo:
 
 ```bash
 ( set -a; . ~/.config/dante/lab-e4/cadastro.env; set +a
-  export Telegram__AllowedUserIds="$(sed -n 's/^Telegram__AllowedUserIds=//p' ~/.config/dante/dante.env)"
-  export CadastroLocal__BancosPermitidos=127.0.0.1:55434/dante_lab_e4 CadastroLocal__Autores__dono__Id=<id do proprietário>
+  export CadastroLocal__BancosPermitidos=127.0.0.1:55434/dante_lab_e4
+  export CadastroLocal__Autores__dono__Id=42 CadastroLocal__ProprietariosPermitidos=42
   dante cadastro listar --banco 127.0.0.1:55434/dante_lab_e4 )
 ```
 
@@ -434,3 +433,74 @@ Execução registrada: o smoke Bash, sem host, deu 17/17 no homelab em 2026-12-0
 executado** (nem no Windows, nem com PowerShell 7 no Linux), e o modo `--url` dos dois não foi executado (não há host
 ativo). O roteiro manual da #361 em Bash, executado no homelab em 2026-12-02 com a configuração do serviço (sem banco,
 App nem política), deu código 3, stderr vazio e os gates (a)–(e) não configurados ou indeterminados, sem rede.
+
+## Operação supervisionada no Worker local (#369)
+
+`dante supervisionar` conecta a CLI ao Worker existente no Linux. Habilite apenas no
+Worker dedicado, depois da revisão e da autorização para a janela operacional:
+
+```ini
+CliSupervisionada__Habilitada=true
+CliSupervisionada__UidDoOperador=<UID numérico da conta dedicada>
+```
+
+O Worker exige `Orquestracao__Habilitada=true`, contenção estrita e o UID da própria
+conta dedicada. O socket fica em `/run/user/<UID>/dante-supervisao/worker.sock`
+(diretórios 0700, socket 0600). Execute o cliente sob essa conta e no namespace de
+montagem do Worker. Reserve o acesso a essa conta a operadores autorizados. No
+piloto, mantenha esse diretório fora das montagens de escritor e revisor. A rede,
+os sockets de lançamento dos agentes e a composição do Telegram continuam com
+suas próprias configurações. A CLI utiliza apenas o socket Unix para estes
+comandos e dispensa credenciais do GitHub, CI e banco no processo cliente.
+
+O cliente roda no próprio host, sob a conta dedicada, a partir do publish da CLI que ela
+consegue ler. Nos passos abaixo, `dante` abrevia:
+
+```bash
+sudo -u <conta-dedicada> /usr/bin/dotnet <publish-da-cli>/Dante.Cli.dll
+```
+
+Não inicie o Worker com `PrivateMounts`, `PrivateTmp` ou outro namespace de montagem
+próprio: o cliente ficaria em namespace diferente e seria recusado.
+
+Antes do piloto #385, conclua as credenciais dedicadas de GitHub App e CI, confirme
+a identidade Git da entrega (`Orquestracao__Entrega__AutorNome` e
+`Orquestracao__Entrega__AutorEmail`), o acesso da App para claim/push/PR, a
+elegibilidade da Issue pela política da esteira (labels incluídas), a cota fresca de cada papel e os demais gates da #369.
+Somente após a autorização específica, inicie o Worker na janela homologada.
+
+1. Execute `dante supervisionar plano @dante engenharia 385` e confira o plano e
+   seu `hashDaIdentidade`. Use
+   `dante supervisionar preparar @dante engenharia 385 <uuid> <hash-do-plano> 'Documentar o fluxo supervisionado conforme a #385.'`.
+   Gere o UUID uma vez (por exemplo, `uuidgen`) e reenvie os mesmos argumentos em
+   caso de perda de resposta. Guarde o código `E…`. A preparação deixa o roteiro
+   na fila, aguardando o claim.
+2. Execute `dante supervisionar claim <E…> @dante 385`. Para essa e cada outra
+   ação protegida, confira o ID, o alvo, os parâmetros, o prazo e o hash exibidos.
+   Use `dante supervisionar aprovar <uuid-da-acao> <hash>` e depois
+   `dante supervisionar executar <uuid-da-acao>`. Confirme o resultado com
+   `dante supervisionar acao <uuid-da-acao>`.
+3. Execute `dante supervisionar iniciar <E…> <uuid-do-claim-executado>` e
+   acompanhe com `dante supervisionar estado <E…>`. Confira o veredito
+   independente, a branch da worktree e o hash revisado. Decida com
+   `artefato-aprovar <E…> <hash-do-artefato>`,
+   `artefato-corrigir <E…> <hash-do-artefato> '<instrução>'` ou
+   `artefato-recusar <E…>`. Se o artefato mudou, use `artefato-revisar <E…>`
+   para obter uma nova revisão dentro do mesmo roteiro.
+4. Solicite `entrega <E…>`, `publicar <E…> @dante 385 <branch>` e
+   `pr <E…> @dante 385 <branch>`, nessa ordem. Aprove e execute cada pedido
+   separadamente. Use a branch mostrada no estado do roteiro.
+5. Confira o check com `dante supervisionar ci @dante <pr> <sha-da-publicacao>`.
+   A CLI retorna 0 apenas para o check completo, bem-sucedido e correlacionado com
+   o SHA informado. Use o SHA aprovado para a publicação e confira o mesmo SHA no
+   pedido da PR. O merge é decisão humana.
+
+Use `estado`, `acoes` e `acao` após perda de conexão ou reinício. A recuperação
+do Worker precede o atendimento do socket. Uma ação incerta requer conferência do
+efeito antes de qualquer novo pedido. Ctrl+C encerra a espera da CLI. Um pedido
+completo já aceito continua sujeito ao gateway e ao prazo do Worker.
+
+Testes: `SocketDaSupervisaoTests` (desligada por padrão, exigências da habilitação, permissões, peer, mensagens
+inválidas, instância única, reinício) e `RoteiroPelaFilaEndToEndTests.Supervisao` (PostgreSQL: espera do claim,
+duplicidade, hash, reinício, entrega, cancelamento e autoria no ledger). A recusa dos dois papéis no sandbox real é
+opt-in: `DANTE_TEST_OS_SANDBOX=1 dotnet test --filter FullyQualifiedName~SocketDaSupervisaoTests`.
