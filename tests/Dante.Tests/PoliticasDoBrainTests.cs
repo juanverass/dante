@@ -88,6 +88,63 @@ public sealed class PoliticasDoBrainTests
         Assert.DoesNotContain(pacote.Itens, x => x.Id == presente.Id);
     }
 
+    [Theory]
+    [InlineData("habilitar X", "Não habilitar X")]
+    [InlineData("Não habilitar X", "habilitar X")]
+    [InlineData("remover X", "Nunca remover X")]
+    [InlineData("Nunca remover X", "remover X")]
+    [InlineData("validar o acesso ao painel", "acesso ao painel de auditoria")]
+    [InlineData("acesso ao painel de auditoria", "validar o acesso ao painel")]
+    public void SelecaoPreservaConteudosDistintosNasDuasOrdens(string primeiro, string segundo)
+    {
+        var a = Item("a", primeiro, relevancia: 2);
+        var b = Item("b", segundo);
+        var pacote = Selecionar(new() { Mensagem = "pedido" }, [b, a]);
+        Assert.Equal(new[] { primeiro, segundo }, pacote.Itens.Select(x => x.Conteudo));
+        Assert.Collection(pacote.Registros,
+            r => Assert.Equal((a.Id, "selecionado", a.Motivo), (r.Id, r.Estado, r.Motivo)),
+            r => Assert.Equal((b.Id, "selecionado", b.Motivo), (r.Id, r.Estado, r.Motivo)));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void SelecaoPreservaItemNegadoNoPedidoOuFragmento(bool naMensagem, bool itemPrimeiro)
+    {
+        const string texto = "habilitar o acesso ao painel";
+        const string frase = "Não habilitar o acesso ao painel em produção";
+        var pedido = new PedidoDeContextoDto { Mensagem = naMensagem ? frase : "pedido",
+            FragmentosJaPresentes = naMensagem ? [] : [frase] };
+        var item = Item("item", texto, relevancia: itemPrimeiro ? 2 : 0);
+        var outro = Item("outro", "verificar os logs");
+        var pacote = Selecionar(pedido, [item, outro]);
+        Assert.Equal(itemPrimeiro ? new[] { item.Id, outro.Id } : new[] { outro.Id, item.Id },
+            pacote.Itens.Select(x => x.Id));
+    }
+
+    [Theory]
+    [InlineData("habilitar X", "  habilitar   X ")]
+    [InlineData("  habilitar   X ", "habilitar X")]
+    public void SelecaoRegistraDuplicataNormalizadaEntreItensENoPedido(string primeiro, string segundo)
+    {
+        const string motivo = "Conteúdo já presente no prompt/resumo/snapshot ou em outro item.";
+        var a = Item("a", primeiro, relevancia: 2);
+        var b = Item("b", segundo);
+        var pacote = Selecionar(new() { Mensagem = "pedido" }, [b, a]);
+        Assert.Equal(a.Id, Assert.Single(pacote.Itens).Id);
+        Assert.Contains(pacote.Registros, r => r.Id == b.Id && r.Estado == "descartado" && r.Motivo == motivo);
+
+        foreach (var pedido in new PedidoDeContextoDto[] { new() { Mensagem = primeiro }, new() { FragmentosJaPresentes = [primeiro] } })
+        {
+            var presente = Selecionar(pedido, [b]);
+            Assert.Empty(presente.Itens);
+            var registro = Assert.Single(presente.Registros);
+            Assert.Equal((b.Id, "descartado", motivo), (registro.Id, registro.Estado, registro.Motivo));
+        }
+    }
+
     [Fact]
     public void SelecaoLimitaOrcamentoSemImpedirItemMenorPosterior()
     {

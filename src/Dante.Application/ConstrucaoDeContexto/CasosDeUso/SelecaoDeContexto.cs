@@ -41,12 +41,10 @@ internal static class SelecaoDeContexto
             }
             var item=candidato with{TokensEstimados=custo};
             var normal=Normalizar(item.Conteudo);string? descarte=null;
-            // O snapshot já foi reduzido campo a campo por igualdade; substring aqui descartaria pendências e próximos
-            // passos contidos em frases de sentido oposto. Ele só sai inteiro se for igual ao que já está presente.
-            var snapshot=item.Origem=="snapshot";
+            // Só a igualdade após normalização prova duplicidade. Uma frase maior pode negar a menor.
             if(pedido.JaInjetados.TryGetValue(item.Chave,out var revisaoInjetada) && revisaoInjetada==item.Revisao)descarte="Já injetado nesta conversa upstream, na mesma revisão.";
-            else if(string.IsNullOrWhiteSpace(normal)||normalizados.Contains(normal)||(snapshot?presentes.Contains(normal):Coberto(item.Conteudo,presentes)) ||
-                !snapshot && selecionados.Any(x=>Normalizar(x.Conteudo).Contains(normal,StringComparison.Ordinal)))descarte="Conteúdo já presente no prompt/resumo/snapshot ou em outro item.";
+            else if(string.IsNullOrWhiteSpace(normal)||normalizados.Contains(normal)||presentes.Contains(normal))
+                descarte="Conteúdo já presente no prompt/resumo/snapshot ou em outro item.";
             else if(item.InicioDaFonte is { } inicio && selecionados.Any(x=>x.Origem=="fonte_bruta" && x.Id==item.Id && x.Revisao==item.Revisao &&
                 x.InicioDaFonte<inicio+item.Conteudo.EnumerateRunes().Count() && inicio<x.InicioDaFonte+x.Conteudo.EnumerateRunes().Count()))
                 descarte="Trecho sobreposto a fonte já selecionada.";
