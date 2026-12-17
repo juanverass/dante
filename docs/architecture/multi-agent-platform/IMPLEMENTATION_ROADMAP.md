@@ -1,5 +1,8 @@
 # Roadmap de implementação
 
+> **Histórico.** Etapas 1 a 9 entregues. A 10 é a Epic #312 e a 11, a Epic #313. A ordem vigente está em
+> [PLATAFORMA_GENERALISTA](PLATAFORMA_GENERALISTA.md).
+
 Proposta para aprovação humana. **Nenhuma Issue foi criada.** Cada etapa é uma Issue → uma branch → um PR,
 verificável isoladamente e útil pelo Telegram antes da seguinte. A ordem pedida foi ajustada onde as dependências
 justificam: acompanhamento sobe (barato depois do ledger e necessário para depurar o resto), comunicação entra na
