@@ -98,6 +98,14 @@ dotnet run --project src/Dante.Worker -- --orquestracao migrate \
   --destino <host>:<porta>/<database> --usuario <papel> --cluster <cluster_name do servidor>
 ```
 
+Sem rede (sandbox do implementador), o `dotnet-ef` vem do cache de pacotes congelado por `deploy/esteira/preparar-base.sh`. Compile antes:
+
+```bash
+ConnectionStrings__Dante=Host=localhost dotnet exec \
+  "$NUGET_PACKAGES/dotnet-ef/10.0.6/tools/net8.0/any/dotnet-ef.dll" migrations add NomeDaMudanca --no-build \
+  --project src/Dante.Infrastructure --context OrquestracaoDbContext --output-dir Data/Orquestracao/Migrations
+```
+
 `--brain migrate` nunca toca o schema `orquestracao`, e `--orquestracao migrate` nunca toca o Brain. O
 `--orquestracao migrate` passa por uma barreira fail-closed (AD-90): sem a confirmação completa sai com o código 2 sem
 conectar; a conexão tem de vir só do ambiente, com host TCP único, `Port`, `Database` e `Username` explícitos, sem
