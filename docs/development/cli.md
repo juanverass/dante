@@ -436,6 +436,8 @@ App nem política), deu código 3, stderr vazio e os gates (a)–(e) não config
 
 ## Operação supervisionada no Worker local (#369)
 
+Veja [o fluxo da Issue ao CI](esteira-supervisionada.md) para entender o que cada etapa autoriza e quando parar.
+
 `dante supervisionar` conecta a CLI ao Worker existente no Linux. Habilite apenas no
 Worker dedicado, depois da revisão e da autorização para a janela operacional:
 
