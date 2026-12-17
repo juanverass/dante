@@ -7,7 +7,8 @@ namespace Dante.Domain.Grupos;
 // corrigir), em ordem de preferência, e a regra de troca. Nenhum provider é fixo: a ordem lista papéis do grupo, e o
 // mesmo limiar vale para qualquer agente. A versão congela a política (entra no hash), e uma execução usa a da versão
 // em que começou.
-// * Implementadores: de 2 a 4 papéis distintos do grupo, todos com escrita; o primeiro é o preferido no início. Os
+// * Implementadores: de 1 a 4 papéis distintos do grupo, todos com escrita; o primeiro é o preferido no início. Com um só
+//   (#369, AD-96), não há troca: o passo pausa com checkpoint e retoma quando a cota da conta volta. Os
 //   papéis de implementar e corrigir do roteiro precisam estar na lista; o revisor nunca está (revisar exige papel sem
 //   escrita), então a troca de implementador nunca dá escrita a quem revisa.
 // * LimiarPercentual: uso a partir do qual o agente não recebe nem continua escrita (98 por padrão).
@@ -29,7 +30,7 @@ public sealed record PoliticaDeContinuidade(
     public const int ReconsultaPadrao = 15;
     public const int TrocasPadrao = 6;
     public const int MonitoramentoPadrao = 10;
-    public const int MinimoDeImplementadores = 2;
+    public const int MinimoDeImplementadores = 1;
     public const int MaximoDeImplementadores = 4;
 
     // Forma validada: papéis normalizados (minúsculos, sem pontas), únicos, e limites dentro das faixas. A ordem dos

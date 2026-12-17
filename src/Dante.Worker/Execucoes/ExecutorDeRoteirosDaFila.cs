@@ -33,7 +33,8 @@ public sealed class ExecutorDeRoteirosDaFila(
     IdentidadeDoProcessador? identidade = null,
     IGerenciadorDeWorktrees? gerenciador = null,
     ConfinamentoDeEscrita? confinamento = null,
-    Func<PoliticaDeContinuidade, TimeSpan>? intervaloDoMonitoramento = null) : IExecutorDeEtapa
+    Func<PoliticaDeContinuidade, TimeSpan>? intervaloDoMonitoramento = null,
+    ControleDeContas? contas = null) : IExecutorDeEtapa
 {
     // Continuidade por cota (#344): intervalo de leitura da cota do ativo durante um passo de escrita. O padrão é o da
     // política versionada; os testes o encurtam.
@@ -159,6 +160,12 @@ public sealed class ExecutorDeRoteirosDaFila(
             return;
         }
         var participante = roteiro.Participantes.Single(p => p.Papel == passo.Papel);
+        // Conta do provider (#369, AD-96): a vaga fica ocupada até o fim do passo. Sem vaga, cota ou credencial,
+        // ContaIndisponivelException, e o processador devolve o trabalho sem contar tentativa. Com continuidade, quem lê a
+        // cota e decide é ela, logo abaixo.
+        using var vaga = contas is null ? null : await contas.OcuparAsync(versao.Configuracao.Driver,
+            passo.Passo != TipoDePassoDoRoteiro.Revisar,
+            conferirCota: roteiro.Continuidade is null || passo.Passo == TipoDePassoDoRoteiro.Revisar, cancellationToken);
         // Continuidade por cota (#344): na fronteira do passo de escrita, antes de qualquer worktree ou processo, a cota
         // dos implementadores é lida e a decisão gravada sob posse. Se o passo não segue com este papel (troca, pausa ou
         // bloqueio), o trabalho já terminou: nada mais roda aqui.
@@ -289,6 +296,8 @@ public sealed class ExecutorDeRoteirosDaFila(
                 await monitor;
             }
         }
+        if (contas is not null && resultado.EstadoFinal == EstadoDaEtapa.Falhou && ErroDeLimiteDoProvedor.Parece(resultado.Erro))
+            await contas.RegistrarLimiteAsync(configuracao.Driver, CancellationToken.None);
         // Erro real de limite do provider: registra a saturação e troca (ou pausa) sem esperar nova leitura; a worktree
         // com o trabalho parcial segue para quem continua. Sem política ou sem ninguém capaz, é falha comum.
         if (roteiro.Continuidade is not null && resultado.EstadoFinal == EstadoDaEtapa.Falhou &&
@@ -433,6 +442,15 @@ public sealed class ExecutorDeRoteirosDaFila(
                   "dante_coordenacao (aprovado, requer_correcoes com os itens, ou bloqueado); texto livre não conta."
                 : null,
             cancellationToken, visto => observado = visto);
+        // Limite real durante a revisão (#369, AD-96): a revisão só lê, então o passo volta à fila e recomeça, em sessão nova,
+        // quando a conta voltar. Um veredito já registrado vale, e o passo segue.
+        if (contas is not null && resultado.EstadoFinal == EstadoDaEtapa.Falhou &&
+            ErroDeLimiteDoProvedor.Parece(resultado.Erro) &&
+            await VereditoAsync(alvo.IdEtapa, CancellationToken.None) is null)
+        {
+            var ate = await contas.RegistrarLimiteAsync(configuracao.Driver, CancellationToken.None);
+            throw new ContaIndisponivelException($"a conta {configuracao.Driver} atingiu o limite do provider na revisão", ate);
+        }
         if (resultado.EstadoFinal != EstadoDaEtapa.Concluida)
         {
             await ConcluirAsync(alvo, controle, roteiro, passo, new ConclusaoDoPassoDto(resultado));

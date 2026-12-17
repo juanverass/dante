@@ -2,9 +2,8 @@ namespace Dante.Application.Execucoes;
 
 // Worktrees de execução de escrita (AD-71, #307), configuráveis em Orquestracao:Worktrees. Os limites contam execuções
 // que estão escrevendo (reserva ativa), não processos: global por host e por repositório (checkout principal).
-// O código suporta limites maiores que 1 (e os testes os exercitam), mas o host recusa na composição qualquer valor
-// acima de 1 enquanto a contenção estrita da AD-63 não tiver ativação operacional autorizada: elevar o limite é uma
-// alteração própria, não uma chave de configuração.
+// Acima de 1, o host recusa na composição sem duas condições (#369, AD-96): Orquestracao:Worktrees:ParalelismoAutorizado e a
+// contenção estrita da AD-63 em vigor no processo.
 public sealed record OpcoesDeWorktrees
 {
     public const int LimiteOperacional = 1;
@@ -28,7 +27,7 @@ public sealed record OpcoesDeWorktrees
             throw new ArgumentException("O limite por repositório não pode passar do limite global.");
         if (!paralelismoAutorizado && LimiteGlobal > LimiteOperacional)
             throw new ArgumentException(
-                "Limite global de worktrees acima de 1 exige a ativação autorizada da contenção estrita (AD-63).");
+                "Limite global de worktrees acima de 1 exige ParalelismoAutorizado=true e a contenção estrita em vigor (AD-63).");
         if (EsperaPorCapacidade <= TimeSpan.Zero) throw new ArgumentException("Espera por capacidade inválida.");
     }
 }

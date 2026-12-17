@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Dante.Application.Agentes;
 using Dante.Domain.Agentes;
 using Microsoft.Extensions.Logging;
 
@@ -12,7 +13,7 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 // Não depende de prompt, de conteúdo da Issue nem da worktree: modo, raízes e destinos vêm do D.A.N.T.E. e do perfil.
 // Falha em qualquer etapa recusa a sessão (nenhum agente sem sandbox) e desfaz o que já existia.
 [System.Runtime.Versioning.SupportedOSPlatform("linux")]
-public sealed class SandboxDeSo
+public sealed class SandboxDeSo : ICredencialDoAgente
 {
     private readonly OpcoesSandboxDeSo opcoes;
     private readonly IAgentExecutableResolver resolvedor;
@@ -46,6 +47,23 @@ public sealed class SandboxDeSo
     // Há perfil configurado para o provider. Não garante que o host tenha bwrap e systemd: isso é conferido a cada
     // lançamento, e a falta recusa a sessão.
     public bool Suporta(AgentKind agente) => opcoes.Provedores.ContainsKey(agente);
+
+    // Credencial do host conferida antes de um passo (#369, AD-96), pela mesma regra do lançamento, que confere de novo.
+    public CredencialInsuficiente? Conferir(AgentKind agente)
+    {
+        if (!opcoes.Provedores.TryGetValue(agente, out var perfil) ||
+            perfil.Credencial != TipoDeCredencialDoProvedor.ClaudeOAuthSemRenovacao) return null;
+        try
+        {
+            CredencialMinima.DoClaude(perfil.OrigemDaCredencial!, relogio.GetUtcNow(),
+                perfil.Limites.PrazoMaximo + perfil.MargemDaCredencial);
+            return null;
+        }
+        catch (CredencialDoSandboxInsuficienteException exception)
+        {
+            return new CredencialInsuficiente(exception.Message, exception.VenceEm);
+        }
+    }
 
     // Decisões do proxy da última sessão iniciada por este lançador, para evidência e diagnóstico (destino e motivo).
     internal Func<IReadOnlyList<DecisaoDeEgress>>? DecisoesDaUltimaSessao { get; private set; }

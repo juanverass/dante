@@ -8,6 +8,9 @@ public sealed class OpcoesContencaoAgentes
 {
     public ModoContencaoAgentes Modo { get; init; } = ModoContencaoAgentes.Estrito;
 
+    // A contenção estrita vale neste processo (#369): condição do paralelismo de escrita.
+    public static bool EstritaNoAmbiente => OperatingSystem.IsLinux() && DoAmbiente().Modo == ModoContencaoAgentes.Estrito;
+
     internal static OpcoesContencaoAgentes DoAmbiente() => InterpretarModo(Environment.GetEnvironmentVariable("DANTE_AGENT_CONTAINMENT_MODE"));
 
     internal static OpcoesContencaoAgentes InterpretarModo(string? valor) => new()

@@ -17,5 +17,7 @@ internal static class AgentServiceCollectionExtensions
         services.AddSingleton<IClaudeRunner, ClaudeRunner>();
         services.AddSingleton<IAgentModelCatalog, AgentModelCatalog>();
         services.AddSingleton<IUsageQuotaReader, UsageQuotaReader>();
+        // Sem sandbox de SO, a própria CLI usa e renova o login dela; com ele, o Worker troca esta porta pela do sandbox.
+        services.AddSingleton<ICredencialDoAgente, CredencialDaPropriaCli>();
     }
 }

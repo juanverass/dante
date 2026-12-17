@@ -5,7 +5,10 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 
 // Credencial insuficiente para abrir a sessão: ausente, malformada ou com validade menor que a sessão precisa. A
 // mensagem nunca leva o token.
-public sealed class CredencialDoSandboxInsuficienteException(string message) : Exception(message);
+public sealed class CredencialDoSandboxInsuficienteException(string message, DateTimeOffset? venceEm = null) : Exception(message)
+{
+    public DateTimeOffset? VenceEm { get; } = venceEm;
+}
 
 // Credencial mínima do provider para o HOME efêmero do sandbox (#341, condição 3 do spike #335). O D.A.N.T.E. lê o
 // arquivo do host (nunca o monta) e grava só o necessário, 0600, num diretório 0700 criado por ele:
@@ -62,7 +65,7 @@ internal static class CredencialMinima
         if (vencimento - agora < validadeMinima)
             throw new CredencialDoSandboxInsuficienteException(
                 $"O access token do Claude vence em {Math.Max(0, (vencimento - agora).TotalMinutes):F0} min, menos que os " +
-                $"{validadeMinima.TotalMinutes:F0} min que a sessão exige. Renove o login no host antes; o sandbox não renova.");
+                $"{validadeMinima.TotalMinutes:F0} min que a sessão exige. Renove o login no host antes; o sandbox não renova.", vencimento);
         var minima = new JsonObject();
         foreach (var campo in CamposDoClaude)
             if (oauth[campo] is { } valor) minima[campo] = valor.DeepClone();

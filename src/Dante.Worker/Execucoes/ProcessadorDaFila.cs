@@ -316,6 +316,7 @@ public sealed class ProcessadorDaFila(
         var controle = new ExecucaoSobPosse(escopos, trabalho, alvo, posseCancelada.Token, heartbeat.PararAsync);
         string? falha = null;
         string? semCapacidade = null;
+        DateTimeOffset? contaDisponivelEm = null;
         try
         {
             logger.LogInformation("Etapa {Etapa} de {Execucao} em execução pelo trabalho {IdTrabalho} (geração {Geracao}).",
@@ -330,6 +331,12 @@ public sealed class ProcessadorDaFila(
         {
             // Limite de escrita atingido (#307): nada foi reservado nem iniciado; não é falha da execução.
             semCapacidade = exception.Message;
+        }
+        catch (ContaIndisponivelException exception)
+        {
+            // Vaga, cota ou credencial da conta do provider (#369, AD-96): espera, não falha.
+            semCapacidade = exception.Message;
+            contaDisponivelEm = exception.DisponivelEm;
         }
         catch (Exception exception) when (!posseCancelada.IsCancellationRequested)
         {
@@ -365,8 +372,8 @@ public sealed class ProcessadorDaFila(
         if (semCapacidade is not null && !encerramento.IsCancellationRequested)
         {
             metricas.SemCapacidade.Add(1);
-            await DevolverAsync(trabalho, relogio.GetUtcNow() + (worktrees?.EsperaPorCapacidade ?? opcoes.Polling),
-                "capacidade de worktrees", false);
+            await DevolverAsync(trabalho, contaDisponivelEm ?? relogio.GetUtcNow() + (worktrees?.EsperaPorCapacidade ?? opcoes.Polling),
+                contaDisponivelEm is null ? "capacidade de worktrees" : semCapacidade, false);
             logger.LogInformation("Trabalho {IdTrabalho} de {Execucao} devolvido sem contar tentativa: {Motivo}", trabalho.Id,
                 alvo.Codigo, semCapacidade);
             return;
