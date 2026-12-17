@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Dante.Application.Esteira;
 using Dante.Application.Execucoes;
 using Dante.Application.Grupos;
 using Dante.Application.IntegracaoDeCi;
@@ -86,6 +87,17 @@ internal sealed class ComandosDaSupervisao(
                 Autorizacao(await Autorizacoes(servicos).RetomarAsync(dono, Id(id), token)),
             "autorizacao-revogar" when cauda is [var id] =>
                 Autorizacao(await Autorizacoes(servicos).RevogarAsync(dono, Id(id), null, token)),
+            "esteira" when cauda is [] => Ok(new
+            {
+                Habilitada = servicos.GetService<OpcoesDaEsteira>()?.Habilitada ?? false,
+                Projetos = servicos.GetService<EsteiraContinua>()?.Selecoes ?? [],
+                Contas = servicos.GetService<ControleDeContas>()?.Situacao() ?? [],
+                Autorizacoes = (await Autorizacoes(servicos).ListarAsync(dono, token)).Where(a => a.Estado is
+                    EstadoDaAutorizacaoPrevia.Ativa or EstadoDaAutorizacaoPrevia.Pausada).ToArray()
+            }),
+            "esteira-retomar" when cauda is [var codigo] =>
+                await servicos.GetRequiredService<IEsteiraAppService>().RetomarAsync(dono, codigo, token) is { } retomada
+                    ? Ok(retomada) : Recusar("Issue da esteira não encontrada."),
             "ci" when cauda is [var repo, var pr, var sha] =>
                 await CiAsync(servicos, uid, Alias(repo), Numero(pr), Hash(sha, completo: true), token),
             _ => Recusar("Comando ou argumentos inválidos. Consulte dante supervisionar --help.", 2)
@@ -106,7 +118,7 @@ internal sealed class ComandosDaSupervisao(
     {
         ProtecaoDeSegredos.GarantirSeguro(objetivo);
         var fila = servicos.GetRequiredService<IFilaDeTrabalho>();
-        var chave = Prefixo(dono, alias, issue) + id.ToString("N");
+        var chave = ChaveDoRoteiroComClaim.De(dono, alias, issue, id);
         if (await fila.ObterPorChaveAsync(chave, token) is { IdExecucao: { } idExistente })
         {
             var anterior = await servicos.GetRequiredService<IRoteirosAppService>().ObterAsync(idExistente, token);
@@ -145,49 +157,10 @@ internal sealed class ComandosDaSupervisao(
     private async Task<RespostaDaSupervisao> IniciarAsync(IServiceProvider servicos, ProprietarioDaExecucao dono,
         string codigo, Guid idDaAcao, CancellationToken token)
     {
-        var roteiro = await servicos.GetRequiredService<IRoteirosAppService>().ObterDoProprietarioAsync(dono, codigo, token);
-        if (roteiro is null) return Recusar("Execução não encontrada.");
-        var aprovacao = await servicos.GetRequiredService<IAprovacaoDeAcaoRepository>().ObterPorIdAsync(idDaAcao, token);
-        if (aprovacao is null || aprovacao.IdExecucao != roteiro.IdExecucao ||
-            !dono.EDono(aprovacao.CanalDoDono, aprovacao.IdDoDono) ||
-            aprovacao.Acao != CatalogoDeAcoes.ReivindicarIssue.Nome ||
-            aprovacao.Estado != EstadoDaAprovacaoDeAcao.Executada ||
-            aprovacao.Alvo != roteiro.AliasDoRepositorio ||
-            !int.TryParse(PayloadDaAcao.Parametro(aprovacao.Payload, "issue"), NumberStyles.None,
-                CultureInfo.InvariantCulture, out var issue))
-            return Recusar("Informe o ID do claim executado deste roteiro.");
-
-        var fila = servicos.GetRequiredService<IFilaDeTrabalho>();
-        var eventos = servicos.GetRequiredService<IEventoDeOrquestracaoRepository>();
-        var dados = JsonSerializer.Serialize(new { aprovacao = idDaAcao, autor = dono.Autor, issue });
-        var liberado = false;
-        await fila.ExecutarEmTransacaoAsync(async ct =>
-        {
-            var trabalhos = await fila.TravarAtivosDaExecucaoAsync(roteiro.IdExecucao, ct);
-            var execucao = await servicos.GetRequiredService<IExecucaoRepository>()
-                .ObterParaAtualizarAsync(roteiro.IdExecucao, ct);
-            if (execucao is null) return;
-
-            var historico = await eventos.ListarDaExecucaoAsync(execucao.Id, ct);
-            if (historico.Any(e => e.Tipo == TipoDeEventoDeOrquestracao.RoteiroLiberadoAposClaim &&
-                    ParametroDaLiberacao(e.Dados) == idDaAcao))
-            {
-                liberado = true;
-                return;
-            }
-            if (execucao.Terminal) return;
-            var inicial = trabalhos.SingleOrDefault(t => t.DisponivelEm == DateTimeOffset.MaxValue &&
-                t.ChaveDeDeduplicacao.StartsWith(Prefixo(dono, aprovacao.Alvo!, issue), StringComparison.Ordinal));
-            if (inicial is null || !await fila.LiberarAguardandoClaimAsync(inicial.Id, ct)) return;
-
-            await eventos.AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao,
-                TipoDeEventoDeOrquestracao.RoteiroLiberadoAposClaim, dados, fila.Agora), ct);
-            await servicos.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync(ct);
-            liberado = true;
-        }, token);
-        if (!liberado) return Recusar("Roteiro já liberado, cancelado ou vinculado a outra Issue.");
+        if (await servicos.GetRequiredService<ILiberacaoDoRoteiroAppService>().LiberarAsync(dono, codigo, idDaAcao, token) is { } recusa)
+            return Recusar(recusa);
         sinal.Sinalizar();
-        return Ok(new { roteiro.Codigo, Liberado = true });
+        return Ok(new { Codigo = codigo.ToUpperInvariant(), Liberado = true });
     }
 
     private static async Task<RespostaDaSupervisao> EstadoAsync(IServiceProvider servicos, ProprietarioDaExecucao dono,
@@ -271,7 +244,7 @@ internal sealed class ComandosDaSupervisao(
         {
             var trabalhos = await servicos.GetRequiredService<IFilaDeTrabalho>().ListarAtivosAsync([roteiro.IdExecucao], token);
             if (!trabalhos.Any(t => t.DisponivelEm == DateTimeOffset.MaxValue &&
-                t.ChaveDeDeduplicacao.StartsWith(Prefixo(dono, alias, issue), StringComparison.Ordinal)))
+                t.ChaveDeDeduplicacao.StartsWith(ChaveDoRoteiroComClaim.Prefixo(dono, alias, issue), StringComparison.Ordinal)))
                 return Recusar("O roteiro não aguarda claim para esta Issue.");
             return Ok(await mutacoes.SolicitarReivindicacaoAsync(dono, roteiro.IdExecucao, alias, issue, token));
         }
@@ -325,14 +298,6 @@ internal sealed class ComandosDaSupervisao(
             ProtocoloDaSupervisao.Dados(new { ConfereSha = confere, Ci = ci }));
     }
 
-    private static Guid? ParametroDaLiberacao(string? dados)
-    {
-        if (dados is null) return null;
-        using var documento = JsonDocument.Parse(dados);
-        return documento.RootElement.TryGetProperty("aprovacao", out var valor) && valor.TryGetGuid(out var id)
-            ? id : null;
-    }
-
     private static IAutorizacoesPreviasAppService Autorizacoes(IServiceProvider servicos) =>
         servicos.GetRequiredService<IAutorizacoesPreviasAppService>();
 
@@ -341,9 +306,6 @@ internal sealed class ComandosDaSupervisao(
 
     private static string[] Lista(string texto) =>
         texto.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-    private static string Prefixo(ProprietarioDaExecucao dono, string alias, int issue) =>
-        FormattableString.Invariant($"{dono.Autor}:{alias}:{issue}:");
 
     private static string Alias(string texto) => texto.Length is >= 2 and <= 65 && texto[0] == '@' &&
         texto[1..].All(c => char.IsAsciiLetterOrDigit(c) || c == '_') ? texto.ToLowerInvariant()

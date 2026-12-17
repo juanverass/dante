@@ -85,6 +85,15 @@ internal static class WorkerComposition
         services.AddSingleton<ITelegramBotApi, TelegramBotApi>();
         services.AddHostedService<Worker>();
         services.AddHostedService<TelegramPollingService>();
+        // Execução contínua (#369, AD-99): depois da recuperação das aprovações e da fila. Sem a chave, não faz nada.
+        var esteira = OpcoesDaEsteira(configuration);
+        if (OrquestracaoHabilitada(configuration))
+        {
+            services.AddSingleton(esteira);
+            services.AddSingleton<EsteiraContinua>();
+            if (esteira.Habilitada) services.AddHostedService(provider => provider.GetRequiredService<EsteiraContinua>());
+        }
+        else if (esteira.Habilitada) throw new InvalidOperationException("Orquestracao:Esteira exige Orquestracao:Habilitada e banco.");
         if (OperatingSystem.IsLinux())
             SocketDaSupervisao.Registrar(services, configuration, OrquestracaoHabilitada(configuration));
         else if (configuration.GetValue<bool>("CliSupervisionada:Habilitada"))
@@ -222,6 +231,16 @@ internal static class WorkerComposition
         };
         opcoes.Validar(secao.GetValue<bool>("ParalelismoAutorizado") &&
             (contencaoEstrita ?? Dante.Infrastructure.Agentes.OpcoesContencaoAgentes.EstritaNoAmbiente));
+        return opcoes;
+    }
+
+    internal static OpcoesDaEsteira OpcoesDaEsteira(IConfiguration configuration)
+    {
+        var secao = configuration.GetSection("Orquestracao:Esteira");
+        var padrao = new OpcoesDaEsteira();
+        var opcoes = new OpcoesDaEsteira(secao.GetValue<bool>("Habilitada"), Inteiro(secao["RitmoSegundos"]) ?? padrao.RitmoSegundos,
+            Inteiro(secao["SelecaoSegundos"]) ?? padrao.SelecaoSegundos);
+        opcoes.Validar();
         return opcoes;
     }
 

@@ -45,6 +45,11 @@ internal static class ServicosDeExecucoes
             Dante.Application.Execucoes.GatewayDeFerramentas>();
         services.TryAddScoped<Dante.Application.Execucoes.IAprovacoesDeAcaoAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.AprovacoesDeAcaoAppService>(provider));
+        services.TryAddScoped<Dante.Application.Execucoes.ILiberacaoDoRoteiroAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.LiberacaoDoRoteiroAppService>(provider));
+        // Execução contínua (AD-99, #369): escolhe e avança; quem marca o ritmo é o host que a habilitar.
+        services.TryAddScoped<Dante.Application.Esteira.IEsteiraAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Esteira.EsteiraAppService>(provider));
         // Autorizações prévias por projeto (AD-97, #369): propor, confirmar pelo hash, pausar e revogar.
         services.TryAddScoped<Dante.Application.Execucoes.IAutorizacoesPreviasAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.AutorizacoesPreviasAppService>(provider));

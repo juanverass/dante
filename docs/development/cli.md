@@ -520,3 +520,18 @@ dante supervisionar autorizacao-pausar <uuid>                              # val
 
 A proposta lê a política e a versão ativa dos grupos naquele momento. Se qualquer uma mudar, proponha outra. As ações podem ser
 listadas no lugar de `todas`; o merge não existe na lista. Um último argumento opcional restringe a Issues específicas (`12,15`).
+
+### Execução contínua (#369, AD-99)
+
+No Worker: `Orquestracao__Esteira__Habilitada=true`. `RitmoSegundos` (10) e `SelecaoSegundos` (120) são opcionais. Para uma Issue ser
+assumida, o projeto precisa de:
+
+1. política em `<diretório das políticas>/<alias>.json`, com `prioridades` se quiser ordenar por label;
+2. validação em `<alias>.validacao.json` (para .NET, `deploy/esteira/preparar-base.sh`);
+3. grupo ativo e autorização prévia confirmada;
+4. Issue com `status:ready` e `esteira:autorizada`, `## Dependências` declaradas e descrição escrita por um autorizador.
+
+```bash
+dante supervisionar esteira                # projetos, último motivo da seleção, vagas das contas e Issues assumidas
+dante supervisionar esteira-retomar E12    # depois de resolver o que parou a Issue
+```

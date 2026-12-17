@@ -36,6 +36,8 @@ internal static class ClienteDaSupervisao
         autorizacao-confirmar <uuid> <hash>
         autorizacao-pausar | autorizacao-retomar | autorizacao-revogar <uuid>
         autorizacoes
+        esteira
+        esteira-retomar <E…>
 
         Use um UUID novo para preparar um roteiro. Reutilize-o se precisar repetir o mesmo pedido.
         Cada ação protegida exige solicitação, aprovação humana do hash e execução explícita. Uma autorização prévia
