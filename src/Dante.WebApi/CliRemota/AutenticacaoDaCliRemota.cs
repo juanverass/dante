@@ -30,6 +30,8 @@ internal sealed class AutenticacaoDaCliRemota(IOptionsMonitor<AuthenticationSche
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
+        // Fora do endpoint protegido da CLI não há credencial a conferir (#372): sem identidade, sem log e sem hash.
+        if (!ConfiguracaoDaCliRemota.NoEscopo(Context)) return Task.FromResult(AuthenticateResult.NoResult());
         var cabecalhos = Request.Headers.Authorization;
         if (cabecalhos.Count == 0) return Task.FromResult(Recusar("ausente", AuthenticateResult.NoResult()));
         var valor = cabecalhos.Count == 1 ? cabecalhos[0] : null;

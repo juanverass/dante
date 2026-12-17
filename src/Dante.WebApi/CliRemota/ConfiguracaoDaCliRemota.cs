@@ -14,12 +14,19 @@ namespace Dante.WebApi.CliRemota;
 // Endpoint remoto da CLI (#362, AD-87): GET /api/cli/v1/esteira/plano, somente leitura, sobre a mesma
 // IPlanoDaEsteiraAppService.PlanejarAsync da CLI local, devolvendo o mesmo contrato dante.esteira.plano/v1.
 // * Desabilitado por padrão: sem CliRemota:Habilitada=true, nem o endpoint nem o esquema de autenticação existem.
-// * Limite antes de autenticar (#365, AD-88): toda requisição a /api/cli reserva uma tentativa da origem da conexão
-//   (LimiteDeTentativasDaCliRemota); esgotada, 429 sem TLS, token, hash nem log por tentativa. Só autenticar devolve.
+// * Limite antes de autenticar (#365, AD-88): toda requisição ao endpoint da CLI reserva uma tentativa da origem da
+//   conexão (LimiteDeTentativasDaCliRemota); esgotada, 429 sem TLS, token, hash nem log por tentativa. Só autenticar
+//   devolve.
 // * Transporte: HTTPS, ou loopback (um proxy TLS local); o resto é recusado antes de avaliar o token. X-Forwarded-* não
 //   é considerado.
 // * Autenticação pelo token do cliente (AutenticacaoDaCliRemota); autorização pela permissão esteira.plano.ler e pelo
 //   repositório pedido; limite de taxa por cliente autenticado; erros em ProblemDetails sem detalhe; no-store.
+// * Escopo (#372): o esquema CliRemota é o único registrado, e o ASP.NET o torna padrão, então o UseAuthentication
+//   global o chama em toda requisição. O limite e o handler valem só para a requisição cujo endpoint, selecionado pelo
+//   roteamento (que o WebApplication põe no início do pipeline, antes do limite), é o do plano, marcado com
+//   EndpointProtegido. Fora dele (/health, caminho inexistente sob /api/cli, método não mapeado) não há reserva de
+//   tentativa, log nem hash: NoResult. Caixa e variações que o roteamento aceita caem no mesmo endpoint e no mesmo
+//   limite; o que ele não casa nunca é servido. Um endpoint com a política da CLI sem o marcador: sem identidade, 401.
 // * Gramática fechada: só repo, grupo, issue e sha, uma vez cada, nas regras do PlanoDaEsteiraJson.LerPedido.
 public static class ConfiguracaoDaCliRemota
 {
@@ -74,7 +81,7 @@ public static class ConfiguracaoDaCliRemota
     {
         if (app.Services.GetService<CliRemotaComposta>() is null) return app;
 
-        app.UseWhen(contexto => contexto.Request.Path.StartsWithSegments("/api/cli"), ramo => ramo.Use(
+        app.UseWhen(NoEscopo, ramo => ramo.Use(
             async (contexto, proximo) =>
             {
                 // Antes de qualquer outra conferência: o que passar daqui conta contra a origem até autenticar.
@@ -106,7 +113,8 @@ public static class ConfiguracaoDaCliRemota
         app.UseAuthentication();
         app.UseAuthorization();
         app.UseRateLimiter();
-        app.MapGet(Rota, PlanoAsync).RequireAuthorization(Politica).RequireRateLimiting(Politica)
+        app.MapGet(Rota, PlanoAsync).WithMetadata(EndpointProtegido.Instancia).RequireAuthorization(Politica)
+            .RequireRateLimiting(Politica)
             .WithName("PlanoDaEsteiraRemoto").WithSummary("Plano Sombra da esteira para a CLI remota (somente leitura).");
         return app;
     }
@@ -152,6 +160,15 @@ public static class ConfiguracaoDaCliRemota
         {
             return 1;
         }
+    }
+
+    // O endpoint selecionado pelo roteamento é o protegido da CLI; sem endpoint (404) ou outro qualquer, fora do escopo.
+    internal static bool NoEscopo(HttpContext contexto) =>
+        contexto.GetEndpoint()?.Metadata.GetMetadata<EndpointProtegido>() is not null;
+
+    private sealed class EndpointProtegido
+    {
+        public static readonly EndpointProtegido Instancia = new();
     }
 
     internal const string ChaveDaReserva = "Dante.CliRemota.Reserva";
