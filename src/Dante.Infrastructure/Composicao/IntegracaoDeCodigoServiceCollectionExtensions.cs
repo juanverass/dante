@@ -48,6 +48,9 @@ internal static class IntegracaoDeCodigoServiceCollectionExtensions
         });
         services.AddSingleton<IRepositoriosDeCodigo>(provider => new RepositoriosDeCodigoConfigurados(
             provider.GetRequiredService<ConexoesDeCodigoAutorizadas>(), provider.GetRequiredService<RepositoryRegistry>()));
+        services.AddSingleton<IBaseDoRepositorio>(provider => new BaseDoRepositorioGitHub(
+            provider.GetRequiredService<ConexoesDeCodigoAutorizadas>(), provider.GetRequiredService<IRepositoriosDeCodigo>(),
+            provider.GetRequiredService<TransporteDoGitHubDeCodigo>().Tokens, provider.GetRequiredService<PublicacaoDeBranchesGit>()));
         services.AddSingleton<IPoliticasDaEsteira>(provider => new PoliticasDaEsteiraEmArquivo(
             configuration[PoliticasDaEsteiraEmArquivo.ChaveDoDiretorio] is { Length: > 0 } diretorio
                 ? diretorio

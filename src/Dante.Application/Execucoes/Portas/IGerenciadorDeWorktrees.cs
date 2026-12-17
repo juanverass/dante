@@ -11,9 +11,10 @@ public interface IGerenciadorDeWorktrees
 {
     // Caminho canônico da worktree, branch e SHA base (HEAD do checkout principal agora) para um repositório cadastrado.
     // Valida raiz autorizada (diretório real, sem link em nenhum componente, fora de qualquer checkout cadastrado),
-    // alias, nome da branch e o repositório (raiz Git igual ao checkout). Não cria nada.
+    // alias, nome da branch e o repositório (raiz Git igual ao checkout). Não cria nada. shaBase: a base que o claim congelou
+    // (#369, AD-97), no lugar do HEAD do checkout; precisa já existir no repositório.
     Task<WorktreePlanejada> PlanejarAsync(RepositorioCadastrado repositorio, long numeroDaExecucao, string handle,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, string? shaBase = null);
 
     // Cria a worktree da reserva (worktree add -b <branch> <caminho> <sha>) ou adota a que já existe exatamente como
     // planejada (mesma raiz Git, diretório Git comum do repositório, branch e caminho real). Diretório ocupado por outra

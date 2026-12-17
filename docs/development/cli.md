@@ -508,3 +508,15 @@ Testes: `SocketDaSupervisaoTests` (desligada por padrão, exigências da habilit
 inválidas, instância única, reinício) e `RoteiroPelaFilaEndToEndTests.Supervisao` (PostgreSQL: espera do claim,
 duplicidade, hash, reinício, entrega, cancelamento e autoria no ledger). A recusa dos dois papéis no sandbox real é
 opt-in: `DANTE_TEST_OS_SANDBOX=1 dotnet test --filter FullyQualifiedName~SocketDaSupervisaoTests`.
+
+### Autorização prévia de um projeto (#369, AD-97)
+
+```bash
+dante supervisionar autorizacao-propor @dante engenharia 2 10 7 todas     # 2 ao mesmo tempo, até 10 Issues, 7 dias
+dante supervisionar autorizacao-confirmar <uuid> <hash>                    # o hash mostrado pela proposta
+dante supervisionar autorizacoes                                           # limites, situação e Issues assumidas
+dante supervisionar autorizacao-pausar <uuid>                              # vale na hora; retomar ou revogar depois
+```
+
+A proposta lê a política e a versão ativa dos grupos naquele momento. Se qualquer uma mudar, proponha outra. As ações podem ser
+listadas no lugar de `todas`; o merge não existe na lista. Um último argumento opcional restringe a Issues específicas (`12,15`).

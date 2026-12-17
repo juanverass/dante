@@ -86,6 +86,8 @@ public sealed class AprovacaoDeAcaoDbMapping : EntidadeConfiguration<AprovacaoDe
         b.Property(x => x.CanalDoDecisor).HasColumnName("canal_do_decisor").HasMaxLength(Execucao.TamanhoMaximoDoCanal);
         b.Property(x => x.IdDoDecisor).HasColumnName("id_do_decisor");
         b.Property(x => x.DecididaEm).HasColumnName("decidida_em");
+        b.Property(x => x.IdAutorizacaoPrevia).HasColumnName("id_autorizacao_previa");
+        b.HasOne<AutorizacaoPrevia>().WithMany().HasForeignKey(x => x.IdAutorizacaoPrevia).OnDelete(DeleteBehavior.Restrict);
         b.Property(x => x.Motivo).HasColumnName("motivo").HasMaxLength(AprovacaoDeAcao.TamanhoMaximoDoMotivo);
         b.Property(x => x.IniciadaEm).HasColumnName("iniciada_em");
         b.Property(x => x.EncerradaEm).HasColumnName("encerrada_em");

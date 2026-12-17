@@ -32,9 +32,14 @@ internal static class ClienteDaSupervisao
         recusar <uuid>
         executar <uuid>
         ci <@repo> <pr> <sha-esperado>
+        autorizacao-propor <@repo> <grupos> <paralelismo> <max-issues> <dias> <ações|todas> [issues]
+        autorizacao-confirmar <uuid> <hash>
+        autorizacao-pausar | autorizacao-retomar | autorizacao-revogar <uuid>
+        autorizacoes
 
         Use um UUID novo para preparar um roteiro. Reutilize-o se precisar repetir o mesmo pedido.
-        Cada ação protegida exige solicitação, aprovação humana do hash e execução explícita.
+        Cada ação protegida exige solicitação, aprovação humana do hash e execução explícita. Uma autorização prévia
+        confirmada pelo hash responde por você, só para o projeto, as ações e os limites dela. Listas separadas por vírgula.
         A saída de dados é JSON. 0: sucesso, 2: uso/protocolo inválido, 3: recusa ou pendência,
         4: configuração indisponível, 6: falha de comunicação, 130: Ctrl+C.
         """;

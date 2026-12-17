@@ -135,6 +135,8 @@ public sealed class AprovacaoDeAcao : EntidadeBase
     public string? CanalDoDecisor { get; private set; }
     public long? IdDoDecisor { get; private set; }
     public DateTimeOffset? DecididaEm { get; private set; }
+    // Aprovada em nome do dono por uma autorização prévia dele (#369, AD-97); nula quando a decisão foi dele neste pedido.
+    public Guid? IdAutorizacaoPrevia { get; private set; }
     // Motivo da recusa, do cancelamento, da falha ou da incerteza, já redigido pela Application.
     public string? Motivo { get; private set; }
     public DateTimeOffset? IniciadaEm { get; private set; }
@@ -157,6 +159,28 @@ public sealed class AprovacaoDeAcao : EntidadeBase
             throw new InvalidOperationException(
                 "O hash confirmado não é o da ação pedida; confira o hash exibido (ao menos 12 caracteres).");
         Decidir(EstadoDaAprovacaoDeAcao.Aprovada, canal, idDoDecisor, null, quando);
+    }
+
+    // Aprovação pela autorização prévia do dono (#369, AD-97): o pedido é este, com este hash, e precisa caber inteiro no que
+    // ele confirmou: ação, repositório, execução vinculada e, se o payload diz a Issue, a mesma Issue. Só vale antes de expirar.
+    public void AprovarPorAutorizacaoPrevia(AutorizacaoPrevia autorizacao, IssueDaEsteira vinculo, DateTimeOffset quando)
+    {
+        ArgumentNullException.ThrowIfNull(autorizacao);
+        ArgumentNullException.ThrowIfNull(vinculo);
+        Exigir(EstadoDaAprovacaoDeAcao.Pendente, EstadoDaAprovacaoDeAcao.Aprovada);
+        if (quando >= ExpiraEm) throw new InvalidOperationException("O pedido expirou; peça a ação de novo.");
+        ConferirDono(autorizacao.CanalDoDono, autorizacao.IdDoDono);
+        if (IdVersaoDoSolicitante is not null)
+            throw new InvalidOperationException("Pedido de agente não é aprovado por autorização prévia.");
+        if (!autorizacao.Cobre(Acao, Alvo, quando))
+            throw new InvalidOperationException("A autorização prévia não cobre esta ação agora.");
+        if (vinculo.IdAutorizacao != autorizacao.Id || vinculo.IdExecucao != IdExecucao)
+            throw new InvalidOperationException("A execução não foi iniciada por esta autorização prévia.");
+        if (PayloadDaAcao.Parametro(Payload, "issue") is { } issue &&
+            issue != vinculo.Issue.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            throw new InvalidOperationException("O pedido é de outra Issue.");
+        IdAutorizacaoPrevia = autorizacao.Id;
+        Decidir(EstadoDaAprovacaoDeAcao.Aprovada, CanalDoDono, IdDoDono, null, quando);
     }
 
     // Recusar não depende do hash nem do prazo: nada é autorizado.

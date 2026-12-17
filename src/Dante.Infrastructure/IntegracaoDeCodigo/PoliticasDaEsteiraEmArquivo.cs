@@ -12,7 +12,8 @@ namespace Dante.Infrastructure.IntegracaoDeCodigo;
 //
 //   { "versao": 1, "repositorio": "dono/app",
 //     "labelsExigidas": ["status:ready", "esteira:autorizada"], "labelsBloqueantes": ["type:epic"],
-//     "autorizadores": [123456], "maximoDeCandidatasAvaliadas": 20 }
+//     "autorizadores": [123456], "maximoDeCandidatasAvaliadas": 20,
+//     "prioridades": ["prioridade:alta", "prioridade:media"] }   (opcional: ordem da fila)
 //
 // Fail closed: diretório ou arquivo ausente, link simbólico, arquivo grande demais, JSON inválido, campo desconhecido ou
 // repetido, valor fora da política mínima, ou diretório dentro de um repositório Git (cadastrado ou não, inclusive uma
@@ -23,7 +24,8 @@ internal sealed class PoliticasDaEsteiraEmArquivo(string diretorio, RepositoryRe
     internal const int TamanhoMaximo = 64 * 1024;
     private const int MaximoPadraoDeAvaliadas = 20;
     private static readonly string[] Campos =
-        ["versao", "repositorio", "labelsExigidas", "labelsBloqueantes", "autorizadores", "maximoDeCandidatasAvaliadas"];
+        ["versao", "repositorio", "labelsExigidas", "labelsBloqueantes", "autorizadores", "maximoDeCandidatasAvaliadas",
+            "prioridades"];
 
     internal static string DiretorioPadrao =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dante", "esteira");
@@ -52,7 +54,8 @@ internal sealed class PoliticasDaEsteiraEmArquivo(string diretorio, RepositoryRe
                 raiz.TryGetProperty("maximoDeCandidatasAvaliadas", out _)
                     ? Inteiro(raiz, "maximoDeCandidatasAvaliadas", normalizado)
                     : MaximoPadraoDeAvaliadas,
-                hash);
+                hash,
+                raiz.TryGetProperty("prioridades", out _) ? Textos(raiz, "prioridades", normalizado) : null);
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException)
         {

@@ -125,7 +125,8 @@ Um arquivo por repositório, `<alias sem @>.json`, no diretório das políticas 
    do checkout local;
 4. as Issues abertas com as labels exigidas, paginadas até o limite. Uma lista incompleta encerra como `Incompleta`,
    sem avaliar nada;
-5. cada Issue nomeada, em ordem crescente de número, até `maximoDeCandidatasAvaliadas`. A lista só nomeia: a decisão
+5. cada Issue nomeada, por prioridade da política (`prioridades`, labels da mais alta para a mais baixa, opcional) e depois
+   por número crescente, até `maximoDeCandidatasAvaliadas`. A lista só nomeia: a decisão
    usa a **releitura** individual. Na releitura:
    - os PRs da lista são ignorados;
    - a Issue precisa continuar aberta e com o mesmo ID;

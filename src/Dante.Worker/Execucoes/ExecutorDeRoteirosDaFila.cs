@@ -578,14 +578,31 @@ public sealed class ExecutorDeRoteirosDaFila(
         IReadOnlyList<WorktreeDaExecucaoDto> reservas;
         try
         {
-            planejada = await gerenciador!.PlanejarAsync(
-                new RepositorioCadastrado(roteiro.AliasDoRepositorio, roteiro.CheckoutDoRepositorio), alvo.NumeroDaExecucao,
-                participante.Handle, cancellationToken);
+            var repositorio = new RepositorioCadastrado(roteiro.AliasDoRepositorio, roteiro.CheckoutDoRepositorio);
+            var baseDoClaim = await BaseDoClaimAsync(alvo.IdExecucao, roteiro, cancellationToken);
+            try
+            {
+                planejada = await gerenciador!.PlanejarAsync(repositorio, alvo.NumeroDaExecucao, participante.Handle,
+                    cancellationToken, baseDoClaim);
+            }
+            catch (WorktreeInvalidaException) when (baseDoClaim is not null)
+            {
+                // A base do claim ainda não está no checkout cadastrado: o host a busca no provedor e planeja de novo.
+                await using var escopo = escopos.CreateAsyncScope();
+                await escopo.ServiceProvider.GetRequiredService<Dante.Application.IntegracaoDeCodigo.IBaseDoRepositorio>()
+                    .GarantirAsync(roteiro.AliasDoRepositorio, baseDoClaim, cancellationToken);
+                planejada = await gerenciador!.PlanejarAsync(repositorio, alvo.NumeroDaExecucao, participante.Handle,
+                    cancellationToken, baseDoClaim);
+            }
             reservas = await controle.ReservarWorktreesAsync([planejada], Maquina, cancellationToken);
         }
         catch (WorktreeInvalidaException exception)
         {
             return exception.Message;
+        }
+        catch (Dante.Application.IntegracaoDeCodigo.FalhaNoProvedorDeCodigoException exception)
+        {
+            return $"a base do claim não pôde ser buscada ({exception.Message})";
         }
         foreach (var reserva in reservas)
         {
@@ -603,6 +620,18 @@ public sealed class ExecutorDeRoteirosDaFila(
         }
         await controle.MarcarWorktreesProntasAsync(cancellationToken);
         return await ValidarWorktreesAsync(controle.Worktrees, cancellationToken);
+    }
+
+    // Com claim executado, a worktree parte do commit que ele congelou (#369, AD-97): o checkout cadastrado
+    // pode estar atrás. Sem claim (pedido pelo Telegram), nulo: o HEAD do checkout, como sempre.
+    private async Task<string?> BaseDoClaimAsync(Guid idExecucao, RoteiroDaExecucaoDto roteiro, CancellationToken cancellationToken)
+    {
+        await using var escopo = escopos.CreateAsyncScope();
+        var claim = (await escopo.ServiceProvider.GetRequiredService<IAprovacaoDeAcaoRepository>()
+            .ListarDaExecucaoAsync(idExecucao, cancellationToken)).SingleOrDefault(a =>
+            a.Acao == CatalogoDeAcoes.ReivindicarIssue.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
+            a.Alvo == roteiro.AliasDoRepositorio);
+        return claim is null ? null : PayloadDaAcao.Parametro(claim.Payload, "base_sha");
     }
 
     private async Task<string?> ValidarWorktreesAsync(IReadOnlyList<WorktreeDaExecucaoDto> worktrees,
