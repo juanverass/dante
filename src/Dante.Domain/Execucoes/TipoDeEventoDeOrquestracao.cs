@@ -53,5 +53,9 @@ public enum TipoDeEventoDeOrquestracao
     AguardandoCota,
     ContinuidadeRetomada,
     ContinuidadeBloqueada,
-    RoteiroLiberadoAposClaim
+    RoteiroLiberadoAposClaim,
+    // Revisão encerrada sem veredito (#369, AD-95): diagnóstico só com metadados, nunca texto do agente.
+    RevisaoSemVeredito,
+    // Decisão do dono de refazer a revisão de um artefato, com o hash completo autorizado; a etapa é a nova revisão.
+    RevisaoReaberta
 }

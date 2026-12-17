@@ -63,6 +63,18 @@ Quando o roteiro prevê correções, o implementador ajusta a mesma worktree e
 o revisor examina o novo diff, respeitando o limite de rodadas. Se a execução
 chegar a `Falhou`, **o estado é terminal**. O comando `iniciar` não a reabre.
 
+Há uma exceção: o revisor terminou sem registrar o veredito. `estado` mostra o
+diagnóstico em `revisoesSemVeredito` (causa, contagens e hash do artefato, sem
+texto do agente). Confira o conteúdo da worktree, calcule ou leia o hash completo
+e peça só a revisão de novo:
+
+`dante supervisionar revisao-refazer <E…> <hash-completo-do-artefato>`
+
+A implementação, o claim e o histórico são mantidos. O comando recusa conteúdo
+com outro hash, commit além da base ou qualquer outra falha, e vale no máximo
+duas vezes por execução. Ele não aprova nada: a revisão, a decisão humana e as
+ações do gateway continuam obrigatórias.
+
 ## 6. Decidir sobre o artefato revisado
 
 Confira o veredito e o hash revisado em `dante supervisionar estado <E…>`.

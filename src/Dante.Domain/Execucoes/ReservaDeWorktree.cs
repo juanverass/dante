@@ -116,6 +116,20 @@ public sealed class ReservaDeWorktree : EntidadeBase
         Transitar(EstadoDaReservaDeWorktree.Pronta);
     }
 
+    // Revisão refeita (#369, AD-95): a worktree que ficou no disco, ainda à espera da limpeza ou já preservada por ela,
+    // volta a ser da execução, sem ocupar capacidade de escrita e fora do alcance da limpeza. Fora de Transicoes: Preservada
+    // continua final para todo o resto.
+    public void ReabrirParaRevisao()
+    {
+        if (Estado is not (EstadoDaReservaDeWorktree.Liberada or EstadoDaReservaDeWorktree.Preservada))
+            throw new TransicaoInvalidaException("reserva de worktree", Estado.ToString(),
+                EstadoDaReservaDeWorktree.AguardandoDecisao.ToString());
+        Estado = EstadoDaReservaDeWorktree.AguardandoDecisao;
+        Motivo = null;
+        LiberadaEm = null;
+        EncerradaEm = null;
+    }
+
     // A execução terminou: a reserva deixa de ocupar capacidade; o diretório espera a limpeza física.
     public void Liberar(DateTimeOffset quando)
     {

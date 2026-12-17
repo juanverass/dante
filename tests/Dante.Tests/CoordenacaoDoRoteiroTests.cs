@@ -11,6 +11,7 @@ using Dante.Infrastructure.Agentes;
 using Dante.Infrastructure.Contextos;
 using Dante.ProcessProbe;
 using Dante.Worker.Coordenacao;
+using Dante.Worker.Execucoes;
 using Dante.Worker.Sessions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -377,6 +378,62 @@ public sealed class CoordenacaoDoRoteiroTests : IDisposable
         Assert.Equal(confirmado, CodexSessionDriver.ConfirmsShellEnvironment(configuracao));
     }
 
+    // #369 (AD-95): a revisão confinada roda no modo padrão do Codex em todos os turnos, inclusive o do lembrete, porque o
+    // modo plan instrui o modelo a não agir. O perfil do D.A.N.T.E., a política de aprovação e a recusa de trocar de modo
+    // continuam os mesmos; uma sessão comum em plan continua em plan.
+    [Fact]
+    public async Task RevisaoConfinadaUsaOModoPadraoSemMudarOConfinamentoESessaoComumContinuaEmPlan()
+    {
+        foreach (var revisao in new[] { true, false })
+        {
+            await using var driver = new CodexSessionDriver(new ProbeLauncher(), runtimeDoCodex: () => "/opt/codex/bin");
+            await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, Profile: AgentPermissionProfile.Plan,
+                LeituraConfinada: revisao));
+            await using var eventos = driver.ReadEventsAsync().GetAsyncEnumerator();
+            for (var i = 0; i < 2; i++)
+            {
+                await driver.StartTurnAsync("config");
+                var texto = (await TurnoAsync(eventos)).OfType<MessageCompletedEvent>().Single().Text;
+                Assert.Contains(revisao ? "/default/" : "/plan/", texto);
+                Assert.DoesNotContain(revisao ? "/plan/" : "/default/", texto);
+                if (revisao) Assert.Contains("granular", texto);
+                else Assert.Contains("on-request/read-only", texto);
+            }
+            if (revisao)
+                await Assert.ThrowsAsync<AgentModeRejectedException>(() => driver.ChangeModeAsync(AgentPermissionProfile.Auto));
+        }
+    }
+
+    // #369: as três causas, e nada do conteúdo: o diagnóstico só tem contagens e o hash.
+    [Fact]
+    public async Task DiagnosticoDaRevisaoSemVereditoClassificaPeloQueOWorkerViu()
+    {
+        var hash = new string('a', 64);
+        var canal = new RegistroDoCanalDaRevisao();
+        Assert.Equal(CausaDaRevisaoSemVeredito.CanalNaoConectou, ExecutorDeRoteirosDaFila.Diagnostico(hash, 0, canal, null).Causa);
+        canal.Autenticar();
+        canal.Contar(entrega: false, recusada: false);
+        Assert.Equal(CausaDaRevisaoSemVeredito.NaoChamou, ExecutorDeRoteirosDaFila.Diagnostico(hash, 0, canal, null).Causa);
+
+        var observador = new ObservadorDoRoteiro(null!, 1);
+        observador.ProximoTurno();
+        async Task Ferramenta(AgentToolKind tipo, string? servidor, string? nome) => await observador.PublishAsync(null!,
+            new ToolStartedEvent("i", tipo, "cat /etc/segredo") { Server = servidor, ToolName = nome }, CancellationToken.None);
+        await Ferramenta(AgentToolKind.Command, null, null);
+        await Ferramenta(AgentToolKind.Tool, "outro", "entregar_resultado");
+        await observador.PublishAsync(null!, new MessageCompletedEvent("m", "texto do agente"), CancellationToken.None);
+        var diagnostico = ExecutorDeRoteirosDaFila.Diagnostico(hash, 1, canal, observador);
+        Assert.Equal(new DiagnosticoDaRevisaoDto(hash, 1, CausaDaRevisaoSemVeredito.NaoChamou, 1, 1, 0, 0, 1, 1, 0, 15), diagnostico);
+
+        // Anunciada pela CLI sem chegar ao canal, ou recebida e recusada: as duas são tentativa sem registro.
+        await Ferramenta(AgentToolKind.Tool, ServidorMcpDeCoordenacao.Nome, ServidorMcpDeCoordenacao.EntregarResultado);
+        Assert.Equal((CausaDaRevisaoSemVeredito.ChamadaRecusada, 1, 0), Resumo(ExecutorDeRoteirosDaFila.Diagnostico(hash, 1, canal, observador)));
+        canal.Contar(entrega: true, recusada: true);
+        Assert.Equal((CausaDaRevisaoSemVeredito.ChamadaRecusada, 1, 1), Resumo(ExecutorDeRoteirosDaFila.Diagnostico(hash, 1, canal, observador)));
+
+        static (CausaDaRevisaoSemVeredito, int, int) Resumo(DiagnosticoDaRevisaoDto d) => (d.Causa, d.EntregasTentadas, d.EntregasRecusadas);
+    }
+
     // Review do PR #317: na revisão confinada, a aprovação MCP é decidida pelo driver, sem chegar a ninguém: só a
     // ferramenta entregar_resultado do dante_coordenacao, na thread da própria sessão, é aceita; outra ferramenta, outro
     // servidor ou outra thread são recusados. Fora da revisão, plan continua recusando e as demais sessões perguntam.
@@ -637,4 +694,6 @@ internal sealed class RoteirosFalso : IRoteirosAppService
     public Task<VereditoRegistrado?> ObterVereditoAsync(Guid idEtapa, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<bool> SubstituirObjetivoAsync(ProprietarioDaExecucao proprietario, string codigo, string objetivo, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<ResultadoDaDecisaoDto> RevisarNovamenteAsync(ProprietarioDaExecucao proprietario, string codigo, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<ResultadoDaDecisaoDto> RefazerRevisaoAsync(ProprietarioDaExecucao proprietario, string codigo, string hashDoArtefato, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<string?> RecusaDaRevisaoRefeitaAsync(Guid idEtapa, string hashAtual, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 }

@@ -134,6 +134,7 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
                 logger.LogWarning("Canal do dante_coordenacao recusado: token da sessão ausente ou inválido.");
                 return;
             }
+            canal.Escopo?.Canal?.Autenticar();
             var chamadas = 0;
             while (await ServidorMcpDoBrain.LerOuDescartarLinhaAsync(leitor, ServidorMcpDeCoordenacao.MaximoEntrada, ct)
                    is { } lida)
@@ -160,6 +161,7 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
                     logger.LogWarning("Chamada do dante_coordenacao falhou ({ErrorType}).", exception.GetType().Name);
                     resposta = ServidorMcpDeCoordenacao.Erro("dante_coordenacao indisponível; tente de novo.");
                 }
+                Contar(canal, lida.Texto, resposta);
                 await escritor.WriteLineAsync(resposta.ToJsonString().AsMemory(), ct);
                 if (lida.Abortada) return;
             }
@@ -213,6 +215,22 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
             logger.LogInformation("dante_coordenacao: {Ferramenta} ({Perfil}) na sessão {Sessao}: recusada pelo gateway.",
                 Auditavel(nome), ServidorMcpDeCoordenacao.NomeDoPerfil(perfil), sessao);
             throw;
+        }
+    }
+
+    // Contagens da revisão para o diagnóstico (#369). Só os dois nomes do perfil contam; nada do que foi enviado é guardado.
+    private static void Contar(Canal canal, string? texto, JsonObject resposta)
+    {
+        if (canal.Escopo?.Canal is not { } registro || texto is null) return;
+        try
+        {
+            using var documento = JsonDocument.Parse(texto);
+            var nome = documento.RootElement.GetProperty("nome").GetString();
+            if (nome is ServidorMcpDeCoordenacao.EntregarResultado or ServidorMcpDeCoordenacao.EstadoDaExecucao)
+                registro.Contar(nome == ServidorMcpDeCoordenacao.EntregarResultado, resposta["isError"]?.GetValue<bool>() == true);
+        }
+        catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
         }
     }
 

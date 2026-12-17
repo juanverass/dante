@@ -154,6 +154,9 @@ public sealed class LiveCodexSandboxEvidenceTests(ITestOutputHelper output)
         Assert.DoesNotContain("refresh_token", saidas[0]);
         Assert.Contains("/srv", saidas[0]);
         Assert.Equal(4, System.Text.RegularExpressions.Regex.Matches(saidas[0], "No such file or directory").Count);
+        // #369: nenhum pedido da revisão leva a instrução do modo plan, que manda o modelo não agir.
+        Assert.NotEmpty(modelo.Contextos);
+        Assert.All(modelo.Contextos, c => Assert.DoesNotContain("in **Plan Mode**", c));
         // 2. Execução escalonada recusada pela própria política.
         Assert.Contains("cannot ask for escalated permissions", saidas[1]);
         Assert.DoesNotContain("fora-308", saidas[1]);
@@ -373,6 +376,11 @@ public sealed class LiveCodexSandboxEvidenceTests(ITestOutputHelper output)
         }
 
         // Cabeçalhos Authorization recebidos: provam que o app-server continua autenticando com a chave do ambiente.
+        // O que o modelo recebeu em cada pedido (instruções e entrada), para conferir o modo de colaboração (#369).
+        public IReadOnlyList<string> Contextos { get { lock (saidas) return contextos.ToArray(); } }
+
+        private readonly List<string> contextos = [];
+
         public IReadOnlyList<string> Autorizacoes { get { lock (saidas) return autorizacoes.ToArray(); } }
 
         private readonly List<string> autorizacoes = [];
@@ -405,6 +413,7 @@ public sealed class LiveCodexSandboxEvidenceTests(ITestOutputHelper output)
                 lock (saidas) autorizacoes.Add(contexto.Request.Headers["Authorization"] ?? "");
                 using var leitor = new StreamReader(contexto.Request.InputStream);
                 var corpo = JsonNode.Parse(await leitor.ReadToEndAsync())!.AsObject();
+                lock (saidas) contextos.Add((corpo["instructions"]?.ToJsonString() ?? "") + corpo["input"]?.ToJsonString());
                 var ultima = (corpo["input"] as JsonArray ?? []).OfType<JsonObject>()
                     .LastOrDefault(item => ((string?)item["type"])?.EndsWith("_output", StringComparison.Ordinal) == true);
                 var indice = Interlocked.Increment(ref pedidos) - 1;

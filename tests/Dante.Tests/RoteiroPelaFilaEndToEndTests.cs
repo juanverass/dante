@@ -500,6 +500,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             await processador.StartAsync(CancellationToken.None);
         }
 
+        public Task PararProcessadorAsync() => processador!.StopAsync(CancellationToken.None);
+
         public async Task GrupoAtivoAsync(int rodadas, bool ativar = true)
         {
             Assert.Contains("criado (v1)", await Send(CriarDev, 1));

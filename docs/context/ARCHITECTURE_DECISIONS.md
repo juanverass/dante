@@ -5093,3 +5093,48 @@ do hash e a execução explícita continuam sob o gateway e sua recuperação no
 A interface do Telegram mantém o comportamento anterior e pode ficar sem token.
 
 Configuração e sequência supervisionada: [CLI](../development/cli.md#operação-supervisionada-no-worker-local-369).
+
+## AD-95 — Revisão confinada no modo padrão do Codex, diagnóstico sem texto do agente e revisão refeita por decisão do dono (#369)
+
+Status: **vigente como código**. Complementa a AD-69 (roteiro) e a AD-94 (supervisão). Não muda sessão comum, rede,
+sandbox, política de aprovação nem os perfis de delegação, planejamento e síntese.
+
+Contexto: em duas execuções reais (E3 e E4 da #290) o revisor leu o diff e respondeu só em texto, também depois do lembrete, e a execução
+terminou sem veredito. O driver abria todo turno da revisão com `collaborationMode: plan`. Nesse modo o Codex 0.174 põe
+no contexto uma instrução de desenvolvedor que manda tratar pedidos de execução como planejamento e diz que o usuário
+não muda isso; registrar o veredito é uma ação. Que a instrução chega ao modelo está provado com o binário real e um
+modelo simulado. O efeito sobre o modelo real é inferência pelo comportamento observado.
+
+Decisão:
+* **modo padrão só na revisão confinada.** Todo turno dela envia `collaborationMode: default`. O perfil interno continua
+  `Plan`. Os limites nunca dependeram do modo: são o perfil de permissões do sandbox, o ambiente fechado dos comandos e a
+  política de aprovação, confirmados antes do primeiro turno, com recusa se algo não confere;
+* **diagnóstico estruturado** (`RevisaoSemVeredito`): hash completo do artefato, rodada, causa
+  (`CanalNaoConectou`, `NaoChamou`, `ChamadaRecusada`) e contagens. Nenhum texto do agente, argumento, comando ou caminho
+  é gravado, nem cortado ou redigido; não há opção para ligar isso;
+* **veredito só para o conteúdo presente:** antes de registrar, o hash da worktree é recalculado e comparado com o do
+  diff entregue ao revisor;
+* **refazer só a revisão** (`RefazerRevisaoAsync`, `dante supervisionar revisao-refazer`): decisão do dono com o hash
+  completo, como a aprovação do artefato. Cria outra etapa `Revisar` na mesma execução e rodada; a que falhou fica no
+  histórico. Exige o erro exato de veredito ausente na última etapa, nenhum veredito nela, worktree no host, HEAD na base
+  e o hash conferido antes e depois de gravar, na mesma transação, e de novo antes de abrir a sessão. Na CLI, exige também
+  o claim executado. No máximo duas por execução, contadas pelos eventos com a execução travada. Repetir o pedido em curso
+  não cria nada;
+* `Falhou` e `Preservada` continuam finais nas tabelas de transição. A saída é um método próprio, com as condições acima.
+
+Falhas anteriores ao diagnóstico são reconhecidas pelo erro. O hash que aquele revisor recebeu não foi gravado: o evento
+registra `hashOriginal: nao_registrado`, o dono autoriza o conteúdo atual, e nada é afirmado sobre o anterior.
+
+Alternativas descartadas:
+- ação protegida do catálogo (AD-72): exigiria migration para repetir uma leitura sem efeito externo;
+- tornar `Falhou` não terminal: abriria a retomada para qualquer falha;
+- nova execução que adota a worktree: perderia o claim e o histórico da execução original;
+- guardar o texto do revisor: é conteúdo não confiável e pode conter segredo.
+
+Consequências:
+- se o novo veredito pedir correções, vale a regra do grupo, inclusive o limite de rodadas;
+- delegação, planejamento e síntese também entregam por ferramenta em `plan` e não foram alterados aqui.
+
+Código: `CodexSessionDriver.StartTurnAsync`, `RoteirosAppService.Recuperacao.cs`, `DiagnosticoDaRevisaoDto.cs`,
+`ExecutorDeRoteirosDaFila.RevisarAsync`, `ComandosDaSupervisao`. Testes: `RoteiroPelaFilaEndToEndTests.Recuperacao`,
+`CoordenacaoDoRoteiroTests` e, com o Codex real (opt-in), `LiveCodexSandboxEvidenceTests`.

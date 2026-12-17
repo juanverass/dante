@@ -54,6 +54,8 @@ internal sealed class ComandosDaSupervisao(
                 await DecidirAsync(servicos, dono, codigo, new(TipoDeDecisaoHumana.Recusar), token),
             "artefato-revisar" when cauda is [var codigo] =>
                 Decisao(await servicos.GetRequiredService<IRoteirosAppService>().RevisarNovamenteAsync(dono, codigo, token)),
+            "revisao-refazer" when cauda is [var codigo, var hash] =>
+                await RefazerRevisaoAsync(servicos, dono, codigo, hash, token),
             "entrega" when cauda is [var codigo] =>
                 await EntregaAsync(servicos, dono, codigo, token),
             "claim" when cauda is [var codigo, var repo, var issue] =>
@@ -192,13 +194,38 @@ internal sealed class ComandosDaSupervisao(
             if (veredito is not null)
                 vereditos.Add(new { etapa.Rodada, veredito.Veredito, veredito.HashDoArtefato, veredito.Resumo, veredito.Itens });
         }
+        var eventos = (await servicos.GetRequiredService<IEventoDeOrquestracaoRepository>()
+            .ListarDaExecucaoAsync(roteiro.IdExecucao, token));
         return Ok(new
         {
+            // Só metadados gravados pelo Worker (#369): nenhum texto do agente.
+            RevisoesSemVeredito = Dados(TipoDeEventoDeOrquestracao.RevisaoSemVeredito),
+            RevisoesRefeitas = Dados(TipoDeEventoDeOrquestracao.RevisaoReaberta),
             roteiro.Codigo, roteiro.Estado, roteiro.NomeDoGrupo, roteiro.AliasDoRepositorio, roteiro.Etapas,
             roteiro.PedidoPendente, Vereditos = vereditos,
             AguardandoClaim = trabalhos.Any(t => t.DisponivelEm == DateTimeOffset.MaxValue),
             Branches = worktrees.Select(r => new { r.Alias, r.Branch, r.ShaBase, r.Estado })
         });
+
+        Dictionary<string, string?>[] Dados(TipoDeEventoDeOrquestracao tipo) => eventos.Where(e => e.Tipo == tipo && e.Dados is not null)
+            .Select(e => JsonSerializer.Deserialize<Dictionary<string, string?>>(e.Dados!)!).ToArray();
+    }
+
+    // Refazer a revisão (#369): o hash é sempre o completo, e a execução precisa do claim que a liberou.
+    private async Task<RespostaDaSupervisao> RefazerRevisaoAsync(IServiceProvider servicos, ProprietarioDaExecucao dono,
+        string codigo, string hash, CancellationToken token)
+    {
+        var roteiros = servicos.GetRequiredService<IRoteirosAppService>();
+        var roteiro = await roteiros.ObterDoProprietarioAsync(dono, codigo, token);
+        if (roteiro is null) return Recusar("Execução não encontrada.");
+        var aprovacoes = await servicos.GetRequiredService<IAprovacaoDeAcaoRepository>()
+            .ListarDaExecucaoAsync(roteiro.IdExecucao, token);
+        if (!aprovacoes.Any(a => a.Acao == CatalogoDeAcoes.ReivindicarIssue.Nome &&
+            a.Estado == EstadoDaAprovacaoDeAcao.Executada && a.Alvo == roteiro.AliasDoRepositorio))
+            return Recusar("O roteiro não tem claim executado.");
+        var resposta = Decisao(await roteiros.RefazerRevisaoAsync(dono, codigo, hash, token));
+        if (resposta.Codigo == 0) sinal.Sinalizar();
+        return resposta;
     }
 
     private static async Task<RespostaDaSupervisao> DecidirAsync(IServiceProvider servicos, ProprietarioDaExecucao dono,

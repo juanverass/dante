@@ -22,6 +22,7 @@ internal static class ClienteDaSupervisao
         artefato-corrigir <E…> <hash-do-artefato> '<instrução>'
         artefato-recusar <E…>
         artefato-revisar <E…>
+        revisao-refazer <E…> <hash-completo-do-artefato>
         entrega <E…>
         publicar <E…> <@repo> <issue> <branch>
         pr <E…> <@repo> <issue> <branch>

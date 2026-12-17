@@ -9,7 +9,7 @@ using Dante.Domain.Grupos;
 
 namespace Dante.Application.Execucoes;
 
-public sealed class RoteirosAppService(
+public sealed partial class RoteirosAppService(
     IFilaDeTrabalho fila,
     IExecucaoRepository execucoes,
     IEtapaDaExecucaoRepository etapas,
@@ -27,7 +27,9 @@ public sealed class RoteirosAppService(
     Dante.Application.Mapeamento.IMapsterTypeAdapter mapper,
     IGerenciadorDeWorktrees gerenciador,
     IContinuidadeDaExecucaoRepository continuidades,
-    ICheckpointDeContinuidadeRepository checkpointsDeContinuidade) : IRoteirosAppService
+    ICheckpointDeContinuidadeRepository checkpointsDeContinuidade,
+    ICommitDeWorktree commits,
+    IdentidadeDoProcessador? identidade = null) : IRoteirosAppService
 {
     public const string ObjetivoProtegido = "[conteúdo protegido]";
 
@@ -165,7 +167,12 @@ public sealed class RoteirosAppService(
         ArgumentNullException.ThrowIfNull(conclusao);
         var resultado = conclusao.Resultado;
         // Falha e cancelamento: a conclusão comum da fila encerra a execução e libera as reservas.
-        if (resultado.EstadoFinal != EstadoDaEtapa.Concluida) return await Comum(posse, idEtapa, resultado, cancellationToken);
+        if (resultado.EstadoFinal != EstadoDaEtapa.Concluida)
+        {
+            if (conclusao.Diagnostico is { } diagnostico)
+                await GravarDiagnosticoAsync(posse, idEtapa, diagnostico, cancellationToken);
+            return await Comum(posse, idEtapa, resultado, cancellationToken);
+        }
         AvancoDoRoteiroDto? avanco = null;
         var cancelar = false;
         await fila.GravarComPosseAsync(posse, async token =>
@@ -500,6 +507,9 @@ public sealed class RoteirosAppService(
             sessao, fila.Agora);
         if (await vereditos.ObterDaEtapaAsync(etapa.Id, cancellationToken) is { } existente)
             return Repetido(existente, novo);
+        // O veredito vale para o diff entregue ao revisor: se a worktree mudou durante a revisão, nada é registrado.
+        if (await ArtefatoAtualAsync(execucao.Id, cancellationToken) != escopo.HashDoArtefato)
+            throw new InvalidOperationException("A worktree mudou durante a revisão; o veredito não foi registrado.");
         try
         {
             await vereditos.AdicionarAsync(novo, cancellationToken);
