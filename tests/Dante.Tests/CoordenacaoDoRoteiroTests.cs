@@ -37,7 +37,8 @@ public sealed class CoordenacaoDoRoteiroTests : IDisposable
             """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"entregar_resultado","arguments":{"veredito":"aprovado","resumo":"ok","execucao":"E1"}}}""",
             """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"brain_buscar","arguments":{}}}""",
             """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"entregar_resultado","arguments":{"resumo":"sem veredito"}}}""",
-            """{"jsonrpc":"2.0","id":7,"method":"resources/list"}""") + "\n";
+            """{"jsonrpc":"2.0","id":7,"method":"resources/list"}""",
+            """{"jsonrpc":"2.0","id":0,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}""") + "\n";
         var saida = new StringWriter();
         await ServidorMcpDeCoordenacao.ExecutarAsync(new StringReader(entrada), saida, (nome, argumentos, _) =>
         {
@@ -45,7 +46,7 @@ public sealed class CoordenacaoDoRoteiroTests : IDisposable
             return Task.FromResult(ServidorMcpDeCoordenacao.Resultado(new { registrado = true }));
         });
         var respostas = saida.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(linha => JsonNode.Parse(linha)).ToArray();
-        Assert.Equal(7, respostas.Length);
+        Assert.Equal(8, respostas.Length);
         Assert.Equal("dante_coordenacao", (string?)respostas[0]!["result"]!["serverInfo"]!["name"]);
         var ferramentas = respostas[1]!["result"]!["tools"]!.AsArray();
         Assert.Equal(["estado_da_execucao", "entregar_resultado"], ferramentas.Select(f => (string?)f!["name"]));
@@ -54,7 +55,14 @@ public sealed class CoordenacaoDoRoteiroTests : IDisposable
         Assert.Single(encaminhadas);
         Assert.Equal("entregar_resultado", encaminhadas[0].Nome);
         Assert.False((bool)respostas[2]!["result"]!["isError"]!);
-        Assert.All(respostas[3..], r => Assert.True((bool)r!["result"]!["isError"]!));
+        Assert.All(respostas[3..6], r => Assert.True((bool)r!["result"]!["isError"]!));
+        // Método desconhecido: erro JSON-RPC, sem result. Sem ele, o Codex 0.174 aborta o handshake em server/discover (#369).
+        Assert.All(respostas[6..], r =>
+        {
+            Assert.Equal(-32601, (int)r!["error"]!["code"]!);
+            Assert.Null(r["result"]);
+        });
+        Assert.Equal(0, (int)respostas[7]!["id"]!);
     }
 
     [Fact]
