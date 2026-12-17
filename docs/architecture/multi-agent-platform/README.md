@@ -1,5 +1,8 @@
 # Plataforma multiagente — proposta arquitetural (#297)
 
+> **Continuação:** [PLATAFORMA_GENERALISTA](PLATAFORMA_GENERALISTA.md) (AD-101) traz o estado de 17/12/2026, a direção e o backlog.
+> O texto abaixo é a proposta original, já implementada até a etapa 9.
+
 > **Status: PROPOSTA para revisão humana.** Nada aqui está aprovado nem implementado. Spike #297, Epic #296.
 > As ADRs propostas ([ADRS_PROPOSTAS](ADRS_PROPOSTAS.md)) não estão em `ARCHITECTURE_DECISIONS.md`.
 >

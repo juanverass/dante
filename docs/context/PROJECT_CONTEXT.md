@@ -18,6 +18,10 @@ Objetivo de longo prazo: uma rede de agentes que executa tarefas de desenvolvime
 consultas gerais, trabalho em repositórios, e futuramente seleção de Issues, handoff e
 review — sem depender de o usuário estar no terminal.
 
+Direção (AD-101, Epic #397): a mesma base passa a servir equipes de agentes em qualquer função, com trabalho independente de
+repositório Git, rotinas, conversas e canais externos sob autorização. Desenho e ordem em
+[PLATAFORMA_GENERALISTA](../architecture/multi-agent-platform/PLATAFORMA_GENERALISTA.md).
+
 ## Arquitetura de alto nível
 
 A solução possui Domain/Application/Infrastructure, os hosts Worker/WebApi e a CLI `dante` (`Dante.Cli`, AD-86),

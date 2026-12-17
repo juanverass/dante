@@ -1,5 +1,8 @@
 # Comparação agentes.chat × D.A.N.T.E.
 
+> Retrato de 16/11/2026. A comparação atualizada está em
+> [PLATAFORMA_GENERALISTA](../../architecture/multi-agent-platform/PLATAFORMA_GENERALISTA.md#agenteschat--dante).
+
 Base: D.A.N.T.E. em `main` @ `79c1d01` (2026-11-16), lido em código, testes, `docs/context` e Issues #296, #297,
 #32, #60, #234, #290. Semelhança funcional não é equivalência arquitetural: a coluna "Notas" diz onde diferem.
 

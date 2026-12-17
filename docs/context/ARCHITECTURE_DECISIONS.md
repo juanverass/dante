@@ -1,5 +1,7 @@
 # Decisões arquiteturais
 
+> A partir da AD-101, cada decisão é um arquivo em [`decisoes/`](decisoes/README.md).
+
 Decisões **vigentes**, com contexto e justificativa. Uma decisão aqui não é reaberta por
 preferência: mudá-la exige Issue própria e registro explícito.
 

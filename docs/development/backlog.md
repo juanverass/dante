@@ -36,7 +36,12 @@ Marca uma Epic. É a única label de tipo exigida pelo processo; as labels padr�
 GitHub (`bug`, `enhancement`, `documentation`) podem ser usadas para classificar o resto,
 mas nada no processo depende delas.
 
-Não se cria taxonomia adicional (prioridade, área, paralelização) sem necessidade real.
+### `priority:*` — em que ordem
+
+`priority:p0`, `priority:p1` e `priority:p2`, no máximo uma por Issue. Ordenam Issues já elegíveis; não autorizam nada. A esteira só as
+usa se a política do projeto as declarar em `prioridades` (AD-97).
+
+Não se cria outra taxonomia (área, paralelização) sem necessidade real.
 
 ## Dependências
 
@@ -51,6 +56,9 @@ Depende de:
 
 ou `Nenhuma.` quando não houver. A relação com a Epic (`Relacionado à #40`) não é
 dependência.
+
+A esteira conta **todo** `#N` dentro da seção, inclusive no meio de uma frase. Cite a Epic em outra seção: uma Epic aberta ali impede a
+Issue de ser escolhida. Para a esteira, a descrição inteira tem até 6.500 caracteres.
 
 **Dependência aberta bloqueia a execução, mesmo que a label diga `status:ready`.** Nesse
 caso o agente aponta a inconsistência em vez de começar. Uma exceção: uma Issue pode ser
