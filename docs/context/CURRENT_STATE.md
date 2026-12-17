@@ -1626,3 +1626,9 @@ O dono pode confirmar, por hash, uma autorização com repositório, política, 
 (`dante supervisionar autorizacao-*`). Dentro dela, o gateway da AD-72 aprova em nome dele; fora dela, o pedido continua pendente. O
 merge não é autorizável. A worktree e a publicação partem do commit congelado pelo claim, buscado pelo host quando falta no
 checkout. A política da esteira aceita `prioridades`. Migration `AutorizacoesPrevias` não aplicada em banco real.
+
+### Build e testes do artefato (#369, AD-98)
+
+Com `<alias>.validacao.json` no diretório das políticas, o host compila e testa cada artefato em sandbox sem rede ao fim da escrita.
+A falha volta ao implementador, até duas vezes, antes da revisão; o revisor recebe o resultado. `deploy/esteira/preparar-base.sh`
+congela pacotes NuGet e PostgreSQL 17 e gera a validação de um projeto .NET. Nada foi ativado no homelab.

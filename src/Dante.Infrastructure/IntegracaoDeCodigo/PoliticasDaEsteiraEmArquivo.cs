@@ -18,10 +18,14 @@ namespace Dante.Infrastructure.IntegracaoDeCodigo;
 // Fail closed: diretório ou arquivo ausente, link simbólico, arquivo grande demais, JSON inválido, campo desconhecido ou
 // repetido, valor fora da política mínima, ou diretório dentro de um repositório Git (cadastrado ou não, inclusive uma
 // worktree) respondem NaoConfigurado. Um agente que escreve num repositório nunca consegue mudar a própria política.
-internal sealed class PoliticasDaEsteiraEmArquivo(string diretorio, RepositoryRegistry cadastro) : IPoliticasDaEsteira
+internal sealed class PoliticasDaEsteiraEmArquivo(ArquivosDaEsteira arquivos) : IPoliticasDaEsteira
 {
+    internal PoliticasDaEsteiraEmArquivo(string diretorio, RepositoryRegistry cadastro) : this(new ArquivosDaEsteira(diretorio, cadastro))
+    {
+    }
+
     internal const string ChaveDoDiretorio = "IntegracaoDeCodigo:DiretorioDasPoliticas";
-    internal const int TamanhoMaximo = 64 * 1024;
+    internal const int TamanhoMaximo = ArquivosDaEsteira.TamanhoMaximo;
     private const int MaximoPadraoDeAvaliadas = 20;
     private static readonly string[] Campos =
         ["versao", "repositorio", "labelsExigidas", "labelsBloqueantes", "autorizadores", "maximoDeCandidatasAvaliadas",
@@ -65,49 +69,14 @@ internal sealed class PoliticasDaEsteiraEmArquivo(string diretorio, RepositoryRe
 
     private byte[] Ler(string alias)
     {
-        if (!Path.IsPathFullyQualified(diretorio))
-            throw Falha("O diretório das políticas da esteira precisa ser um caminho absoluto do host.");
-        var pasta = new DirectoryInfo(Path.GetFullPath(diretorio));
-        if (!pasta.Exists || pasta.LinkTarget is not null)
-            throw Falha($"Não há política da esteira para {alias} no host.");
-        if (DentroDeRepositorio(pasta))
-            throw Falha("O diretório das políticas da esteira está dentro de um repositório Git; mova-o para fora.");
-
-        var arquivo = new FileInfo(Path.Combine(pasta.FullName, alias[1..] + ".json"));
-        if (!arquivo.Exists || arquivo.LinkTarget is not null)
-            throw Falha($"Não há política da esteira para {alias} no host.");
-        if (arquivo.Length > TamanhoMaximo) throw Invalida(alias);
         try
         {
-            using var fluxo = new FileStream(arquivo.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var buffer = new byte[TamanhoMaximo + 1];
-            var total = 0;
-            int lidos;
-            while (total < buffer.Length && (lidos = fluxo.Read(buffer, total, buffer.Length - total)) > 0) total += lidos;
-            return total > TamanhoMaximo ? throw Invalida(alias) : buffer[..total];
+            return arquivos.Ler(alias, ".json") ?? throw Falha($"Não há política da esteira para {alias} no host.");
         }
-        catch (IOException)
+        catch (InvalidDataException falha)
         {
-            throw Falha($"A política da esteira de {alias} não pôde ser lida.");
+            throw Falha(falha.Message);
         }
-        catch (UnauthorizedAccessException)
-        {
-            throw Falha($"A política da esteira de {alias} não pôde ser lida.");
-        }
-    }
-
-    // Dentro (ou igual) do path de um repositório cadastrado, ou com um .git em algum ancestral: uma worktree ou um
-    // checkout qualquer pode ser alterado por quem trabalha nele.
-    private bool DentroDeRepositorio(DirectoryInfo pasta)
-    {
-        var caminho = Path.TrimEndingDirectorySeparator(pasta.FullName) + Path.DirectorySeparatorChar;
-        if (cadastro.List().Any(r => caminho.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(r.Path))
-                + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
-            return true;
-        for (var atual = pasta; atual is not null; atual = atual.Parent)
-            if (Directory.Exists(Path.Combine(atual.FullName, ".git")) || File.Exists(Path.Combine(atual.FullName, ".git")))
-                return true;
-        return false;
     }
 
     private static JsonElement Lista(JsonElement raiz, string campo, string alias) =>

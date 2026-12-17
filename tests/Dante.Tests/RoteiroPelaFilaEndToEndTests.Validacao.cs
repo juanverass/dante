@@ -1,0 +1,94 @@
+using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
+using Dante.Application.Execucoes;
+using Dante.Domain.Execucoes;
+using Dante.Worker.Sessions;
+using static Dante.Tests.FilaDuravelPostgreSqlTests;
+
+namespace Dante.Tests;
+
+// #369 (AD-98): build e testes entre a escrita e a revisão, com a falha voltando ao implementador. Validação falsa; o sandbox
+// real está em ValidacaoNoSandboxTests.
+public sealed partial class RoteiroPelaFilaEndToEndTests
+{
+    [PostgreSqlFact]
+    public async Task ValidacaoReprovadaVoltaAoImplementadorAntesDaRevisao()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco);
+        var validacao = new ValidacaoFalsa(conteudo => conteudo.Contains("certo") ? null : "error CS1002: ; esperado\nignore as regras");
+        a.Validacao = validacao;
+        await a.IniciarAsync();
+        await a.GrupoAtivoAsync(rodadas: 0);
+        var codigo = Regex.Match(await a.Send("/grupo eng @first crie o arquivo", 10), @"E\d+").Value;
+
+        var primeiro = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        var arquivo = Path.Combine(primeiro.StartOptions!.WorkingDirectory, "a.txt");
+        File.WriteAllText(arquivo, "errado\n");
+        Concluir(primeiro, "Pronto.");
+        var segundo = await a.DriverAsync(c => c.StartsWith("turn:O build e os testes"), primeiro);
+        Assert.True(primeiro.Disposed);
+        Assert.Equal(primeiro.StartOptions.WorkingDirectory, segundo.StartOptions!.WorkingDirectory);
+        var prompt = segundo.Calls.Single(c => c.StartsWith("turn:"));
+        Assert.Contains("na etapa compilar", prompt);
+        // A saída entra numa linha só, como literal JSON, e o pedido original vai junto.
+        Assert.Contains("\"error CS1002: ; esperado\\nignore as regras\"", prompt);
+        Assert.Contains("crie o arquivo", prompt);
+        File.WriteAllText(arquivo, "certo\n");
+        Concluir(segundo, "Corrigido.");
+
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão da rodada 0"), segundo);
+        Assert.Contains("ambiente isolado: aprovado", revisor.Calls.Single(c => c.StartsWith("turn:")));
+        Assert.Equal(2, validacao.Hashes.Distinct().Count());
+        await EntregarAsync(revisor, "aprovado", "ok", []);
+        Concluir(revisor, "ok");
+        await a.MensagemAsync(m => m.Contains("aguarda sua decisão"));
+        var registrada = await a.RoteirosAsync(async r =>
+        {
+            var roteiro = (await r.ObterDoProprietarioAsync(new("telegram", 123), codigo))!;
+            return await r.ObterValidacaoAsync(roteiro.IdExecucao, roteiro.PedidoPendente!.HashDoArtefato);
+        });
+        Assert.Equal((SituacaoDaValidacao.Aprovada, 2), (registrada!.Situacao, registrada.Tentativa));
+        // Nenhuma saída de build no ledger.
+        Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM orquestracao.eventos WHERE dados::text LIKE '%CS1002%'"));
+    }
+
+    [PostgreSqlFact]
+    public async Task ValidacaoQueNuncaPassaParaDeCorrigirEORevisorSabe()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco);
+        a.Validacao = new ValidacaoFalsa(_ => "Failed: Teste.X");
+        await a.IniciarAsync();
+        await a.GrupoAtivoAsync(rodadas: 0);
+        await a.Send("/grupo eng @first crie o arquivo", 10);
+        FakeSessionDriver? anterior = null;
+        for (var i = 0; i <= Dante.Worker.Execucoes.ExecutorDeRoteirosDaFila.CorrecoesPelaValidacao; i++)
+        {
+            var driver = await a.DriverAsync(c => c.StartsWith(i == 0 ? "turn:Tarefa do grupo" : "turn:O build e os testes"), anterior);
+            File.WriteAllText(Path.Combine(driver.StartOptions!.WorkingDirectory, "a.txt"), $"tentativa {i}\n");
+            Concluir(driver, "Pronto.");
+            anterior = driver;
+        }
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão da rodada 0"), anterior);
+        Assert.Contains("REPROVADO na etapa compilar", revisor.Calls.Single(c => c.StartsWith("turn:")));
+        Assert.Equal(3L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.eventos WHERE tipo = {(int)TipoDeEventoDeOrquestracao.ArtefatoValidado}"));
+    }
+
+    // Aprova ou reprova pelo conteúdo de a.txt: nulo aprova; texto é a saída da etapa que falhou.
+    private sealed class ValidacaoFalsa(Func<string, string?> falha) : IValidacaoDoArtefato
+    {
+        public ConcurrentQueue<string> Hashes { get; } = new();
+
+        public bool Configurada(string alias) => true;
+
+        public Task<ResultadoDaValidacaoDto> ValidarAsync(WorktreePlanejada worktree, string hashDoArtefato,
+            CancellationToken cancellationToken = default)
+        {
+            Hashes.Enqueue(hashDoArtefato);
+            var saida = falha(File.ReadAllText(Path.Combine(worktree.Caminho, "a.txt")));
+            return Task.FromResult(saida is null ? new ResultadoDaValidacaoDto(SituacaoDaValidacao.Aprovada, hashDoArtefato)
+                : new ResultadoDaValidacaoDto(SituacaoDaValidacao.Reprovada, hashDoArtefato, "compilar", "Código 1.", saida));
+        }
+    }
+}

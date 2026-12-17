@@ -57,5 +57,8 @@ public enum TipoDeEventoDeOrquestracao
     // Revisão encerrada sem veredito (#369, AD-95): diagnóstico só com metadados, nunca texto do agente.
     RevisaoSemVeredito,
     // Decisão do dono de refazer a revisão de um artefato, com o hash completo autorizado; a etapa é a nova revisão.
-    RevisaoReaberta
+    RevisaoReaberta,
+    // Build e testes do artefato no sandbox do host (#369, AD-98). Dados: hash do artefato e da configuração, situação, etapa e
+    // tentativa; nunca a saída, que é texto do código do agente.
+    ArtefatoValidado
 }

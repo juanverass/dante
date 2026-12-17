@@ -82,6 +82,14 @@ public interface IRoteirosAppService
     // é mais a autorizada. Nulo quando confere ou quando a etapa não é refeita.
     Task<string?> RecusaDaRevisaoRefeitaAsync(Guid idEtapa, string hashAtual, CancellationToken cancellationToken = default);
 
+    // Resultado do build e dos testes de um artefato (#369, AD-98), sob posse da etapa de escrita que o produziu.
+    Task RegistrarValidacaoAsync(PosseDoTrabalho posse, Guid idEtapa, ResultadoDaValidacaoDto resultado, int tentativa,
+        CancellationToken cancellationToken = default);
+
+    // A validação mais recente do artefato com esse hash nesta execução; nula se ele nunca foi validado.
+    Task<ValidacaoRegistradaDto?> ObterValidacaoAsync(Guid idExecucao, string hashDoArtefato,
+        CancellationToken cancellationToken = default);
+
     // Objetivo sanitizado novo para uma execução que o aguarda; recusado se a redação também o alterar.
     Task<bool> SubstituirObjetivoAsync(ProprietarioDaExecucao proprietario, string codigo, string objetivo,
         CancellationToken cancellationToken = default);

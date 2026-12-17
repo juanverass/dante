@@ -5222,3 +5222,39 @@ Código: `Dante.Domain/Execucoes/{AutorizacaoPrevia, IssueDaEsteira, AprovacaoDe
 `Dante.Application/Execucoes/{AutorizacoesPreviasAppService, AprovacoesDeAcaoAppService, RoteirosAppService}.cs`,
 `Dante.Infrastructure/IntegracaoDeCodigo/{BaseDoRepositorioGitHub, PublicacaoDeBranchesGit}.cs`. Testes:
 `AutorizacaoPreviaDominioTests`, `MutacoesDeCodigoPostgreSqlTests.AutorizacaoPrevia`.
+
+## AD-98 — Build e testes do artefato pelo host, em sandbox sem rede, antes da revisão (#369)
+
+Status: **vigente como código, sem ativação**. Complementa a AD-69 (roteiro), a AD-78 (sandbox de SO) e a D2 da #334: o CI oficial
+continua sendo a autoridade de testes da PR. Sem migration.
+
+Contexto: no piloto, o build e os testes do artefato eram uma etapa manual entre a revisão e a decisão do dono. A execução contínua
+precisa deles automáticos, e cedo: revisar um código que não compila gasta cota do Codex à toa.
+
+Decisão:
+* **A validação é do host, não do agente.** As etapas ficam em `<alias>.validacao.json`, no diretório das políticas, fora de qualquer
+  repositório: comandos como lista de argumentos, montagens só leitura sob `/base`, prazo, memória e tarefas. O formato é fechado e
+  tem hash. Projeto sem o arquivo não é validado.
+* **Ambiente descartável** (`ValidacaoNoSandbox`): bubblewrap num scope systemd por etapa, sem rede nem proxy, sem credencial, home ou
+  socket do host. A fonte é um clone novo na base, com os arquivos da worktree por cima e sem os ignorados. As etapas não veem a
+  worktree. O hash do artefato é conferido antes e depois.
+* **Quem decide é o código de saída** da etapa. A saída é diagnóstico: cortada, sem sequência de controle e omitida se parecer ter
+  credencial. Não vai ao ledger.
+* **Reprovado volta ao implementador antes da revisão:** uma sessão nova do mesmo agente recebe a falha como dado e corrige na mesma
+  worktree, no máximo duas vezes por passo. Esgotadas, o passo segue, e o revisor recebe a reprovação com a ordem de não aprovar.
+* **`Indisponivel` não é reprovação** (configuração inválida, sandbox ausente): não gera correção nem autoriza nada.
+* O evento `ArtefatoValidado` guarda hash do artefato e da configuração, situação, etapa e tentativa.
+* `SandboxDeSo:CacheNuGet`, quando declarado, entra em toda sessão do sandbox, para o implementador compilar e testar sem rede.
+
+Alternativas descartadas:
+- validar dentro da sessão do agente: quem escreveu o código diria que ele passa;
+- deixar só para o CI: a falha apareceria depois da revisão, da aprovação e da publicação;
+- corrigir na mesma sessão: o prazo do sandbox e do token correria durante os testes.
+
+Consequências:
+- o código do agente roda no host, confinado: ele pode fazer a própria suíte mentir, e por isso a revisão e o CI oficial continuam;
+- a vaga da conta do implementador fica ocupada durante a validação; `Orquestracao:Validacao:Simultaneas` (padrão 1) limita a carga.
+
+Código: `Dante.Infrastructure/Validacao/{ConfiguracaoDaValidacao, ValidacaoNoSandbox}.cs`,
+`Dante.Application/Execucoes/{Portas/IValidacaoDoArtefato, RoteirosAppService.Validacao}.cs`, `ExecutorDeRoteirosDaFila.EscreverAsync`,
+`deploy/esteira/`. Testes: `ValidacaoNoSandboxTests`, `RoteiroPelaFilaEndToEndTests.Validacao`.

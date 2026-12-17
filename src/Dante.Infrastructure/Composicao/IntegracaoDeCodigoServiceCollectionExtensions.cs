@@ -51,11 +51,25 @@ internal static class IntegracaoDeCodigoServiceCollectionExtensions
         services.AddSingleton<IBaseDoRepositorio>(provider => new BaseDoRepositorioGitHub(
             provider.GetRequiredService<ConexoesDeCodigoAutorizadas>(), provider.GetRequiredService<IRepositoriosDeCodigo>(),
             provider.GetRequiredService<TransporteDoGitHubDeCodigo>().Tokens, provider.GetRequiredService<PublicacaoDeBranchesGit>()));
-        services.AddSingleton<IPoliticasDaEsteira>(provider => new PoliticasDaEsteiraEmArquivo(
+        services.AddSingleton(provider => new ArquivosDaEsteira(
             configuration[PoliticasDaEsteiraEmArquivo.ChaveDoDiretorio] is { Length: > 0 } diretorio
                 ? diretorio
                 : PoliticasDaEsteiraEmArquivo.DiretorioPadrao,
             provider.GetRequiredService<RepositoryRegistry>()));
+        services.AddSingleton<IPoliticasDaEsteira>(provider =>
+            new PoliticasDaEsteiraEmArquivo(provider.GetRequiredService<ArquivosDaEsteira>()));
+        // Build e testes do artefato em sandbox (#369, AD-98): só roda para projeto com validação declarada pelo dono do host.
+        services.AddSingleton<Dante.Application.Execucoes.IValidacaoDoArtefato>(provider =>
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return new Dante.Infrastructure.Validacao.ValidacaoNoSandbox(provider.GetRequiredService<ArquivosDaEsteira>(),
+                provider.GetRequiredService<Dante.Application.Execucoes.IGerenciadorDeWorktrees>(),
+                configuration["Orquestracao:Validacao:RaizDoEstado"] is { Length: > 0 } raiz ? raiz : Path.Combine(home, ".dante", "validacao"),
+                home, configuration["Orquestracao:Validacao:Simultaneas"] is not { Length: > 0 } simultaneas ? 1
+                    : int.TryParse(simultaneas, out var vagas) && vagas is >= 1 and <= 16 ? vagas
+                    : throw new ArgumentException("Orquestracao:Validacao:Simultaneas vai de 1 a 16."),
+                provider.GetService<Microsoft.Extensions.Logging.ILogger<Dante.Infrastructure.Validacao.ValidacaoNoSandbox>>());
+        });
     }
 }
 
