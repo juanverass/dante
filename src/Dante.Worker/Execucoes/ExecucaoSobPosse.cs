@@ -121,6 +121,14 @@ public sealed class ExecucaoSobPosse
         return avanco;
     }
 
+    // Validação do artefato (#369, AD-98): o resultado vai ao ledger antes de qualquer decisão sobre ele.
+    internal async Task RegistrarValidacaoAsync(ResultadoDaValidacaoDto resultado, int tentativa, CancellationToken cancellationToken)
+    {
+        await using var escopo = escopos.CreateAsyncScope();
+        await escopo.ServiceProvider.GetRequiredService<IRoteirosAppService>()
+            .RegistrarValidacaoAsync(posse, Alvo.IdEtapa, resultado, tentativa, cancellationToken);
+    }
+
     // Continuidade por cota (#344): avaliação sem transação (cotas e worktree), com o heartbeat vivo.
     internal async Task<AvaliacaoDaContinuidadeDto?> AvaliarContinuidadeAsync(Dante.Application.Agentes.ConfinamentoDeEscrita
         confinamento, string? erroDeLimite, CancellationToken cancellationToken)

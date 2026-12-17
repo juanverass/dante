@@ -105,7 +105,8 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         if (gits.Any(git => raizes.Any(raiz => CaminhosDoSandbox.Contem(git, raiz))))
             throw new AgentProcessStartException("Uma raiz do sandbox fica dentro de um diretório Git comum.");
         string? nuget = null;
-        if (pedido.ComCacheNuGet)
+        // Cache declarado pelo host entra em toda sessão (#369, AD-98): o implementador compila e testa sem rede antes de entregar.
+        if (pedido.ComCacheNuGet || opcoes.CacheNuGet is not null)
             nuget = CaminhosDoSandbox.DiretorioReal(opcoes.CacheNuGet
                 ?? throw new AgentProcessStartException("Toolchain offline pedida sem cache NuGet configurado."), "Cache NuGet");
         var postgreSql = pedido.PostgreSqlDeTeste is { } pg ? CaminhosDoSandbox.DiretorioReal(pg.DiretorioDoSocket, "Socket do PostgreSQL de teste") : null;

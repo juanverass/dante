@@ -214,6 +214,7 @@ internal sealed class ComandosDaSupervisao(
             // Só metadados gravados pelo Worker (#369): nenhum texto do agente.
             RevisoesSemVeredito = Dados(TipoDeEventoDeOrquestracao.RevisaoSemVeredito),
             RevisoesRefeitas = Dados(TipoDeEventoDeOrquestracao.RevisaoReaberta),
+            Validacoes = Dados(TipoDeEventoDeOrquestracao.ArtefatoValidado),
             roteiro.Codigo, roteiro.Estado, roteiro.NomeDoGrupo, roteiro.AliasDoRepositorio, roteiro.Etapas,
             roteiro.PedidoPendente, Vereditos = vereditos,
             AguardandoClaim = trabalhos.Any(t => t.DisponivelEm == DateTimeOffset.MaxValue),

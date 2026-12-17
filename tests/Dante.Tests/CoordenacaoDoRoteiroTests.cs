@@ -696,4 +696,8 @@ internal sealed class RoteirosFalso : IRoteirosAppService
     public Task<ResultadoDaDecisaoDto> RevisarNovamenteAsync(ProprietarioDaExecucao proprietario, string codigo, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<ResultadoDaDecisaoDto> RefazerRevisaoAsync(ProprietarioDaExecucao proprietario, string codigo, string hashDoArtefato, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<string?> RecusaDaRevisaoRefeitaAsync(Guid idEtapa, string hashAtual, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task RegistrarValidacaoAsync(PosseDoTrabalho posse, Guid idEtapa, ResultadoDaValidacaoDto resultado, int tentativa,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<ValidacaoRegistradaDto?> ObterValidacaoAsync(Guid idExecucao, string hashDoArtefato,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
 }

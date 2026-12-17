@@ -418,6 +418,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         public Func<Dante.Domain.Grupos.PoliticaDeContinuidade, TimeSpan>? Monitoramento { get; set; }
         // #369 (AD-96): contas compartilhadas, slots da fila e limites de worktree; nulos, o comportamento de um por vez.
         public ControleDeContas? Contas { get; set; }
+        public IValidacaoDoArtefato? Validacao { get; set; }
         public int Slots { get; init; } = 1;
         public (int Global, int PorRepositorio) LimitesDeWorktree { get; init; } = (1, 1);
         private OpcoesDaFila Fila => Rapidas with { Slots = Slots };
@@ -478,7 +479,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             var delivery = new TelegramDeliveryService(Api, NullLogger<TelegramDeliveryService>.Instance);
             var gerenciador = Provider.GetRequiredService<IGerenciadorDeWorktrees>();
             ExecutorDeRoteirosDaFila Novo() => new(Escopos, () => Sessoes, Espelho, Sinal, NullLogger<ExecutorDeRoteirosDaFila>.Instance,
-                Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador, confinamentoDaExecucao, Monitoramento, Contas);
+                Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador, confinamentoDaExecucao, Monitoramento, Contas, Validacao);
             executorDoTelegram = Novo();
             executorDaFila = executorSeparado ? Novo() : executorDoTelegram;
             var runner = new Runner();
@@ -502,7 +503,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             var gerenciador = Provider.GetRequiredService<IGerenciadorDeWorktrees>();
             executorDaFila = new ExecutorDeRoteirosDaFila(Escopos, () => Sessoes, Espelho, Sinal,
                 NullLogger<ExecutorDeRoteirosDaFila>.Instance, Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador,
-                confinamentoDaExecucao, Monitoramento, Contas);
+                confinamentoDaExecucao, Monitoramento, Contas, Validacao);
             processador = new ProcessadorDaFila(Escopos, new IdentidadeDoProcessador(Environment.MachineName,
                     Environment.ProcessId, Guid.NewGuid()), Fila, Sinal, [executorDaFila], new MetricasDaFila(),
                 NullLogger<ProcessadorDaFila>.Instance, worktrees: OpcoesDeWorktrees);
