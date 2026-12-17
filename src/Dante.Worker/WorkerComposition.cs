@@ -1,4 +1,5 @@
 using Dante.Application.Execucoes;
+using Dante.Application.Uso;
 using Dante.Worker.Artifacts;
 using Dante.Worker.Brain;
 using Dante.Worker.Execucoes;
@@ -117,6 +118,8 @@ internal static class WorkerComposition
             provider.GetRequiredService<Dante.Infrastructure.Agentes.IAgentExecutableResolver>(), null,
             provider.GetService<ILogger<Dante.Infrastructure.Agentes.Sandbox.SandboxDeSo>>()));
         services.Replace(ServiceDescriptor.Singleton(confinamento));
+        services.Replace(ServiceDescriptor.Singleton<Dante.Application.Agentes.ICredencialDoAgente>(provider =>
+            provider.GetRequiredService<Dante.Infrastructure.Agentes.Sandbox.SandboxDeSo>()));
         services.AddHostedService<Dante.Worker.Sessions.RecuperacaoDoSandboxDeSo>();
     }
 
@@ -135,6 +138,11 @@ internal static class WorkerComposition
     {
         var opcoes = OpcoesDaFila(configuration);
         services.AddSingleton(opcoes);
+        // Contas dos providers (#369, AD-96): vagas, cota e credencial compartilhadas por todas as execuções deste Worker.
+        services.CompartilharLeituraDeCota();
+        var contas = OpcoesDasContas(configuration);
+        services.AddSingleton(provider => new ControleDeContas(contas, provider.GetRequiredService<IUsageQuotaReader>(),
+            provider.GetRequiredService<Dante.Application.Agentes.ICredencialDoAgente>(), provider.GetService<TimeProvider>()));
         services.AddSingleton(IdentidadeDoProcessador.DoProcessoAtual());
         services.AddSingleton<SinalDaFila>();
         services.AddSingleton<MetricasDaFila>();
@@ -159,8 +167,8 @@ internal static class WorkerComposition
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<ExecutorDeCoordenacoesDaFila>(provider,
             (Func<SessionRegistry>)provider.GetRequiredService<SessionRegistry>));
         services.AddSingleton<IExecutorDeEtapa>(provider => provider.GetRequiredService<ExecutorDeCoordenacoesDaFila>());
-        // Worktrees de execução de escrita (#307, AD-71). O limite global fica em 1 até a ativação autorizada da AD-63:
-        // a composição recusa qualquer valor maior (OpcoesDeWorktrees.Validar sem paralelismo autorizado).
+        // Worktrees de execução de escrita (#307, AD-71). O limite global é 1; acima disso, só com paralelismo autorizado e
+        // contenção estrita (OpcoesDeWorktrees).
         // O gerenciador Git vem da Infrastructure e lê estas opções.
         services.AddSingleton(OpcoesDeWorktrees(configuration));
         // Entrega do artefato aprovado (#311, PR 3): a identidade Git explícita do commit. Ausente ou inválida, só a
@@ -171,9 +179,38 @@ internal static class WorkerComposition
         return services;
     }
 
-    // Orquestracao:Worktrees:{Raiz, LimiteGlobal, LimitePorRepositorio}; ausentes ficam no padrão (~/.dante/worktrees,
-    // 1 e 1). Limite global acima de 1 impede a inicialização: elevar exige alteração e autorização próprias (AD-63).
-    internal static OpcoesDeWorktrees OpcoesDeWorktrees(IConfiguration configuration)
+    // A leitura de cota da composição passa a ser uma por conta, não uma por execução.
+    private static void CompartilharLeituraDeCota(this IServiceCollection services)
+    {
+        var original = services.LastOrDefault(s => s.ServiceType == typeof(IUsageQuotaReader));
+        if (original is null) return;
+        services.Replace(ServiceDescriptor.Singleton<IUsageQuotaReader>(provider => new LeitorDeCotaCompartilhado(
+            (IUsageQuotaReader)(original.ImplementationInstance ?? original.ImplementationFactory?.Invoke(provider) ??
+                ActivatorUtilities.CreateInstance(provider, original.ImplementationType!)),
+            provider.GetService<TimeProvider>())));
+    }
+
+    // Orquestracao:Contas:<Claude|Codex>:{SessoesSimultaneas, LimiarPercentual}; ausentes ficam no padrão (1 sessão e 95%).
+    internal static IReadOnlyDictionary<Dante.Domain.Agentes.AgentKind, OpcoesDaConta> OpcoesDasContas(IConfiguration configuration)
+    {
+        var contas = Enum.GetValues<Dante.Domain.Agentes.AgentKind>().ToDictionary(agente => agente, _ => new OpcoesDaConta());
+        foreach (var secao in configuration.GetSection("Orquestracao:Contas").GetChildren())
+        {
+            if (!Enum.TryParse<Dante.Domain.Agentes.AgentKind>(secao.Key, ignoreCase: false, out var agente) ||
+                !Enum.IsDefined(agente) || agente.ToString() != secao.Key)
+                throw new ArgumentException($"Conta desconhecida em Orquestracao:Contas: {secao.Key}.");
+            var opcoes = new OpcoesDaConta(Inteiro(secao["SessoesSimultaneas"]) ?? 1,
+                Inteiro(secao["LimiarPercentual"]) ?? OpcoesDaConta.LimiarPadrao);
+            opcoes.Validar();
+            contas[agente] = opcoes;
+        }
+        return contas;
+    }
+
+    // Orquestracao:Worktrees:{Raiz, LimiteGlobal, LimitePorRepositorio, ParalelismoAutorizado}; ausentes ficam no padrão
+    // (~/.dante/worktrees, 1, 1 e false). Limite global acima de 1 exige as duas coisas (#369, AD-96): ParalelismoAutorizado
+    // explícito e a contenção estrita da AD-63 em vigor neste processo. Sem uma delas, a inicialização é recusada.
+    internal static OpcoesDeWorktrees OpcoesDeWorktrees(IConfiguration configuration, bool? contencaoEstrita = null)
     {
         var secao = configuration.GetSection("Orquestracao:Worktrees");
         var padrao = new OpcoesDeWorktrees();
@@ -183,7 +220,8 @@ internal static class WorkerComposition
             LimiteGlobal = Inteiro(secao["LimiteGlobal"]) ?? padrao.LimiteGlobal,
             LimitePorRepositorio = Inteiro(secao["LimitePorRepositorio"]) ?? padrao.LimitePorRepositorio
         };
-        opcoes.Validar(paralelismoAutorizado: false);
+        opcoes.Validar(secao.GetValue<bool>("ParalelismoAutorizado") &&
+            (contencaoEstrita ?? Dante.Infrastructure.Agentes.OpcoesContencaoAgentes.EstritaNoAmbiente));
         return opcoes;
     }
 

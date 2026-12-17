@@ -42,7 +42,18 @@ Variáveis de ambiente do serviço (`__` separa níveis) ou `appsettings`:
 | `SandboxDeSo__Bubblewrap`, `SandboxDeSo__Python` | padrões `/usr/bin/bwrap`, `/usr/bin/python3` | O Python precisa estar sob `/usr`. |
 
 Também é preciso `Orquestracao:Habilitada` e banco para existir qualquer execução de escrita. Isso é outra
-autorização, fora deste guia. O limite global de escrita continua 1 (AD-71).
+autorização, fora deste guia.
+
+Para vários Claude ao mesmo tempo (AD-96), o host declara as vagas e autoriza o paralelismo:
+
+| Chave | Padrão | Observação |
+| --- | --- | --- |
+| `Orquestracao__Contas__Claude__SessoesSimultaneas` | 1 | Vagas da conta, somadas entre todos os projetos (máximo 16). |
+| `Orquestracao__Contas__Codex__SessoesSimultaneas` | 1 | Idem, para as revisões. |
+| `Orquestracao__Contas__<conta>__LimiarPercentual` | 95 | Uso a partir do qual nenhum passo novo começa. |
+| `Orquestracao__Fila__Slots` | 1 | Passos simultâneos no Worker; use ao menos a soma das vagas. |
+| `Orquestracao__Worktrees__LimiteGlobal`, `…LimitePorRepositorio` | 1 | Escritas simultâneas. |
+| `Orquestracao__Worktrees__ParalelismoAutorizado` | `false` | Obrigatório, com contenção estrita, para limite global acima de 1. |
 
 ## Requisitos do host
 

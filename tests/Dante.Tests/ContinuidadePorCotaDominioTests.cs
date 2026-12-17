@@ -189,7 +189,7 @@ public sealed class ContinuidadePorCotaDominioTests
         });
         Assert.Equal(["impl-claude", "impl-codex"], PoliticaDeContinuidade.Ler(claude.Continuidade.Json()).Implementadores);
         // O revisor (sem escrita) nunca entra na continuidade; papel fora do grupo e lista curta, também não.
-        foreach (var invalida in new[] { new[] { "impl-claude", "rev" }, ["impl-claude", "outro"], ["impl-claude"] })
+        foreach (var invalida in new[] { new[] { "impl-claude", "rev" }, ["impl-claude", "outro"], [] })
             Assert.Throws<ArgumentException>(() => new ConfiguracaoDoGrupo(ModoDeCoordenacao.Roteiro, participantes, roteiro,
                 new PoliticaDoGrupo(2), continuidade: new PoliticaDeContinuidade(invalida)));
         Assert.Throws<ArgumentException>(() => PoliticaDeContinuidade.Normalizar(new(["impl-claude", "impl-codex"], LimiarPercentual: 101)));

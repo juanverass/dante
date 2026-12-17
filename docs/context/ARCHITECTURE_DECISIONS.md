@@ -5138,3 +5138,44 @@ Consequências:
 Código: `CodexSessionDriver.StartTurnAsync`, `RoteirosAppService.Recuperacao.cs`, `DiagnosticoDaRevisaoDto.cs`,
 `ExecutorDeRoteirosDaFila.RevisarAsync`, `ComandosDaSupervisao`. Testes: `RoteiroPelaFilaEndToEndTests.Recuperacao`,
 `CoordenacaoDoRoteiroTests` e, com o Codex real (opt-in), `LiveCodexSandboxEvidenceTests`.
+
+## AD-96 — Contas dos providers compartilhadas por todas as execuções e paralelismo de escrita opt-in (#369)
+
+Status: **vigente como código, sem ativação**. Complementa a AD-84 (continuidade), a AD-79 (escrita do Claude por sandbox de SO)
+e a AD-69 (roteiro). Altera o limite global 1 da AD-71, que passa a ser o padrão e não mais o teto. Sem migration.
+
+Contexto: o proprietário definiu o Claude Code da assinatura como implementador e corretor, com várias execuções simultâneas, e o
+Codex como revisor somente leitura. Cada CLI tem um login só por Worker, então a cota é da conta, não da execução. Até aqui, a
+cota só era conferida nos passos de escrita com continuidade, que exigia dois implementadores; a revisão não a conferia, e um
+limite do provider durante a revisão encerrava a execução.
+
+Decisão:
+* **Vagas por conta** (`ControleDeContas`, `Orquestracao:Contas:<Claude|Codex>:SessoesSimultaneas`, padrão 1). Cada passo do roteiro
+  ocupa uma vaga da conta do agente dele até terminar, seja qual for o projeto. Contagem em memória: há um Worker por banco (AD-72).
+* **Cota antes do passo.** A revisão, e a escrita sem continuidade, só começam com leitura confiável abaixo do limiar da conta
+  (`LimiarPercentual`, padrão 95). Com continuidade, quem decide é a AD-84. Uma leitura serve a todas as execuções por 30 s
+  (`LeitorDeCotaCompartilhado`); falha não é guardada.
+* **Limite real satura a conta**, não só a execução que o recebeu. Na revisão, que só lê, o passo volta à fila e recomeça em sessão
+  nova quando a conta voltar.
+* **Credencial perto do vencimento espera.** O sandbox não recebe o refresh token (AD-78). Sem validade para uma sessão inteira, o
+  passo espera; na janela em que a CLI do host renova o login, a leitura de cota provoca a renovação.
+* **Esperar não é falhar** (`ContaIndisponivelException`): o trabalho volta à fila com o instante e o motivo, sem contar tentativa.
+* **Continuidade com um implementador.** A política aceita de 1 a 4 papéis. Com um, não há troca: a execução pausa com checkpoint e
+  retoma na mesma worktree.
+* **A revisão não ocupa slot de escrita.** A worktree passa a `AguardandoDecisao` ao fim da escrita; a correção a readquire.
+* **Paralelismo de escrita** (`LimiteGlobal` acima de 1) exige `Orquestracao:Worktrees:ParalelismoAutorizado=true` **e** a contenção
+  estrita da AD-63 em vigor no processo. Faltando uma, o Worker não inicia.
+
+Alternativas descartadas:
+- contar vagas no banco: só seria preciso com mais de um Worker por banco, que a AD-72 não admite;
+- rodar a revisão com cota desconhecida: contraria o gate (d) do plano (AD-92);
+- entregar o refresh token ao sandbox para evitar a espera: o agente poderia invalidar o login do host.
+
+Consequências:
+- o mesmo login usado fora do D.A.N.T.E. consome a mesma cota; a leitura já reflete isso;
+- perto do vencimento do token (8 h no Claude), novas escritas esperam por um tempo próximo ao prazo da sessão do sandbox. Um
+  `PrazoMaximoMinutos` menor reduz a espera.
+
+Código: `Dante.Application/Execucoes/{ControleDeContas, ContaIndisponivelException, RoteirosAppService}.cs`,
+`Dante.Application/Uso/LeitorDeCotaCompartilhado.cs`, `Dante.Worker/Execucoes/{ExecutorDeRoteirosDaFila, ProcessadorDaFila}.cs`,
+`Dante.Worker/WorkerComposition.cs`. Testes: `ControleDeContasTests`, `RoteiroPelaFilaEndToEndTests.Paralelo`.

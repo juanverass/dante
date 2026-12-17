@@ -206,7 +206,7 @@ public sealed class EscritaEmWorktreeTests
         Assert.True(ConfinamentoDeEscrita.Padrao.Suporta(AgentKind.Codex));
     }
 
-    // Limite global operacional = 1 até a ativação autorizada da AD-63: a composição recusa qualquer valor maior.
+    // Limite global operacional = 1; acima disso, só com autorização explícita e contenção estrita juntas (#369, AD-96).
     [Fact]
     public void LimiteGlobalAcimaDeUmEhRecusadoNaComposicao()
     {
@@ -218,7 +218,12 @@ public sealed class EscritaEmWorktreeTests
             ("Orquestracao:Worktrees:Raiz", "relativa"))));
         Assert.Throws<ArgumentException>(() => WorkerComposition.OpcoesDeWorktrees(Configuracao(
             ("Orquestracao:Worktrees:LimitePorRepositorio", "0"))));
-        // A capacidade existe no código (testes de contenção usam N), só não é ativável pelo host.
+        (string, string)[] autorizado = [("Orquestracao:Worktrees:LimiteGlobal", "3"),
+            ("Orquestracao:Worktrees:LimitePorRepositorio", "2"), ("Orquestracao:Worktrees:ParalelismoAutorizado", "true")];
+        Assert.Throws<ArgumentException>(() => WorkerComposition.OpcoesDeWorktrees(Configuracao(autorizado), contencaoEstrita: false));
+        Assert.Throws<ArgumentException>(() => WorkerComposition.OpcoesDeWorktrees(Configuracao(autorizado[..2]), contencaoEstrita: true));
+        var paralelo = WorkerComposition.OpcoesDeWorktrees(Configuracao(autorizado), contencaoEstrita: true);
+        Assert.Equal((3, 2), (paralelo.LimiteGlobal, paralelo.LimitePorRepositorio));
         new OpcoesDeWorktrees { LimiteGlobal = 3, LimitePorRepositorio = 2 }.Validar(paralelismoAutorizado: true);
         Assert.Throws<ArgumentException>(() => new OpcoesDeWorktrees { LimiteGlobal = 1, LimitePorRepositorio = 2 }
             .Validar(paralelismoAutorizado: true));

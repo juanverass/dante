@@ -416,6 +416,11 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         private FerramentasDeCoordenacao? coordenacao;
         // #344: intervalo de leitura da cota durante o passo de escrita (o padrão da política é em minutos).
         public Func<Dante.Domain.Grupos.PoliticaDeContinuidade, TimeSpan>? Monitoramento { get; set; }
+        // #369 (AD-96): contas compartilhadas, slots da fila e limites de worktree; nulos, o comportamento de um por vez.
+        public ControleDeContas? Contas { get; set; }
+        public int Slots { get; init; } = 1;
+        public (int Global, int PorRepositorio) LimitesDeWorktree { get; init; } = (1, 1);
+        private OpcoesDaFila Fila => Rapidas with { Slots = Slots };
 
         public ServiceProvider Provider { get; private set; } = null!;
         public IServiceScopeFactory Escopos => Provider.GetRequiredService<IServiceScopeFactory>();
@@ -429,16 +434,20 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         public string Primeiro { get; private set; } = "";
         public RepositoryRegistry Registro { get; private set; } = null!;
         public string RaizDasWorktrees => Path.Combine(raiz, "worktrees");
-        public OpcoesDeWorktrees OpcoesDeWorktrees => new() { Raiz = RaizDasWorktrees, EsperaPorCapacidade = TimeSpan.FromMilliseconds(300) };
+        public OpcoesDeWorktrees OpcoesDeWorktrees => new()
+        {
+            Raiz = RaizDasWorktrees, EsperaPorCapacidade = TimeSpan.FromMilliseconds(300), LimiteGlobal = LimitesDeWorktree.Global,
+            LimitePorRepositorio = LimitesDeWorktree.PorRepositorio
+        };
 
         // executorSeparado: quem recebe o pedido e quem executa são processos diferentes (o executor não tem o
         // objetivo original em memória, como depois de um reinício).
         // entrega: a identidade Git da entrega do artefato (#311, PR 3); o padrão é um autor válido de teste.
         public static Task<Ambiente> CriarAsync(Banco banco, bool executorSeparado = false, OpcoesDaEntrega? entrega = null,
             Action<IServiceCollection>? configurar = null, ConfinamentoDeEscrita? confinamento = null,
-            ConfinamentoDeEscrita? confinamentoDaExecucao = null)
+            ConfinamentoDeEscrita? confinamentoDaExecucao = null, int slots = 1, (int, int)? limitesDeWorktree = null)
         {
-            var ambiente = new Ambiente { executorSeparado = executorSeparado };
+            var ambiente = new Ambiente { executorSeparado = executorSeparado, Slots = slots, LimitesDeWorktree = limitesDeWorktree ?? (1, 1) };
             ambiente.confinamentoDoCadastro = confinamento ?? ConfinamentoDeEscrita.Padrao;
             ambiente.confinamentoDaExecucao = confinamentoDaExecucao ?? ambiente.confinamentoDoCadastro;
             ambiente.Registro = new RepositoryRegistry(Path.Combine(ambiente.raiz, "config", "repositories.json"));
@@ -469,7 +478,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             var delivery = new TelegramDeliveryService(Api, NullLogger<TelegramDeliveryService>.Instance);
             var gerenciador = Provider.GetRequiredService<IGerenciadorDeWorktrees>();
             ExecutorDeRoteirosDaFila Novo() => new(Escopos, () => Sessoes, Espelho, Sinal, NullLogger<ExecutorDeRoteirosDaFila>.Instance,
-                Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador, confinamentoDaExecucao, Monitoramento);
+                Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador, confinamentoDaExecucao, Monitoramento, Contas);
             executorDoTelegram = Novo();
             executorDaFila = executorSeparado ? Novo() : executorDoTelegram;
             var runner = new Runner();
@@ -480,7 +489,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
                 grupos: new TelegramGrupos(Escopos), filaDeRoteiros: executorDoTelegram,
                 acoes: new TelegramAprovacoesDeAcao(Escopos, Api, NullLogger<TelegramAprovacoesDeAcao>.Instance));
             await servico.StartAsync(CancellationToken.None);
-            processador = new ProcessadorDaFila(Escopos, IdentidadeDoProcessador.DoProcessoAtual(), Rapidas, Sinal, [executorDaFila],
+            processador = new ProcessadorDaFila(Escopos, IdentidadeDoProcessador.DoProcessoAtual(), Fila, Sinal, [executorDaFila],
                 new MetricasDaFila(), NullLogger<ProcessadorDaFila>.Instance, worktrees: OpcoesDeWorktrees);
             await processador.StartAsync(CancellationToken.None);
         }
@@ -493,9 +502,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             var gerenciador = Provider.GetRequiredService<IGerenciadorDeWorktrees>();
             executorDaFila = new ExecutorDeRoteirosDaFila(Escopos, () => Sessoes, Espelho, Sinal,
                 NullLogger<ExecutorDeRoteirosDaFila>.Instance, Api, IdentidadeDoProcessador.DoProcessoAtual(), gerenciador,
-                confinamentoDaExecucao, Monitoramento);
+                confinamentoDaExecucao, Monitoramento, Contas);
             processador = new ProcessadorDaFila(Escopos, new IdentidadeDoProcessador(Environment.MachineName,
-                    Environment.ProcessId, Guid.NewGuid()), Rapidas, Sinal, [executorDaFila], new MetricasDaFila(),
+                    Environment.ProcessId, Guid.NewGuid()), Fila, Sinal, [executorDaFila], new MetricasDaFila(),
                 NullLogger<ProcessadorDaFila>.Instance, worktrees: OpcoesDeWorktrees);
             await processador.StartAsync(CancellationToken.None);
         }

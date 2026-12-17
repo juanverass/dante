@@ -229,13 +229,7 @@ public sealed partial class RoteirosAppService(
                 await pedidos.AdicionarAsync(pedido, token);
                 // Decisão C: o slot de escrita fica livre, e a worktree continua da execução (não é limpa nem
                 // reutilizada) até a decisão.
-                foreach (var reserva in (await reservas.ListarDaExecucaoAsync(execucao.Id, token))
-                             .Where(r => r.Estado == EstadoDaReservaDeWorktree.Pronta))
-                {
-                    reserva.AguardarDecisao();
-                    await eventos.AdicionarAsync(LiberacaoDeWorktrees.Evento(execucao, reserva,
-                        TipoDeEventoDeOrquestracao.WorktreeAguardandoDecisao, agora), token);
-                }
+                await AguardarDecisaoAsync(execucao, agora, token);
                 execucao.AguardarAprovacao($"Aguardando sua aprovação do resultado da rodada {proximo.Rodada}.");
                 await Transicao(execucao, null, execucaoAntes, execucao.Estado, agora, token);
                 await eventos.AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao,
@@ -251,6 +245,9 @@ public sealed partial class RoteirosAppService(
             else
             {
                 var seguinte = await NovaEtapaAsync(execucao, etapa, proximo.Passo!.Value, proximo.Rodada, roteiro, agora, token);
+                // A revisão só lê (#369, AD-96): enquanto ela espera ou roda, o slot de escrita fica livre para outra execução,
+                // e a worktree continua desta. A correção a readquire sob a trava de capacidade.
+                if (proximo.Passo == TipoDePassoDoRoteiro.Revisar) await AguardarDecisaoAsync(execucao, agora, token);
                 await fila.EnfileirarAsync(TrabalhoDaFila.AvancarExecucao(execucao, seguinte, Chave(execucao, seguinte), agora),
                     token);
                 avanco = new(execucao.Estado, etapa.Estado, proximo.Passo, proximo.Rodada);
@@ -261,6 +258,17 @@ public sealed partial class RoteirosAppService(
         // O trabalho termina numa segunda gravação sob posse só depois de o avanço estar durável.
         await fila.GravarComPosseAsync(posse, null, EstadoDoTrabalho.Concluido, cancellationToken: cancellationToken);
         return avanco!;
+    }
+
+    private async Task AguardarDecisaoAsync(Execucao execucao, DateTimeOffset agora, CancellationToken cancellationToken)
+    {
+        foreach (var reserva in (await reservas.ListarDaExecucaoAsync(execucao.Id, cancellationToken))
+                     .Where(r => r.Estado == EstadoDaReservaDeWorktree.Pronta))
+        {
+            reserva.AguardarDecisao();
+            await eventos.AdicionarAsync(LiberacaoDeWorktrees.Evento(execucao, reserva,
+                TipoDeEventoDeOrquestracao.WorktreeAguardandoDecisao, agora), cancellationToken);
+        }
     }
 
     public Task SolicitarObjetivoAsync(PosseDoTrabalho posse, Guid idEtapa, CancellationToken cancellationToken = default) =>

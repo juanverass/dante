@@ -180,7 +180,7 @@ Detalhes de uso: [README](../../README.md).
 - como serviço, o D.A.N.T.E. fica disponível a partir do logon no Windows, não do boot (AD-28);
 - tarefa de escrita (`/tarefa … escrever`, AD-71):
   - só com agente cujo confinamento o host confere (AD-79): na configuração atual, só o Codex;
-  - numa worktree por repositório, uma por vez (limite global 1 até a ativação autorizada da AD-63);
+  - numa worktree por execução, uma por vez por padrão; mais de uma só com paralelismo autorizado e contenção estrita (AD-96);
   - deixa alterações não commitadas, sem commit, push ou PR pelo D.A.N.T.E. ou pelo agente.
 
   A escrita via Claude exige a composição opt-in do sandbox de SO (`SandboxDeSo:Habilitado=true`, AD-78) e o Claude
@@ -1610,3 +1610,12 @@ A revisão confinada usa o modo padrão do Codex, com o mesmo sandbox. Uma revis
 `RevisaoSemVeredito`, só com hash, causa e contagens. O dono pode refazer apenas essa revisão com
 `dante supervisionar revisao-refazer <E…> <hash-completo>`, no máximo duas vezes por execução, sobre o conteúdo com esse
 hash. As demais falhas continuam terminais. Sem migration.
+
+### Contas compartilhadas e paralelismo (#369, AD-96)
+
+Com a orquestração ligada, cada passo de roteiro ocupa uma vaga da conta do provider (`Orquestracao:Contas`, padrão 1 por conta)
+e só começa com cota conhecida abaixo do limiar. Sem vaga, cota ou credencial, o passo volta à fila sem contar tentativa. A
+revisão Codex que esbarra no limite recomeça quando a conta volta. Um grupo pode ter só o Claude como implementador, com pausa e
+retomada pela continuidade. Várias escritas simultâneas exigem `ParalelismoAutorizado` e contenção estrita. Nada foi ativado no
+homelab. Evidência viva em 17/12/2026, Claude Code 2.1.351 com assinatura Max: escrita só na worktree sob o sandbox de SO e leitura
+de cota real.
