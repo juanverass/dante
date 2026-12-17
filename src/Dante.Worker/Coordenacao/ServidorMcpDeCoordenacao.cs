@@ -305,7 +305,7 @@ public static class ServidorMcpDeCoordenacao
                 if (!pedido.TryGetProperty("id", out var identificador)) continue;
                 id = JsonNode.Parse(identificador.GetRawText());
                 var metodo = pedido.GetProperty("method").GetString();
-                JsonObject resultado;
+                JsonObject? resultado = null;
                 if (metodo == "initialize")
                     resultado = new()
                     {
@@ -323,8 +323,15 @@ public static class ServidorMcpDeCoordenacao
                     Validar(nome, argumentos, perfil);
                     resultado = await chamar(nome, argumentos, ct);
                 }
-                else throw new ArgumentException("Método desconhecido.");
-                resposta = new() { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = resultado };
+                // Método desconhecido é erro do protocolo, nunca resultado de ferramenta: o Codex 0.174 sonda server/discover
+                // antes do initialize e só segue para ele com o -32601 (#369).
+                resposta = resultado is not null
+                    ? new() { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = resultado }
+                    : new()
+                    {
+                        ["jsonrpc"] = "2.0", ["id"] = id,
+                        ["error"] = new JsonObject { ["code"] = -32601, ["message"] = "Método não suportado." }
+                    };
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
