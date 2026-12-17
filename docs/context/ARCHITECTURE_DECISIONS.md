@@ -5294,3 +5294,30 @@ Consequências:
 Código: `Dante.Application/Esteira/{DecisaoDaEsteira, EsteiraAppService}.cs`,
 `Dante.Application/Execucoes/LiberacaoDoRoteiroAppService.cs`, `Dante.Worker/Execucoes/EsteiraContinua.cs`. Testes:
 `DecisaoDaEsteiraTests`, `RoteiroPelaFilaEndToEndTests.Esteira`.
+
+## AD-100 — Painel de terminal (`dante tui`) como cliente da supervisão local (#369)
+
+Status: **vigente como código**. Complementa a AD-86 (CLI) e a AD-94 (socket local). Sem pacote novo, sem migration.
+
+Contexto: depois da execução contínua, o dono precisa ver e gerenciar projetos, grupos, agentes, execuções e aprovações num lugar só.
+
+Decisão:
+* **Só um cliente.** Cada tecla vira um comando que já existe na supervisão, com as mesmas recusas. O painel não lê banco, não guarda
+  estado e não decide nada. Vale a identidade do socket (conta dedicada e namespace do Worker).
+* **O que autoriza é digitado.** Aprovar ação ou resultado, ativar grupo e confirmar autorização pedem os 12 primeiros caracteres do
+  hash; cancelar, revogar, recusar resultado e desativar pedem `sim`. Uma ação só é executada se a aprovação deu certo.
+* **Comandos novos na supervisão:** `projetos`, `grupos`, `agentes` e o cadastro deles (`grupo-*`, `agente-*`), pelos mesmos
+  AppServices. O JSON de criação é o de `dante cadastro` (AD-89), agora lido pela Application. Instruções de agente e caminhos do host
+  não saem nas respostas.
+* **Texto de fora não manda no terminal:** controle, formato e quebra são trocados por espaço antes de desenhar.
+* **Sem resposta do Worker, a tela esvazia:** dado velho com uma tecla de ação embaixo seria pior.
+* Escrito com sequências ANSI, sem biblioteca de TUI.
+
+Alternativas descartadas:
+- ler o banco direto: duplicaria regras e daria credencial do banco ao terminal;
+- criar grupos e agentes por formulário: muitos campos para um ganho pequeno; o arquivo JSON já existe e é versionável.
+
+Consequência: o socket atende um pedido por vez, então o painel pode esperar um comando demorado do Worker.
+
+Código: `src/Dante.Cli/Painel/`, `Dante.Application/Supervisao/CadastroEmJson.cs`, `ComandosDaSupervisao`. Testes:
+`PainelInterativoTests`, `RoteiroPelaFilaEndToEndTests.Painel`.

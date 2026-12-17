@@ -1,7 +1,7 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Dante.Application.Agentes;
 using Dante.Application.Grupos;
+using Dante.Application.Supervisao;
 
 namespace Dante.Cli.Cadastro;
 
@@ -18,34 +18,16 @@ public static class EntradaDoCadastro
 {
     public const int TamanhoMaximo = 64 * 1024;
 
-    private static readonly JsonSerializerOptions Opcoes = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = false,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        RespectNullableAnnotations = true,
-        RespectRequiredConstructorParameters = true,
-        ReadCommentHandling = JsonCommentHandling.Disallow,
-        AllowTrailingCommas = false,
-        MaxDepth = 16,
-        Converters = { new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false) }
-    };
-
-    public sealed record AgenteInformado(string Handle, ConfiguracaoDoAgenteDto Configuracao, string? Nome = null,
-        string? Descricao = null);
-
-    public sealed record GrupoInformado(string Nome, ConfiguracaoDoGrupoDto Configuracao, string? Descricao = null);
-
     public static NovoAgenteDto Agente(string caminho, long idDoAutor)
     {
-        var lido = Ler<AgenteInformado>(caminho);
-        return new NovoAgenteDto(lido.Handle, lido.Configuracao, idDoAutor, lido.Nome, lido.Descricao);
+        var conteudo = Conteudo(caminho);
+        return Interpretar(() => CadastroEmJson.Agente(conteudo, idDoAutor));
     }
 
     public static NovoGrupoDto Grupo(string caminho, long idDoAutor)
     {
-        var lido = Ler<GrupoInformado>(caminho);
-        return new NovoGrupoDto(lido.Nome, lido.Configuracao, idDoAutor, lido.Descricao);
+        var conteudo = Conteudo(caminho);
+        return Interpretar(() => CadastroEmJson.Grupo(conteudo, idDoAutor));
     }
 
     // Modelo ou esforço informados fazem o catálogo do driver ser consultado ao salvar (processo efêmero da CLI, sem
@@ -53,7 +35,7 @@ public static class EntradaDoCadastro
     public static bool ConsultaOCatalogo(NovoAgenteDto agente) =>
         agente.Configuracao.Modelo is not null || agente.Configuracao.Esforco is not null;
 
-    private static T Ler<T>(string caminho) where T : class
+    private static byte[] Conteudo(string caminho)
     {
         byte[] conteudo;
         try
@@ -77,11 +59,18 @@ public static class EntradaDoCadastro
         {
             throw new EntradaDoCadastroInvalidaException("--arquivo não pôde ser lido.");
         }
+        return conteudo;
+    }
 
+    private static T Interpretar<T>(Func<T> leitura)
+    {
         try
         {
-            return JsonSerializer.Deserialize<T>(conteudo, Opcoes)
-                   ?? throw new EntradaDoCadastroInvalidaException("--arquivo vazio: esperado um objeto JSON.");
+            return leitura();
+        }
+        catch (InvalidDataException)
+        {
+            throw new EntradaDoCadastroInvalidaException("--arquivo vazio: esperado um objeto JSON.");
         }
         catch (JsonException erro)
         {

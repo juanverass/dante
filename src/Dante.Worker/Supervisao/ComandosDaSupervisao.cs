@@ -1,5 +1,8 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
+using Dante.Application.Agentes;
+using Dante.Application.Contextos;
 using Dante.Application.Esteira;
 using Dante.Application.Execucoes;
 using Dante.Application.Grupos;
@@ -98,6 +101,25 @@ internal sealed class ComandosDaSupervisao(
             "esteira-retomar" when cauda is [var codigo] =>
                 await servicos.GetRequiredService<IEsteiraAppService>().RetomarAsync(dono, codigo, token) is { } retomada
                     ? Ok(retomada) : Recusar("Issue da esteira não encontrada."),
+            "projetos" when cauda is [] => Ok(Projetos(servicos)),
+            "grupos" when cauda is [] => Ok((await servicos.GetRequiredService<ICadastroDeGruposAppService>().ListarAsync(false, token))
+                .Select(GrupoExibido)),
+            "grupo-criar" when cauda is [var json] => Ok(GrupoExibido(await servicos.GetRequiredService<ICadastroDeGruposAppService>()
+                .CriarAsync(Cadastro(() => CadastroEmJson.Grupo(Encoding.UTF8.GetBytes(json), dono.IdDoUsuario)), token))),
+            "grupo-ativar" when cauda is [var nome, var versao, var hash] => Ok(GrupoExibido(await servicos
+                .GetRequiredService<ICadastroDeGruposAppService>().AtivarAsync(nome, Numero(versao), Hash(hash), dono.IdDoUsuario, token))),
+            "grupo-desativar" when cauda is [var nome] =>
+                Ok(GrupoExibido(await servicos.GetRequiredService<ICadastroDeGruposAppService>().DesativarAsync(nome, token))),
+            "grupo-reativar" when cauda is [var nome] =>
+                Ok(GrupoExibido(await servicos.GetRequiredService<ICadastroDeGruposAppService>().ReativarAsync(nome, token))),
+            "agentes" when cauda is [] => Ok((await servicos.GetRequiredService<ICadastroDeAgentesAppService>().ListarAsync(false, token))
+                .Where(a => !a.Embutido).Select(AgenteExibido)),
+            "agente-criar" when cauda is [var json] => Ok(AgenteExibido(await servicos.GetRequiredService<ICadastroDeAgentesAppService>()
+                .CriarAsync(Cadastro(() => CadastroEmJson.Agente(Encoding.UTF8.GetBytes(json), dono.IdDoUsuario)), token))),
+            "agente-desativar" when cauda is [var handle] =>
+                Ok(AgenteExibido(await servicos.GetRequiredService<ICadastroDeAgentesAppService>().DesativarAsync(handle, token))),
+            "agente-reativar" when cauda is [var handle] =>
+                Ok(AgenteExibido(await servicos.GetRequiredService<ICadastroDeAgentesAppService>().ReativarAsync(handle, token))),
             "ci" when cauda is [var repo, var pr, var sha] =>
                 await CiAsync(servicos, uid, Alias(repo), Numero(pr), Hash(sha, completo: true), token),
             _ => Recusar("Comando ou argumentos inválidos. Consulte dante supervisionar --help.", 2)
@@ -296,6 +318,45 @@ internal sealed class ComandosDaSupervisao(
             string.Equals(ci.Check?.Consulta.ShaDoHead, sha, StringComparison.OrdinalIgnoreCase);
         return new(confere && ci.Check is { Estado: EstadoDoCheckDeCi.Sucesso, Completo: true } ? 0 : 3,
             ProtocoloDaSupervisao.Dados(new { ConfereSha = confere, Ci = ci }));
+    }
+
+    // Só o que identifica e descreve o cadastro: instruções de agente e caminhos do host não saem daqui.
+    private static object AgenteExibido(AgenteDto a) => new
+    {
+        a.Handle, a.Nome, a.Estado, Versao = a.NumeroDaVersaoAtual, a.VersaoAtual?.HashDaConfiguracao, a.VersaoAtual?.Configuracao.Driver,
+        a.VersaoAtual?.Configuracao.Modelo, a.VersaoAtual?.Configuracao.PodeEscrever, a.VersaoAtual?.Configuracao.Capacidades
+    };
+
+    private static object GrupoExibido(GrupoDeAgentesDto g) => new
+    {
+        g.Nome, g.Descricao, g.Estado, VersaoAtual = g.NumeroDaVersaoAtual, VersaoAtiva = g.NumeroDaVersaoAtiva,
+        g.VersaoAtual?.HashDaConfiguracao,
+        Participantes = g.VersaoAtual?.Participantes.Select(p => new { p.Papel, p.Handle, p.PodeEscrever }),
+        Repositorios = g.VersaoAtual?.Configuracao?.Politica.RepositoriosPermitidos
+    };
+
+    private static object[] Projetos(IServiceProvider servicos)
+    {
+        var politicas = servicos.GetRequiredService<IPoliticasDaEsteira>();
+        var validacao = servicos.GetService<IValidacaoDoArtefato>();
+        return servicos.GetRequiredService<ICatalogoDeRepositorios>().Listar().Select(r =>
+        {
+            string? recusa = null, hash = null;
+            try { hash = politicas.Obter(r.Alias).Hash; }
+            catch (FalhaNoProvedorDeCodigoException falha) { recusa = falha.Message; }
+            return (object)new { r.Alias, HashDaPolitica = hash, PoliticaIndisponivel = recusa, Validacao = validacao?.Configurada(r.Alias) ?? false };
+        }).ToArray();
+    }
+
+    private static T Cadastro<T>(Func<T> leitura)
+    {
+        try { return leitura(); }
+        catch (InvalidDataException) { throw new ArgumentException("Cadastro vazio: esperado um objeto JSON."); }
+        catch (JsonException falha)
+        {
+            // O caminho JSON, nunca o valor lido.
+            throw new ArgumentException(falha.Path is { Length: > 1 } caminho ? $"Cadastro inválido em {caminho}." : "Cadastro em JSON inválido.");
+        }
     }
 
     private static IAutorizacoesPreviasAppService Autorizacoes(IServiceProvider servicos) =>

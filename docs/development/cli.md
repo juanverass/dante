@@ -535,3 +535,18 @@ assumida, o projeto precisa de:
 dante supervisionar esteira                # projetos, último motivo da seleção, vagas das contas e Issues assumidas
 dante supervisionar esteira-retomar E12    # depois de resolver o que parou a Issue
 ```
+
+### Painel interativo: `dante tui` (#369, AD-100)
+
+Mesmos requisitos de `dante supervisionar`. Seções em `1` a `5` ou Tab, setas para escolher, Enter para o detalhe, `q` para sair. As teclas
+de cada seção aparecem no rodapé:
+
+| Seção | Teclas |
+| --- | --- |
+| Projetos | `a` propor e confirmar autorização, `p` pausar, `r` retomar, `x` revogar |
+| Grupos | `n` criar por JSON, `a` ativar a versão atual, `d` desativar, `r` reativar |
+| Agentes | `n` criar por JSON, `d` desativar, `r` reativar |
+| Execuções | `c` cancelar, `r` retomar uma Issue parada da esteira |
+| Aprovações | `a` aprovar (ações são executadas em seguida), `x` recusar |
+
+Editar um grupo ou agente existente continua no Telegram; correção com instrução, em `artefato-corrigir`.

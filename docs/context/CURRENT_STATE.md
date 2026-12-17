@@ -1639,3 +1639,8 @@ Com `Orquestracao:Esteira:Habilitada=true` e uma autorização prévia confirmad
 conduz em paralelo até a PR com CI aprovado e `status:review`. O que só uma pessoa resolve para a Issue, com o motivo. `dante
 supervisionar esteira` mostra projetos, contas e Issues. Desligada por padrão e não ativada no homelab. O merge é do dono. Um CI vermelho
 depois da PR não é corrigido sozinho.
+
+### Painel de terminal (#369, AD-100)
+
+`dante tui` mostra e gerencia projetos, grupos, agentes, execuções e aprovações do Worker local, pelos comandos da supervisão. Só no host
+Linux do Worker e pela conta dedicada.

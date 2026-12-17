@@ -1,0 +1,51 @@
+# Execução contínua: configurar e ativar
+
+O Worker escolhe Issues autorizadas, o Claude Code implementa e corrige, o host compila e testa, o Codex revisa, e a Issue termina numa
+PR com CI aprovado e `status:review`. **O merge é sempre seu.** Decisões: AD-96 a AD-100.
+
+**Estado:** implementado e testado, não ativado no homelab.
+
+## O que cada parte exige
+
+| Parte | Onde | Observação |
+| --- | --- | --- |
+| Banco | migration `AutorizacoesPrevias` | `--orquestracao migrate` com destino confirmado (AD-90) |
+| Claude | login da assinatura na conta do serviço | `claude auth login`, uma vez, com o `HOME` dessa conta; o sandbox só recebe o token de acesso |
+| Codex | login da conta do revisor | a revisão é somente leitura |
+| Host | [`deploy/esteira/esteira.env.example`](../../deploy/esteira/esteira.env.example) | vagas, paralelismo, sandbox e esteira |
+| Projeto | `<alias>.json` e `<alias>.validacao.json` no diretório das políticas | o segundo é gerado por `deploy/esteira/preparar-base.sh` em projetos .NET |
+| Grupo | um agente Claude que escreve e um Codex que revisa | `continuidade=<papel do Claude>` faz a execução pausar e retomar pela cota |
+| GitHub | App com escrita na conexão e CI configurado | como no piloto |
+
+Grupo de exemplo, com o Claude em `implementar` e `corrigir`:
+
+```text
+/grupo criar engenharia-claude roteiro=implementar:dev,revisar:rev,corrigir:dev,aprovar rodadas=2 repos=@dante continuidade=dev
+dev=claude-dev escrita: implementa e corrige
+rev=codex-rev: revisa o diff contra a Issue
+```
+
+Vários Claude ao mesmo tempo não exigem vários agentes: cada Issue é uma execução própria, com sessão e worktree próprias, limitada pela
+autorização e pelas vagas da conta. Use mais de um grupo no projeto quando quiser modelos ou instruções diferentes; a esteira escolhe o
+menos ocupado.
+
+## Ordem de ativação
+
+1. Publicar o build com as PRs mescladas e aplicar a migration.
+2. Login do Claude na conta do serviço. Conferir com `/uso` ou `dante supervisionar esteira`.
+3. Provar o sandbox com o usuário do serviço (comandos no [guia do sandbox](sandbox-de-so.md#checklist-de-aprovação-para-ativar)).
+4. Preparar a validação de cada projeto.
+5. Criar e ativar o grupo.
+6. Ligar com `LimiteGlobal=1` e uma autorização de **uma** Issue. Acompanhar por `dante tui` até a PR.
+7. Só então subir vagas, paralelismo e o máximo de Issues.
+
+Parar na hora: `autorizacao-pausar`, ou `p` no painel. Agentes em curso terminam o passo deles, e nada novo é pedido nem executado.
+Desligar: `Orquestracao__Esteira__Habilitada=false` e reiniciar; o fluxo supervisionado continua disponível.
+
+## O que ainda é seu
+
+- Merge e atualização de PR atrasada em relação à `main`.
+- Disparar o CI em projeto com CI manual (o próprio D.A.N.T.E.), e depois `esteira-retomar`.
+- CI vermelho depois da PR: a esteira para e mostra o motivo.
+- Issue escrita por outra pessoa: use o fluxo supervisionado.
+- Qualquer mudança de política, versão de grupo, limite ou prazo: proponha outra autorização.
