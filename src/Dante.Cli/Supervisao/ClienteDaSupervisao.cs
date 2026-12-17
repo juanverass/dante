@@ -38,6 +38,13 @@ internal static class ClienteDaSupervisao
         autorizacoes
         esteira
         esteira-retomar <E…>
+        projetos
+        grupos
+        grupo-criar '<json>' | grupo-ativar <nome> <versão> <hash> | grupo-desativar | grupo-reativar <nome>
+        agentes
+        agente-criar '<json>' | agente-desativar | agente-reativar <handle>
+
+        dante tui abre o painel interativo sobre os mesmos comandos.
 
         Use um UUID novo para preparar um roteiro. Reutilize-o se precisar repetir o mesmo pedido.
         Cada ação protegida exige solicitação, aprovação humana do hash e execução explícita. Uma autorização prévia
@@ -82,7 +89,7 @@ internal static class ClienteDaSupervisao
     }
 
     [SupportedOSPlatform("linux")]
-    private static async Task<RespostaDaSupervisao> EnviarAoWorkerAsync(string[] args, CancellationToken token)
+    internal static async Task<RespostaDaSupervisao> EnviarAoWorkerAsync(string[] args, CancellationToken token)
     {
         var uid = UidAtual;
         var runtime = DiretorioDoRuntime(uid);
