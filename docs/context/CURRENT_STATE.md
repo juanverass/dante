@@ -1632,3 +1632,10 @@ checkout. A política da esteira aceita `prioridades`. Migration `AutorizacoesPr
 Com `<alias>.validacao.json` no diretório das políticas, o host compila e testa cada artefato em sandbox sem rede ao fim da escrita.
 A falha volta ao implementador, até duas vezes, antes da revisão; o revisor recebe o resultado. `deploy/esteira/preparar-base.sh`
 congela pacotes NuGet e PostgreSQL 17 e gera a validação de um projeto .NET. Nada foi ativado no homelab.
+
+### Execução contínua (#369, AD-99)
+
+Com `Orquestracao:Esteira:Habilitada=true` e uma autorização prévia confirmada, o Worker escolhe Issues elegíveis por prioridade e as
+conduz em paralelo até a PR com CI aprovado e `status:review`. O que só uma pessoa resolve para a Issue, com o motivo. `dante
+supervisionar esteira` mostra projetos, contas e Issues. Desligada por padrão e não ativada no homelab. O merge é do dono. Um CI vermelho
+depois da PR não é corrigido sozinho.

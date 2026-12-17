@@ -43,6 +43,28 @@ public sealed class ComposicaoDaOrquestracaoTests
         Assert.False(WorkerComposition.OrquestracaoHabilitada(configuracao));
     }
 
+    // Execução contínua (#369, AD-99): composta para consulta, hospedada só com a chave, e nunca sem orquestração.
+    [Fact]
+    public void EsteiraSoEhHospedadaComAChave()
+    {
+        IServiceCollection Compor(params (string, string)[] extras)
+        {
+            var configuracao = new ConfigurationBuilder().AddConfiguration(Configuracao(BancoFicticio, "true"))
+                .AddInMemoryCollection(extras.Select(e => KeyValuePair.Create<string, string?>(e.Item1, e.Item2))).Build();
+            return new ServiceCollection().AddLogging().AddApplication().AddInfrastructure(configuracao).AddWorker(configuracao);
+        }
+        int Hospedados(IServiceCollection s) => s.Count(d => d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService));
+        var desligada = Compor();
+        Assert.False(desligada.BuildServiceProvider().GetRequiredService<OpcoesDaEsteira>().Habilitada);
+        var ligada = Compor(("Orquestracao:Esteira:Habilitada", "true"), ("Orquestracao:Esteira:SelecaoSegundos", "60"));
+        Assert.Equal(Hospedados(desligada) + 1, Hospedados(ligada));
+        Assert.Equal(60, ligada.BuildServiceProvider().GetRequiredService<EsteiraContinua>() is null ? 0
+            : ligada.BuildServiceProvider().GetRequiredService<OpcoesDaEsteira>().SelecaoSegundos);
+        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RitmoSegundos", "0")));
+        Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddWorker(new ConfigurationBuilder()
+            .AddInMemoryCollection([KeyValuePair.Create<string, string?>("Orquestracao:Esteira:Habilitada", "true")]).Build()));
+    }
+
     // Supervisão local (#369): desligada por padrão; a recuperação que ela consulta é a do próprio serviço hospedado.
     [Fact]
     public void SupervisaoLocalDesligadaPorPadraoEARecuperacaoEUnica()

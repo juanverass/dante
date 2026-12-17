@@ -47,6 +47,7 @@ internal sealed class GitHubSimulado : HttpMessageHandler
         public long Id { get; set; } = numero * 1001L;
         public string Estado { get; set; } = "open";
         public string Corpo { get; set; } = "## Dependências\n\nNenhuma.";
+        public long Autor { get; set; } = 2002;
         public List<string> Labels { get; } = ["esteira:autorizada", "status:ready"];
         public List<(string Corpo, long? App)> Comentarios { get; } = [];
         public JsonArray Eventos { get; set; } = new(
@@ -271,7 +272,7 @@ internal sealed class GitHubSimulado : HttpMessageHandler
         ["state"] = issue.Estado,
         ["state_reason"] = issue.Estado == "closed" ? "completed" : null,
         ["labels"] = Labels(issue),
-        ["user"] = new JsonObject { ["id"] = 2002, ["login"] = "autor", ["type"] = "User" },
+        ["user"] = new JsonObject { ["id"] = issue.Autor, ["login"] = "autor", ["type"] = "User" },
         ["updated_at"] = "2026-11-30T10:00:00Z",
         ["html_url"] = $"https://github.com/dono/app/issues/{issue.Numero}",
         ["repository_url"] = "https://api.github.com/repos/dono/app",

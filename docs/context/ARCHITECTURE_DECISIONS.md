@@ -5258,3 +5258,39 @@ Consequências:
 Código: `Dante.Infrastructure/Validacao/{ConfiguracaoDaValidacao, ValidacaoNoSandbox}.cs`,
 `Dante.Application/Execucoes/{Portas/IValidacaoDoArtefato, RoteirosAppService.Validacao}.cs`, `ExecutorDeRoteirosDaFila.EscreverAsync`,
 `deploy/esteira/`. Testes: `ValidacaoNoSandboxTests`, `RoteiroPelaFilaEndToEndTests.Validacao`.
+
+## AD-99 — Execução contínua por projeto: condutor sem estado sobre o ledger, só sob autorização prévia (#369)
+
+Status: **vigente como código, desligada por padrão** (`Orquestracao:Esteira:Habilitada`). Compõe AD-69, AD-80, AD-85 e AD-94 a AD-98
+sem alterar nenhuma. Sem migration além da AD-97.
+
+Contexto: cada peça do caminho Issue → PR existe e foi validada no piloto com o dono dando cada comando. Faltava quem escolhesse a
+próxima Issue e desse os passos, sem virar um segundo orquestrador ao lado da fila.
+
+Decisão:
+* **O ledger é o único estado.** `DecisaoDaEsteira.Decidir` é uma função pura sobre o que já está gravado (execução, ações do
+  gateway, validação do artefato, CI) e devolve um passo. Cada chamada tem no máximo um efeito. Um reinício recomeça do mesmo ponto.
+* **Mesmos casos de uso do fluxo supervisionado:** seleção, plano Sombra com os gates, roteiro que aguarda o claim, gateway, entrega,
+  publicação e PR. `EsteiraContinua` só marca o ritmo.
+* **Escolha:** autorização vigente, política e grupos com os hashes autorizados, vaga, Issue elegível por prioridade e plano sem
+  bloqueio. Com vários grupos, o menos ocupado. Um projeto não atrasa outro.
+* **A descrição da Issue vira tarefa só se quem a escreveu pode autorizar** (`autorizadores` da política). Em repositório público,
+  qualquer pessoa abre uma Issue e edita a própria descrição depois da label. Ela vai inteira e delimitada, ou não vai.
+* **Aprovar o artefato sozinha** exige três coisas no mesmo hash: concessão na autorização, veredito do revisor e build e testes
+  aprovados. Projeto sem validação declarada não tem Issue assumida.
+* **Parar é um resultado:** efeito incerto, CI vermelho, CI que não começa, commit alheio na PR, três pedidos sem efeito ou execução
+  bloqueada viram `AguardandoPessoa`, com o motivo, e liberam a vaga. O dono resolve e usa `esteira-retomar`.
+* **Termina em `status:review` com CI aprovado.** Merge não existe.
+
+Alternativas descartadas:
+- tabela própria com a fase da Issue: divergiria do ledger numa queda entre gravar a fase e o efeito;
+- repetir automaticamente uma execução que falhou: gasta cota sem diagnóstico;
+- corrigir CI vermelho sozinha: a publicação não atualiza branch existente (AD-82). Fica para decisão própria.
+
+Consequências:
+- uma Issue escrita por terceiro continua possível pelo fluxo supervisionado, em que o dono escreve a tarefa;
+- nos projetos com CI manual (o próprio D.A.N.T.E., D5 da #334), o dono dispara o CI e retoma.
+
+Código: `Dante.Application/Esteira/{DecisaoDaEsteira, EsteiraAppService}.cs`,
+`Dante.Application/Execucoes/LiberacaoDoRoteiroAppService.cs`, `Dante.Worker/Execucoes/EsteiraContinua.cs`. Testes:
+`DecisaoDaEsteiraTests`, `RoteiroPelaFilaEndToEndTests.Esteira`.

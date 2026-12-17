@@ -428,6 +428,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         public EspelhoDoLedger Espelho { get; private set; } = null!;
         public JobRegistry Jobs { get; private set; } = null!;
         public SinalDaFila Sinal { get; } = new();
+        public ExecutorDeRoteirosDaFila Executor => executorDaFila!;
         public TarefaPelaFilaEndToEndTests.BotDeTeste Api { get; } = new();
         public FakeSessionDriverFactory Drivers { get; } = new();
         public CatalogoDeModelosFixo Catalogo { get; } = new();
@@ -446,14 +447,14 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         // entrega: a identidade Git da entrega do artefato (#311, PR 3); o padrão é um autor válido de teste.
         public static Task<Ambiente> CriarAsync(Banco banco, bool executorSeparado = false, OpcoesDaEntrega? entrega = null,
             Action<IServiceCollection>? configurar = null, ConfinamentoDeEscrita? confinamento = null,
-            ConfinamentoDeEscrita? confinamentoDaExecucao = null, int slots = 1, (int, int)? limitesDeWorktree = null)
+            ConfinamentoDeEscrita? confinamentoDaExecucao = null, int slots = 1, (int, int)? limitesDeWorktree = null, string? gitHub = null)
         {
             var ambiente = new Ambiente { executorSeparado = executorSeparado, Slots = slots, LimitesDeWorktree = limitesDeWorktree ?? (1, 1) };
             ambiente.confinamentoDoCadastro = confinamento ?? ConfinamentoDeEscrita.Padrao;
             ambiente.confinamentoDaExecucao = confinamentoDaExecucao ?? ambiente.confinamentoDoCadastro;
             ambiente.Registro = new RepositoryRegistry(Path.Combine(ambiente.raiz, "config", "repositories.json"));
             ambiente.Primeiro = ambiente.Git("first");
-            ambiente.Registro.Add("@first", ambiente.Primeiro);
+            ambiente.Registro.Add("@first", ambiente.Primeiro, gitHub);
             ambiente.Provider = Provider(banco.ConnectionString, configurar: services =>
             {
                 services.Replace(ServiceDescriptor.Singleton<IAgentModelCatalog>(ambiente.Catalogo));

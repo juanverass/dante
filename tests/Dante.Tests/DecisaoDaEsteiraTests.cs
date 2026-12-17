@@ -1,0 +1,96 @@
+using Dante.Application.Esteira;
+using Dante.Application.Execucoes;
+using Dante.Domain.Execucoes;
+
+namespace Dante.Tests;
+
+// #369 (AD-99): o próximo passo da esteira é função só do que está no ledger. Sem banco.
+public sealed class DecisaoDaEsteiraTests
+{
+    private static readonly string Claim = CatalogoDeAcoes.ReivindicarIssue.Nome;
+    private static readonly string[] Ordem =
+    [
+        CatalogoDeAcoes.EntregarArtefatoDoRoteiro.Nome, CatalogoDeAcoes.PublicarBranch.Nome, CatalogoDeAcoes.AbrirPullRequest.Nome
+    ];
+
+    [Fact]
+    public void SegueAOrdemDoPlanoUmaAcaoPorVez()
+    {
+        Assert.Equal((TipoDePassoDaEsteira.Agir, Claim), Passo(Fatos(EstadoDaExecucao.Pendente, aguardandoClaim: true)));
+        Assert.Equal((TipoDePassoDaEsteira.LiberarRoteiro, null), Passo(Fatos(EstadoDaExecucao.Pendente, aguardandoClaim: true, acoes: Feitas(Claim))));
+        Assert.Equal((TipoDePassoDaEsteira.Aguardar, null), Passo(Fatos(EstadoDaExecucao.EmExecucao, acoes: Feitas(Claim))));
+        for (var i = 0; i < Ordem.Length; i++)
+            Assert.Equal((TipoDePassoDaEsteira.Agir, Ordem[i]), Passo(Fatos(EstadoDaExecucao.Concluida, acoes: Feitas([Claim, .. Ordem[..i]]))));
+        var aberta = Feitas([Claim, .. Ordem]);
+        Assert.Equal((TipoDePassoDaEsteira.ConferirCi, null), Passo(Fatos(EstadoDaExecucao.Concluida, acoes: aberta)));
+        Assert.Equal((TipoDePassoDaEsteira.ChamarPessoa, null), Passo(Fatos(EstadoDaExecucao.Concluida, acoes: aberta, ci: false)));
+        Assert.Equal((TipoDePassoDaEsteira.Agir, CatalogoDeAcoes.EncaminharParaRevisao.Nome),
+            Passo(Fatos(EstadoDaExecucao.Concluida, acoes: aberta, ci: true)));
+        Assert.Equal((TipoDePassoDaEsteira.Entregar, null), Passo(Fatos(EstadoDaExecucao.Concluida,
+            acoes: Feitas([Claim, .. Ordem, CatalogoDeAcoes.EncaminharParaRevisao.Nome]), ci: true)));
+    }
+
+    [Theory]
+    [InlineData(SituacaoDaValidacao.Aprovada, true, TipoDePassoDaEsteira.AprovarArtefato)]
+    [InlineData(SituacaoDaValidacao.Reprovada, true, TipoDePassoDaEsteira.CorrigirArtefato)]
+    [InlineData(SituacaoDaValidacao.Reprovada, false, TipoDePassoDaEsteira.ChamarPessoa)]
+    [InlineData(SituacaoDaValidacao.Indisponivel, true, TipoDePassoDaEsteira.ChamarPessoa)]
+    [InlineData(null, true, TipoDePassoDaEsteira.ChamarPessoa)]
+    public void ArtefatoSoEhAprovadoComValidacaoAprovadaEConcessao(SituacaoDaValidacao? validacao, bool podeCorrigir, TipoDePassoDaEsteira esperado)
+    {
+        var fatos = Fatos(EstadoDaExecucao.AguardandoAprovacao, acoes: Feitas(Claim)) with
+        {
+            ArtefatoPendente = true, Validacao = validacao, PodeCorrigir = podeCorrigir
+        };
+        Assert.Equal(esperado, DecisaoDaEsteira.Decidir(fatos).Tipo);
+        Assert.Equal(TipoDePassoDaEsteira.Aguardar, DecisaoDaEsteira.Decidir(fatos with
+        {
+            Concedidas = AutorizacaoPrevia.AcoesAutorizaveis.Except([AutorizacaoPrevia.DecidirArtefato]).ToHashSet()
+        }).Tipo);
+    }
+
+    [Fact]
+    public void IncertoNuncaSeRepeteESemEfeitoTemLimite()
+    {
+        PassoDaEsteira Com(EstadoDaAprovacaoDeAcao estado, int semEfeito = 0, bool concedida = true) =>
+            DecisaoDaEsteira.Decidir(Fatos(EstadoDaExecucao.Pendente, aguardandoClaim: true, acoes: new()
+            {
+                [Claim] = new SituacaoDaAcao(Guid.NewGuid(), estado, "motivo", semEfeito)
+            }) with { Concedidas = concedida ? AutorizacaoPrevia.AcoesAutorizaveis.ToHashSet() : new HashSet<string>() });
+
+        Assert.Equal(TipoDePassoDaEsteira.ChamarPessoa, Com(EstadoDaAprovacaoDeAcao.Incerto).Tipo);
+        Assert.Equal(TipoDePassoDaEsteira.ChamarPessoa, Com(EstadoDaAprovacaoDeAcao.Recusada).Tipo);
+        Assert.NotNull(Com(EstadoDaAprovacaoDeAcao.Aprovada).Aprovacao);
+        Assert.NotNull(Com(EstadoDaAprovacaoDeAcao.Pendente).Aprovacao);
+        // Não concedida: pede, e espera a decisão do dono sem aprovar.
+        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.Pendente, concedida: false).Tipo);
+        foreach (var estado in new[] { EstadoDaAprovacaoDeAcao.Falhou, EstadoDaAprovacaoDeAcao.Cancelada, EstadoDaAprovacaoDeAcao.Expirada })
+        {
+            var refeito = Com(estado, DecisaoDaEsteira.MaximoSemEfeito - 1);
+            Assert.Equal((TipoDePassoDaEsteira.Agir, (Guid?)null), (refeito.Tipo, refeito.Aprovacao));
+            Assert.Equal(TipoDePassoDaEsteira.ChamarPessoa, Com(estado, DecisaoDaEsteira.MaximoSemEfeito).Tipo);
+        }
+    }
+
+    [Theory]
+    [InlineData(EstadoDaExecucao.Falhou, TipoDePassoDaEsteira.Encerrar)]
+    [InlineData(EstadoDaExecucao.Cancelada, TipoDePassoDaEsteira.Encerrar)]
+    [InlineData(EstadoDaExecucao.Bloqueada, TipoDePassoDaEsteira.ChamarPessoa)]
+    [InlineData(EstadoDaExecucao.Interrompida, TipoDePassoDaEsteira.ChamarPessoa)]
+    [InlineData(EstadoDaExecucao.AguardandoEntrada, TipoDePassoDaEsteira.ChamarPessoa)]
+    public void ExecucaoParadaNuncaGeraEfeito(EstadoDaExecucao estado, TipoDePassoDaEsteira esperado) =>
+        Assert.Equal((esperado, null), Passo(Fatos(estado, acoes: Feitas(Claim)) with { MotivoDaExecucao = "x" }));
+
+    private static (TipoDePassoDaEsteira, string?) Passo(FatosDaEsteira fatos) =>
+        DecisaoDaEsteira.Decidir(fatos) is var passo ? (passo.Tipo, passo.Acao?.Nome) : default;
+
+    private static Dictionary<string, SituacaoDaAcao> Feitas(params string[] acoes) =>
+        acoes.ToDictionary(a => a, _ => new SituacaoDaAcao(Guid.NewGuid(), EstadoDaAprovacaoDeAcao.Executada, null, 0));
+
+    private static FatosDaEsteira Fatos(EstadoDaExecucao execucao, bool aguardandoClaim = false,
+        Dictionary<string, SituacaoDaAcao>? acoes = null, bool? ci = null) => new()
+    {
+        Execucao = execucao, AguardandoClaim = aguardandoClaim, Acoes = acoes ?? [],
+        Concedidas = AutorizacaoPrevia.AcoesAutorizaveis.ToHashSet(), CiAprovado = ci
+    };
+}

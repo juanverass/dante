@@ -75,7 +75,7 @@ public sealed class ExecutorDeRoteirosDaFila(
 
     internal async Task<CriacaoDaTarefa> CriarAsync(ResolucaoDeGrupoDto grupo, string objetivo, JobExecutionContext contexto,
         ProprietarioDaExecucao dono, string chaveDeDeduplicacao, long acimaDe, bool aguardarClaim,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, OrigemNaEsteira? origem = null)
     {
         if (await espelho.ReservarNumeroDeExecucaoAsync(acimaDe, cancellationToken) is not { } numero)
             return new CriacaoDaTarefa(null, null, ExecutorDeTarefasDaFila.FilaIndisponivel);
@@ -86,7 +86,7 @@ public sealed class ExecutorDeRoteirosDaFila(
             await using var escopo = escopos.CreateAsyncScope();
             var criado = await escopo.ServiceProvider.GetRequiredService<IRoteirosAppService>().EnfileirarAsync(
                 new NovoRoteiroDto(grupo, objetivo, contexto, numero, dono.Canal, dono.IdDoUsuario,
-                    chaveDeDeduplicacao, aguardarClaim), cancellationToken);
+                    chaveDeDeduplicacao, aguardarClaim, origem), cancellationToken);
             if (!criado.Execucao.Novo)
             {
                 objetivos.TryRemove(numero, out _);
@@ -620,7 +620,8 @@ public sealed class ExecutorDeRoteirosDaFila(
             }
             catch (WorktreeInvalidaException) when (baseDoClaim is not null)
             {
-                // A base do claim ainda não está no checkout cadastrado: o host a busca no provedor e planeja de novo.
+                // A base do claim ainda não está no checkout cadastrado: o host a busca no provedor e planeja de novo. Falha da
+                // busca sobe ao processador, que repete com espera crescente: nada foi criado.
                 await using var escopo = escopos.CreateAsyncScope();
                 await escopo.ServiceProvider.GetRequiredService<Dante.Application.IntegracaoDeCodigo.IBaseDoRepositorio>()
                     .GarantirAsync(roteiro.AliasDoRepositorio, baseDoClaim, cancellationToken);
@@ -632,10 +633,6 @@ public sealed class ExecutorDeRoteirosDaFila(
         catch (WorktreeInvalidaException exception)
         {
             return exception.Message;
-        }
-        catch (Dante.Application.IntegracaoDeCodigo.FalhaNoProvedorDeCodigoException exception)
-        {
-            return $"a base do claim não pôde ser buscada ({exception.Message})";
         }
         foreach (var reserva in reservas)
         {
