@@ -29,6 +29,8 @@ public sealed partial class RoteirosAppService(
     IContinuidadeDaExecucaoRepository continuidades,
     ICheckpointDeContinuidadeRepository checkpointsDeContinuidade,
     ICommitDeWorktree commits,
+    IAutorizacaoPreviaRepository autorizacoes,
+    IIssueDaEsteiraRepository issuesDaEsteira,
     IdentidadeDoProcessador? identidade = null) : IRoteirosAppService
 {
     public const string ObjetivoProtegido = "[conteúdo protegido]";
@@ -88,6 +90,17 @@ public sealed partial class RoteirosAppService(
         await fila.EnfileirarAsync(TrabalhoDaFila.AvancarExecucao(execucao, primeira, novo.ChaveDeDeduplicacao, agora,
                 disponivelEm: novo.AguardarClaim ? DateTimeOffset.MaxValue : null),
             cancellationToken);
+        // Esteira (#369, AD-97): o vínculo com a autorização nasce com a execução ou nada nasce. O banco trava a autorização e
+        // confere vigência, limite e paralelismo.
+        if (novo.Origem is { } origem)
+        {
+            var autorizacao = await autorizacoes.ObterPorIdAsync(origem.IdAutorizacao, cancellationToken) ??
+                throw new InvalidOperationException("Autorização prévia não encontrada.");
+            if (!string.Equals(novo.Contexto.RepositoryAlias, autorizacao.Alias, StringComparison.OrdinalIgnoreCase) ||
+                !autorizacao.GruposAutorizados.Contains(new GrupoAutorizado(roteiro.NomeDoGrupo, roteiro.HashDaVersaoDoGrupo)))
+                throw new InvalidOperationException("O repositório ou a versão do grupo não é a da autorização prévia.");
+            await issuesDaEsteira.AdicionarAsync(new IssueDaEsteira(autorizacao, execucao, origem.Issue, agora), cancellationToken);
+        }
         await unidade.SalvarAlteracoesAsync(cancellationToken);
         return new RoteiroCriadoDto(new ExecucaoNaFilaDto(execucao.Numero, execucao.Codigo, execucao.Id, true), alterado);
     }
@@ -318,6 +331,8 @@ public sealed partial class RoteirosAppService(
                 throw new ArgumentException("A instrução parece conter uma credencial; reescreva sem ela.");
         }
         ResultadoDaDecisaoDto resultado = new(ResultadoDaDecisao.SemPedidoPendente, encontrada.Codigo);
+        var idAutorizacao = decisao.PorAutorizacaoPrevia
+            ? await AutorizacaoDaDecisaoAsync(encontrada.Id, decisao.Tipo, cancellationToken) : (Guid?)null;
         try
         {
             await fila.ExecutarEmTransacaoAsync(async token =>
@@ -388,14 +403,16 @@ public sealed partial class RoteirosAppService(
                 }
                 await Transicao(execucao, aprovacao, etapaAntes, aprovacao.Estado, agora, token);
                 await Transicao(execucao, null, execucaoAntes, execucao.Estado, agora, token);
+                var dados = new Dictionary<string, string?>
+                {
+                    ["decisao"] = pedido.Estado.ToString(),
+                    ["autor"] = proprietario.Autor,
+                    ["artefato"] = pedido.HashDoArtefato[..12],
+                    ["rodada"] = Numero(pedido.Rodada)
+                };
+                if (idAutorizacao is { } previa) dados["autorizacaoPrevia"] = previa.ToString("D");
                 await eventos.AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao, TipoDeEventoDeOrquestracao.SolicitacaoResolvida,
-                    Json(new()
-                    {
-                        ["decisao"] = pedido.Estado.ToString(),
-                        ["autor"] = proprietario.Autor,
-                        ["artefato"] = pedido.HashDoArtefato[..12],
-                        ["rodada"] = Numero(pedido.Rodada)
-                    }), agora, aprovacao), token);
+                    Json(dados), agora, aprovacao), token);
                 // Aprovado ou recusado: terminal, as reservas deixam de ser ativas; a limpeza preserva a worktree alterada.
                 await LiberacaoDeWorktrees.LiberarSeEncerradaAsync(reservas, eventos, execucao, agora, token);
                 await unidade.SalvarAlteracoesAsync(token);
@@ -411,6 +428,16 @@ public sealed partial class RoteirosAppService(
             resultado = new(ResultadoDaDecisao.ArtefatoDivergente, encontrada.Codigo, resultado.Rodada, divergencia.HashAtual);
         }
         return resultado;
+    }
+
+    private async Task<Guid> AutorizacaoDaDecisaoAsync(Guid idExecucao, TipoDeDecisaoHumana tipo, CancellationToken cancellationToken)
+    {
+        if (tipo == TipoDeDecisaoHumana.Recusar) throw new InvalidOperationException("Recusar um resultado é sempre do dono.");
+        if (await issuesDaEsteira.ObterDaExecucaoAsync(idExecucao, cancellationToken) is not { } vinculo ||
+            await autorizacoes.ObterPorIdAsync(vinculo.IdAutorizacao, cancellationToken) is not { } autorizacao ||
+            !autorizacao.Cobre(AutorizacaoPrevia.DecidirArtefato, vinculo.Alias, fila.Agora))
+            throw new InvalidOperationException("Nenhuma autorização prévia em vigor concede a decisão deste resultado.");
+        return autorizacao.Id;
     }
 
     // Hash canônico do conteúdo atual da worktree principal reservada (o mesmo cálculo do revisor). Sem worktree

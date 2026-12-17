@@ -16,7 +16,8 @@ public sealed record PoliticaDaEsteira
     public const int MaximoDeLabels = 10;
 
     public PoliticaDaEsteira(string alias, string nomeCompleto, int versao, IEnumerable<string> labelsExigidas,
-        IEnumerable<string> labelsBloqueantes, IEnumerable<long> autorizadores, int maximoDeCandidatasAvaliadas, string hash)
+        IEnumerable<string> labelsBloqueantes, IEnumerable<long> autorizadores, int maximoDeCandidatasAvaliadas, string hash,
+        IEnumerable<string>? prioridades = null)
     {
         Alias = CodigoValidator.ExigirAlias(alias);
         NomeCompleto = CodigoValidator.ExigirNomeCompleto(nomeCompleto);
@@ -41,6 +42,13 @@ public sealed record PoliticaDaEsteira
             ? maximoDeCandidatasAvaliadas
             : throw new ArgumentOutOfRangeException(nameof(maximoDeCandidatasAvaliadas), "Avaliação limitada a 1–100 Issues.");
         Hash = CodigoValidator.ExigirHash(hash);
+        // Ordem escolhida pelo dono: ExigirLabels devolveria em ordem alfabética.
+        Prioridades = (prioridades ?? []).ToArray();
+        if (Prioridades.Count > 0) CodigoValidator.ExigirLabels(Prioridades, nameof(prioridades));
+        if (Prioridades.Count > MaximoDeLabels || Prioridades.Distinct(StringComparer.Ordinal).Count() != Prioridades.Count ||
+            Prioridades.Any(l => l.StartsWith(PrefixoDeStatus, StringComparison.Ordinal) || LabelsBloqueantes.Contains(l)))
+            throw new ArgumentException($"As prioridades são até {MaximoDeLabels} labels distintas, sem status nem bloqueantes.",
+                nameof(prioridades));
     }
 
     public string Alias { get; }
@@ -51,6 +59,18 @@ public sealed record PoliticaDaEsteira
     public IReadOnlyList<long> Autorizadores { get; }
     public int MaximoDeCandidatasAvaliadas { get; }
     public string Hash { get; }
+
+    // Labels de prioridade, da mais alta para a mais baixa (#369). Só ordenam candidatas já elegíveis: não autorizam nada.
+    public IReadOnlyList<string> Prioridades { get; }
+
+    // Posição da Issue na fila: a primeira label de prioridade presente; sem nenhuma, depois de todas.
+    public int OrdemDe(IEnumerable<string> labels)
+    {
+        var presentes = labels.ToHashSet(StringComparer.Ordinal);
+        for (var i = 0; i < Prioridades.Count; i++)
+            if (presentes.Contains(Prioridades[i])) return i;
+        return Prioridades.Count;
+    }
 
     // Labels cuja última aplicação precisa ser de um autorizador humano.
     public static IReadOnlyList<string> LabelsDeAutorizacao { get; } = [LabelAutorizada, LabelPronta];

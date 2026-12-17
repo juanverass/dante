@@ -1,0 +1,90 @@
+using Dante.Domain.Comum;
+
+namespace Dante.Domain.Execucoes;
+
+public enum EstadoDaIssueDaEsteira
+{
+    // A esteira conduz a execução.
+    EmAndamento,
+    // PR aberta, CI conferido e Issue encaminhada; o merge é do dono.
+    Entregue,
+    // A esteira parou e espera uma pessoa; o motivo diz por quê. Volta a EmAndamento por decisão do dono.
+    AguardandoPessoa,
+    // Encerrada sem entrega (execução falhou, foi recusada ou cancelada).
+    Encerrada
+}
+
+// Issue que a esteira assumiu sob uma autorização prévia (#369, AD-97), com a execução que a resolve. É o vínculo que o
+// gateway exige para aprovar por autorização prévia e o registro que conta o limite de Issues: uma Issue entra uma vez por
+// autorização, então uma falha nunca vira repetição automática. O vínculo é imutável; só o acompanhamento muda.
+public sealed class IssueDaEsteira : EntidadeBase
+{
+    private IssueDaEsteira()
+    {
+    }
+
+    public IssueDaEsteira(AutorizacaoPrevia autorizacao, Execucao execucao, int issue, DateTimeOffset quando)
+    {
+        ArgumentNullException.ThrowIfNull(autorizacao);
+        ArgumentNullException.ThrowIfNull(execucao);
+        if (!autorizacao.Vigente(quando)) throw new InvalidOperationException("A autorização prévia não está vigente.");
+        if (issue < 1 || !autorizacao.AdmiteIssue(issue))
+            throw new InvalidOperationException($"A autorização prévia não cobre a Issue #{issue}.");
+        if (execucao.Canal != autorizacao.CanalDoDono || execucao.IdDoUsuarioNoCanal != autorizacao.IdDoDono || !execucao.Raiz)
+            throw new InvalidOperationException("A execução não é do dono da autorização prévia.");
+        IdAutorizacao = autorizacao.Id;
+        IdExecucao = execucao.Id;
+        Alias = autorizacao.Alias;
+        Issue = issue;
+        CriadaEm = AtualizadaEm = quando;
+    }
+
+    public Guid IdAutorizacao { get; private set; }
+    public Guid IdExecucao { get; private set; }
+    public string Alias { get; private set; } = "";
+    public int Issue { get; private set; }
+    public EstadoDaIssueDaEsteira Estado { get; private set; } = EstadoDaIssueDaEsteira.EmAndamento;
+    public string? Motivo { get; private set; }
+    public int? PullRequest { get; private set; }
+    public DateTimeOffset CriadaEm { get; private set; }
+    public DateTimeOffset AtualizadaEm { get; private set; }
+
+    // Andamento para a interface (por exemplo, "aguardando o CI"); não muda o estado.
+    public bool Anotar(string? motivo, DateTimeOffset quando)
+    {
+        var texto = Execucao.TextoOpcional(motivo);
+        if (Estado != EstadoDaIssueDaEsteira.EmAndamento || texto == Motivo) return false;
+        (Motivo, AtualizadaEm) = (texto, quando);
+        return true;
+    }
+
+    public void RegistrarPullRequest(int numero, DateTimeOffset quando)
+    {
+        if (numero < 1) throw new ArgumentOutOfRangeException(nameof(numero));
+        if (PullRequest is { } atual && atual != numero) throw new InvalidOperationException("A Issue já tem outra PR registrada.");
+        (PullRequest, AtualizadaEm) = (numero, quando);
+    }
+
+    public void Entregar(DateTimeOffset quando) => Encerrar(EstadoDaIssueDaEsteira.Entregue, null, quando);
+
+    public void AguardarPessoa(string motivo, DateTimeOffset quando) =>
+        Encerrar(EstadoDaIssueDaEsteira.AguardandoPessoa, motivo, quando);
+
+    public void EncerrarSemEntrega(string motivo, DateTimeOffset quando) =>
+        Encerrar(EstadoDaIssueDaEsteira.Encerrada, motivo, quando);
+
+    // O dono resolveu a pendência: a esteira volta a conduzir a mesma execução.
+    public void Retomar(DateTimeOffset quando)
+    {
+        if (Estado != EstadoDaIssueDaEsteira.AguardandoPessoa)
+            throw new TransicaoInvalidaException("Issue da esteira", Estado.ToString(), EstadoDaIssueDaEsteira.EmAndamento.ToString());
+        (Estado, Motivo, AtualizadaEm) = (EstadoDaIssueDaEsteira.EmAndamento, null, quando);
+    }
+
+    private void Encerrar(EstadoDaIssueDaEsteira para, string? motivo, DateTimeOffset quando)
+    {
+        if (Estado is EstadoDaIssueDaEsteira.Entregue or EstadoDaIssueDaEsteira.Encerrada || Estado == para)
+            throw new TransicaoInvalidaException("Issue da esteira", Estado.ToString(), para.ToString());
+        (Estado, Motivo, AtualizadaEm) = (para, Execucao.TextoOpcional(motivo), quando);
+    }
+}

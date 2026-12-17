@@ -18,6 +18,8 @@ public sealed class AprovacoesDeAcaoAppService(
     IVersaoDoAgenteRepository versoes,
     IAgenteRepository agentes,
     IUnitOfWorkDaOrquestracao unidade,
+    IAutorizacaoPreviaRepository autorizacoes,
+    IIssueDaEsteiraRepository issuesDaEsteira,
     TimeProvider? relogio = null,
     IEnumerable<IObservadorDeAcaoProtegida>? observadores = null) : IAprovacoesDeAcaoAppService
 {
@@ -150,6 +152,19 @@ public sealed class AprovacoesDeAcaoAppService(
         return await GravarDecisaoAsync(aprovacao, desfecho, cancellationToken);
     }
 
+    public async Task<DecisaoDeAcaoDto> AprovarPorAutorizacaoPreviaAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        if (await aprovacoes.ObterPorIdAsync(id, cancellationToken) is not { } aprovacao)
+            return new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.NaoEncontrada, null);
+        if (aprovacao.Estado != EstadoDaAprovacaoDeAcao.Pendente)
+            return new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.JaDecidida, await DtoAsync(aprovacao, cancellationToken));
+        if (await issuesDaEsteira.ObterDaExecucaoAsync(aprovacao.IdExecucao, cancellationToken) is not { } vinculo ||
+            await autorizacoes.ObterPorIdAsync(vinculo.IdAutorizacao, cancellationToken) is not { } autorizacao)
+            throw new InvalidOperationException("A execução não foi iniciada por uma autorização prévia.");
+        aprovacao.AprovarPorAutorizacaoPrevia(autorizacao, vinculo, relogio.GetUtcNow());
+        return await GravarDecisaoAsync(aprovacao, DesfechoDaDecisaoDeAcao.Aprovada, cancellationToken);
+    }
+
     public async Task<DecisaoDeAcaoDto> RecusarAsync(ProprietarioDaExecucao decisor, Guid id, string? motivo,
         CancellationToken cancellationToken = default)
     {
@@ -183,6 +198,13 @@ public sealed class AprovacoesDeAcaoAppService(
         else if (aprovacao.IdVersaoDoSolicitante is { } versao && await RevogacaoAsync(versao, cancellationToken) is { } motivo)
         {
             aprovacao.Cancelar(motivo, agora);
+            encerrada = ResultadoDaExecucaoDeAcao.Revogada;
+        }
+        else if (aprovacao.IdAutorizacaoPrevia is { } idPrevia &&
+                 (await autorizacoes.ObterPorIdAsync(idPrevia, cancellationToken))?.Cobre(aprovacao.Acao, aprovacao.Alvo, agora) != true)
+        {
+            // O dono pausou ou revogou a autorização depois da aprovação, ou ela venceu: nada que ela aprovou começa.
+            aprovacao.Cancelar("A autorização prévia não está mais em vigor; nada foi executado.", agora);
             encerrada = ResultadoDaExecucaoDeAcao.Revogada;
         }
         else
@@ -352,7 +374,8 @@ public sealed class AprovacoesDeAcaoAppService(
             ? $"agente (versão {versao.ToString("N", CultureInfo.InvariantCulture)[..8]})" : "dono";
         return new AprovacaoDeAcaoDto(aprovacao.Id, aprovacao.Acao, definicao?.Descricao ?? aprovacao.Acao, aprovacao.Risco,
             aprovacao.Alvo, execucao?.Codigo, solicitante, aprovacao.CanalDoDono, aprovacao.IdDoDono, aprovacao.Hash, aprovacao.Estado, aprovacao.CriadaEm,
-            aprovacao.ExpiraEm, aprovacao.DecididaEm, aprovacao.Motivo, aprovacao.Resultado, Parametros(aprovacao.Payload));
+            aprovacao.ExpiraEm, aprovacao.DecididaEm, aprovacao.Motivo, aprovacao.Resultado, Parametros(aprovacao.Payload),
+            aprovacao.IdAutorizacaoPrevia);
     }
 
     // Resumo redigido: credencial vira marcador e o valor é cortado. O payload bruto nunca sai daqui.

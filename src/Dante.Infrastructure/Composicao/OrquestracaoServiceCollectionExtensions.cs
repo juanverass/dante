@@ -40,6 +40,9 @@ internal static class OrquestracaoServiceCollectionExtensions
         services.AddScoped<ISinteseDaCoordenacaoRepository, SinteseDaCoordenacaoRepository>();
         // Aprovações de ação protegida do gateway (AD-72, #311).
         services.AddScoped<IAprovacaoDeAcaoRepository, AprovacaoDeAcaoRepository>();
+        // Esteira (AD-97, #369): autorizações prévias por projeto e Issues assumidas.
+        services.AddScoped<IAutorizacaoPreviaRepository, AutorizacaoPreviaRepository>();
+        services.AddScoped<IIssueDaEsteiraRepository, IssueDaEsteiraRepository>();
         services.AddScoped<IUnitOfWorkDaOrquestracao, UnitOfWorkDaOrquestracao>();
         // Cadastro de agentes (AD-68): mesmo contexto e mesma unidade de trabalho do ledger.
         services.AddScoped<IAgenteRepository, AgenteRepository>();

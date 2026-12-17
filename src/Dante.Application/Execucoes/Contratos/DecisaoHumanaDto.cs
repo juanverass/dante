@@ -9,7 +9,10 @@ public enum TipoDeDecisaoHumana
 
 // Decisão da pessoa no gate. Aprovar e corrigir exigem o hash do artefato exibido (ao menos 12 caracteres); corrigir
 // exige a instrução; recusar aceita um motivo opcional.
-public sealed record DecisaoHumanaDto(TipoDeDecisaoHumana Tipo, string? HashConfirmado = null, string? Texto = null);
+// PorAutorizacaoPrevia (#369, AD-97): a esteira decide em nome do dono, só aprovar ou corrigir, só numa execução iniciada por
+// uma autorização vigente que concede AutorizacaoPrevia.DecidirArtefato. A autorização fica no evento da decisão.
+public sealed record DecisaoHumanaDto(TipoDeDecisaoHumana Tipo, string? HashConfirmado = null, string? Texto = null,
+    bool PorAutorizacaoPrevia = false);
 
 public enum ResultadoDaDecisao
 {

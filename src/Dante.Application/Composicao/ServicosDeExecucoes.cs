@@ -45,6 +45,9 @@ internal static class ServicosDeExecucoes
             Dante.Application.Execucoes.GatewayDeFerramentas>();
         services.TryAddScoped<Dante.Application.Execucoes.IAprovacoesDeAcaoAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.AprovacoesDeAcaoAppService>(provider));
+        // Autorizações prévias por projeto (AD-97, #369): propor, confirmar pelo hash, pausar e revogar.
+        services.TryAddScoped<Dante.Application.Execucoes.IAutorizacoesPreviasAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.AutorizacoesPreviasAppService>(provider));
         // Entrega do artefato aprovado do roteiro (#311, PR 3), primeiro consumidor do gateway: depende do Git fechado
         // (ICommitDeWorktree) composto com a fila e da identidade configurada pelo host (OpcoesDaEntrega).
         services.TryAddScoped<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>(provider =>

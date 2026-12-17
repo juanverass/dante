@@ -80,17 +80,54 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
     {
         var refspec = $"{commit}:refs/heads/{CodigoDaBranch(branch)}";
         var inicio = Processo(repositorioTemporario,
-        [
-            "-c", "protocol.allow=never", "-c", $"protocol.{transporte.Protocolo}.allow=always",
-            "-c", "http.followRedirects=false", "-c", "credential.helper=", "-c", "core.askPass=",
-            "-c", "push.recurseSubmodules=no",
-            "push", "--porcelain", "--no-verify", transporte.Url(repositorio.NomeCompleto), refspec
-        ]);
+            [.. TransporteFechado(transporte.Protocolo), "-c", "push.recurseSubmodules=no",
+                "push", "--porcelain", "--no-verify", transporte.Url(repositorio.NomeCompleto), refspec]);
+        Autenticar(inicio, token);
+        return inicio;
+    }
+
+    private static string[] TransporteFechado(string protocolo) =>
+        ["-c", "protocol.allow=never", "-c", $"protocol.{protocolo}.allow=always", "-c", "http.followRedirects=false",
+            "-c", "credential.helper=", "-c", "core.askPass="];
+
+    private static void Autenticar(ProcessStartInfo inicio, string token)
+    {
         inicio.Environment["GIT_CONFIG_COUNT"] = "1";
         inicio.Environment["GIT_CONFIG_KEY_0"] = $"http.{OrigemDoGitHub}.extraheader";
         inicio.Environment["GIT_CONFIG_VALUE_0"] = "AUTHORIZATION: basic " +
             Convert.ToBase64String(Encoding.ASCII.GetBytes("x-access-token:" + token));
-        return inicio;
+    }
+
+    // ---- base da esteira (#369, AD-97) ----
+
+    internal async Task<bool> TemCommitAsync(RepositorioDeCodigo repositorio, string sha, CancellationToken cancellationToken)
+    {
+        if (!Sha1().IsMatch(sha)) throw new InvalidOperationException("A base não é um SHA-1 completo.");
+        await using var area = await AbrirAsync(repositorio, cancellationToken);
+        return await ConsultarAsync(area, cancellationToken, "cat-file", "-t", sha) == "commit";
+    }
+
+    // Em dois passos, para a credencial nunca encontrar a configuração do repositório de trabalho: o bare temporário busca o
+    // commit na rede, com o token só no ambiente do processo; depois o repositório cadastrado o recebe do bare, sem token e só
+    // por caminho local. Grava objetos e refs/dante/base/<sha>; HEAD, branches, index e arquivos ficam como estavam.
+    internal async Task BuscarBaseAsync(RepositorioDeCodigo repositorio, string sha, string token,
+        CancellationToken cancellationToken)
+    {
+        if (!Sha1().IsMatch(sha)) throw new InvalidOperationException("A base não é um SHA-1 completo.");
+        if (string.IsNullOrEmpty(token) || token.Any(c => c <= ' ' || c > '~'))
+            throw new InvalidOperationException("Credencial inválida para buscar a base.");
+        await using var area = await AbrirAsync(repositorio, cancellationToken);
+        var referencia = $"{sha}:refs/dante/base/{sha}";
+        var rede = Processo(area.Repositorio, [.. TransporteFechado(transporte.Protocolo), "fetch", "--quiet", "--no-tags",
+            "--no-write-fetch-head", "--no-recurse-submodules", transporte.Url(repositorio.NomeCompleto), referencia]);
+        Autenticar(rede, token);
+        if ((await RodarAsync(rede, limiteDoPush, cancellationToken)).Codigo != 0)
+            throw new InvalidOperationException($"O commit {sha[..12]} não pôde ser buscado no GitHub.");
+        var local = Processo(area.GitDirComum, [.. TransporteFechado("file"), "fetch", "--quiet", "--no-tags",
+            "--no-write-fetch-head", "--no-recurse-submodules", "file://" + area.Repositorio, referencia]);
+        if ((await RodarAsync(local, limiteDoPush, cancellationToken)).Codigo != 0 ||
+            await ConsultarAsync(area, cancellationToken, "cat-file", "-t", sha) != "commit")
+            throw new InvalidOperationException($"O commit {sha[..12]} não ficou disponível no repositório local.");
     }
 
     // ---- inspeção ----
@@ -283,6 +320,8 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
             ["rev-list", "--reverse", var r] => Intervalo().IsMatch(r),
             ["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", var de, var para] =>
                 Pai().IsMatch(de) && Sha1().IsMatch(para),
+            ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", _, var refspec] =>
+                RefspecDaBase().Match(refspec) is { Success: true } base_ && base_.Groups[1].Value == base_.Groups[2].Value,
             ["push", "--porcelain", "--no-verify", _, var refspec] =>
                 Refspec().IsMatch(refspec) && !refspec.StartsWith('+'),
             _ => false
@@ -379,6 +418,9 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
 
     [GeneratedRegex("^[0-9a-f]{40}:refs/heads/dante/[A-Za-z0-9][A-Za-z0-9._/-]*$", RegexOptions.CultureInvariant)]
     private static partial Regex Refspec();
+
+    [GeneratedRegex("^([0-9a-f]{40}):refs/dante/base/([0-9a-f]{40})$", RegexOptions.CultureInvariant)]
+    private static partial Regex RefspecDaBase();
 
     [GeneratedRegex("^dante/[A-Za-z0-9][A-Za-z0-9._/-]{0,193}$", RegexOptions.CultureInvariant)]
     private static partial Regex BranchDoDante();

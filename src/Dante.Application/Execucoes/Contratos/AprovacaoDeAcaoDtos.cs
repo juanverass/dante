@@ -37,7 +37,9 @@ public sealed record AprovacaoDeAcaoDto(
     DateTimeOffset? DecididaEm,
     string? Motivo,
     string? Resultado,
-    IReadOnlyList<ParametroExibidoDto> Parametros)
+    IReadOnlyList<ParametroExibidoDto> Parametros,
+    // Aprovada em nome do dono por esta autorização prévia (#369); nula quando ele decidiu o pedido.
+    Guid? IdAutorizacaoPrevia = null)
 {
     public const int TamanhoDoHashCurto = 12;
 

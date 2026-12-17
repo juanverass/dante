@@ -5179,3 +5179,46 @@ Consequências:
 Código: `Dante.Application/Execucoes/{ControleDeContas, ContaIndisponivelException, RoteirosAppService}.cs`,
 `Dante.Application/Uso/LeitorDeCotaCompartilhado.cs`, `Dante.Worker/Execucoes/{ExecutorDeRoteirosDaFila, ProcessadorDaFila}.cs`,
 `Dante.Worker/WorkerComposition.cs`. Testes: `ControleDeContasTests`, `RoteiroPelaFilaEndToEndTests.Paralelo`.
+
+## AD-97 — Autorização prévia por projeto, respondida dentro do gateway, e base congelada pelo claim (#369)
+
+Status: **vigente como código, sem ativação**. Complementa a AD-72 (gateway), a AD-82 (mutações) e a AD-80 (seleção). Refina a
+AD-91: a autorização humana verificável da execução continua sendo a aprovação do claim, agora também por uma autorização prévia
+confirmada por hash. Migration `AutorizacoesPrevias`, não aplicada em banco real.
+
+Contexto: cada Issue pede do dono cinco aprovações por hash mais a decisão do artefato. A execução contínua precisa que ele
+decida uma vez, com limites, sem enfraquecer o que o gateway confere.
+
+Decisão:
+* **`AutorizacaoPrevia` responde só à pergunta "aprova este pedido?"**, em nome do dono. Pedido, payload canônico, hash, releitura
+  dos fatos, execução única e desfecho `Incerto` continuam iguais. A aprovação grava `id_autorizacao_previa`; a decisão do
+  artefato grava a autorização no evento.
+* **Conteúdo fechado e imutável, confirmado por hash:** um repositório, o hash da política da esteira, até 4 grupos com o hash da
+  versão, ações de uma lista fechada, até 100 Issues (ou só as listadas), até 16 ao mesmo tempo, até 30 dias. Mudar é propor outra.
+  Um projeto tem uma autorização em vigor por vez.
+* **Merge não existe** no catálogo nem na lista. O comentário de revisão também fica de fora, porque leva texto livre.
+* **`IssueDaEsteira`** liga a execução à autorização, na mesma transação que cria o roteiro. Uma Issue entra uma vez por
+  autorização: falha nunca vira repetição automática.
+* **Pausar ou revogar vale na hora:** o que ela aprovou e ainda não começou é cancelado na execução.
+* **O banco confere de novo**, por triggers: transições, imutabilidade, limite e paralelismo com a autorização travada, e a
+  cobertura da ação tanto na aprovação quanto no início da execução.
+* **Base congelada pelo claim.** A worktree parte do `base_sha` do claim executado, e não do HEAD do checkout. Se o commit faltar, o
+  host o busca com o token de leitura: a rede só é usada por um repositório temporário, e o cadastrado recebe os objetos por
+  caminho local, em `refs/dante/base/<sha>`. A publicação usa a mesma base, então um merge no meio do caminho não invalida as
+  outras execuções.
+* **Prioridades** (`prioridades`, opcional na política): labels em ordem. Só ordenam candidatas já elegíveis; depois vale o número.
+
+Alternativas descartadas:
+- dar política `Nunca` às ações: tiraria pedido, hash e trilha;
+- aprovar por script com a identidade do dono: indistinguível de uma decisão dele, sem limite nem revogação;
+- guardar a autorização em arquivo do host: sem contagem transacional nem vínculo com a execução.
+
+Consequências:
+- o hash do grupo não inclui a versão dos agentes: uma versão nova de agente, que é ato do dono no cadastro, vale para as próximas
+  execuções, e cada execução a congela no snapshot;
+- uma PR pode ficar atrás da branch padrão; atualizá-la é parte do merge humano.
+
+Código: `Dante.Domain/Execucoes/{AutorizacaoPrevia, IssueDaEsteira, AprovacaoDeAcao}.cs`,
+`Dante.Application/Execucoes/{AutorizacoesPreviasAppService, AprovacoesDeAcaoAppService, RoteirosAppService}.cs`,
+`Dante.Infrastructure/IntegracaoDeCodigo/{BaseDoRepositorioGitHub, PublicacaoDeBranchesGit}.cs`. Testes:
+`AutorizacaoPreviaDominioTests`, `MutacoesDeCodigoPostgreSqlTests.AutorizacaoPrevia`.

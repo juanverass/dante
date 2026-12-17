@@ -45,7 +45,14 @@ public sealed class MutacoesDeCodigoAppService(
         var execucao = await ExecucaoDoDonoAsync(dono, idExecucao, cancellationToken);
         var nome = CodigoValidator.ExigirBranchDoDante(branch);
         var (repositorio, baseLida) = await RepositorioAsync(alias, cancellationToken);
-        var (parametros, _) = await FatosDaPublicacaoAsync(repositorio, baseLida.BranchPadrao, baseLida.ShaDaBranchPadrao,
+        // A base é a que o claim desta execução congelou (#369, AD-97): era a ponta da branch padrão, lida no provedor. Outra PR
+        // mesclada depois não impede a publicação; atualizar a branch, se preciso, é da PR. Sem claim, a ponta de agora.
+        var claim = (await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken)).SingleOrDefault(a =>
+            a.Acao == CatalogoDeAcoes.ReivindicarIssue.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
+            a.Alvo == repositorio.Alias && PayloadDaAcao.Parametro(a.Payload, "issue") == Numero(issue) &&
+            PayloadDaAcao.Parametro(a.Payload, "repositorio_id") == Numero(repositorio.IdNoProvedor!.Value));
+        var (parametros, _) = await FatosDaPublicacaoAsync(repositorio, baseLida.BranchPadrao,
+            claim is null ? baseLida.ShaDaBranchPadrao : PayloadDaAcao.Parametro(claim.Payload, "base_sha") ?? baseLida.ShaDaBranchPadrao,
             issue, nome, cancellationToken);
         return await PedirAsync(dono, execucao, CatalogoDeAcoes.PublicarBranch, repositorio, parametros, cancellationToken);
     }

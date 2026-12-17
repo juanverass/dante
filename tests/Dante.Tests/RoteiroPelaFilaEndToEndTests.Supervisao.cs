@@ -55,7 +55,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             var capacidades = MutacoesDeCodigoAppService.Capacidades(acao);
             var parametros = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string>
             {
-                ["adicionar"] = "status:in-progress", ["base_branch"] = "main", ["base_sha"] = new('b', 40),
+                ["adicionar"] = "status:in-progress", ["base_branch"] = "main", ["base_sha"] = RepositorioGitDeTeste.Git(a.Primeiro, "rev-parse", "HEAD"),
                 ["comentario"] = "claim", ["issue"] = "385", ["issue_id"] = "1", ["politica_hash"] = new('c', 64),
                 ["politica_versao"] = "1", ["remover"] = "status:ready", ["repositorio_id"] = "1"
             });

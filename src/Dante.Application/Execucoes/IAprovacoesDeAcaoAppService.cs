@@ -25,6 +25,10 @@ public interface IAprovacoesDeAcaoAppService
     Task<DecisaoDeAcaoDto> AprovarAsync(ProprietarioDaExecucao decisor, Guid id, string? hashConfirmado,
         CancellationToken cancellationToken = default);
 
+    // Aprova o pedido em nome do dono pela autorização prévia que iniciou a execução (#369, AD-97). Só a esteira chama. Fora do
+    // que a autorização cobre, ou sem vínculo: InvalidOperationException, e o pedido continua pendente para o dono.
+    Task<DecisaoDeAcaoDto> AprovarPorAutorizacaoPreviaAsync(Guid id, CancellationToken cancellationToken = default);
+
     Task<DecisaoDeAcaoDto> RecusarAsync(ProprietarioDaExecucao decisor, Guid id, string? motivo,
         CancellationToken cancellationToken = default);
 

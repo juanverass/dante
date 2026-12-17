@@ -1619,3 +1619,10 @@ revisão Codex que esbarra no limite recomeça quando a conta volta. Um grupo po
 retomada pela continuidade. Várias escritas simultâneas exigem `ParalelismoAutorizado` e contenção estrita. Nada foi ativado no
 homelab. Evidência viva em 17/12/2026, Claude Code 2.1.351 com assinatura Max: escrita só na worktree sob o sandbox de SO e leitura
 de cota real.
+
+### Autorização prévia por projeto (#369, AD-97)
+
+O dono pode confirmar, por hash, uma autorização com repositório, política, grupos, ações, número de Issues, paralelismo e prazo
+(`dante supervisionar autorizacao-*`). Dentro dela, o gateway da AD-72 aprova em nome dele; fora dela, o pedido continua pendente. O
+merge não é autorizável. A worktree e a publicação partem do commit congelado pelo claim, buscado pelo host quando falta no
+checkout. A política da esteira aceita `prioridades`. Migration `AutorizacoesPrevias` não aplicada em banco real.

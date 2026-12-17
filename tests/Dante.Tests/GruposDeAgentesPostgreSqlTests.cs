@@ -209,7 +209,7 @@ public sealed class GruposDeAgentesPostgreSqlTests
             // As 4 funções dos grupos, as 3 do gate, a dos vereditos (#308), as 3 das delegações (#309), as 8 da
             // coordenação, a da síntese (#310), a das aprovações de ação (#311) e a dos checkpoints de continuidade (#344):
             // migrations seguintes, desfeitas junto.
-            Assert.Equal(funcoesAntes - 22, await Escalar(banco,
+            Assert.Equal(funcoesAntes - 25, await Escalar(banco,
                 "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'orquestracao'"));
             Assert.Equal(0L, await Escalar(banco,
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'orquestracao' AND table_name LIKE '%grupo%'"));

@@ -5,7 +5,7 @@ namespace Dante.Application.IntegracaoDeCodigo;
 // 2. identidade de código do alias (cadastro + única conexão), conferida contra o repositório da política;
 // 3. repositório no provedor: ID confirmado e SHA atual da branch padrão (a base de origem, nunca o checkout local);
 // 4. Issues abertas com as labels exigidas; lista incompleta encerra como Incompleta, sem avaliar;
-// 5. cada Issue nomeada, em ordem crescente de número, é relida sozinha (a lista só nomeia) e passa pelos gates:
+// 5. cada Issue nomeada, por prioridade da política e depois por número crescente, é relida sozinha (a lista só nomeia) e passa pelos gates:
 //    labels, dependências declaradas, autorização humana pelo histórico de labels e dependências concluídas.
 //
 // Qualquer falha do provedor encerra a seleção inteira como Falhou (exceto NaoEncontrado de um item, que é fato sobre
@@ -28,7 +28,9 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
                     Mensagem = "A lista de Issues passou do limite de leitura; nenhuma Issue foi avaliada."
                 };
 
-            return await AvaliarAsync(normalizado, politica, baseLida, Nomeadas(confirmado, lista), cancellationToken);
+            // Prioridade da política, depois número (#369). A ordem vem da lista, e a Issue relida passa pelos mesmos gates.
+            var ordenadas = Nomeadas(confirmado, lista).OrderBy(i => politica.OrdemDe(i.Labels)).ThenBy(i => i.Numero).ToArray();
+            return await AvaliarAsync(normalizado, politica, baseLida, ordenadas, cancellationToken);
         }, cancellationToken);
 
     public Task<SelecaoDeCandidatasDto> ReavaliarAsync(string alias, int numero, CancellationToken cancellationToken = default) =>

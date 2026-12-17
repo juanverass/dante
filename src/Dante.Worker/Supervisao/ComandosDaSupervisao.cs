@@ -23,7 +23,7 @@ internal sealed class ComandosDaSupervisao(
 
     internal async Task<RespostaDaSupervisao> AtenderAsync(uint uid, PedidoDaSupervisao pedido, CancellationToken token)
     {
-        if (pedido.Versao != ProtocoloDaSupervisao.Versao || pedido.Argumentos is not { Length: >= 1 and <= 7 } args ||
+        if (pedido.Versao != ProtocoloDaSupervisao.Versao || pedido.Argumentos is not { Length: >= 1 and <= 8 } args ||
             args.Any(valor => string.IsNullOrWhiteSpace(valor) || valor.Contains('\0')))
             return Recusar("Comando local inválido.", 2);
 
@@ -73,6 +73,19 @@ internal sealed class ComandosDaSupervisao(
                 await DecidirAcaoAsync(servicos, dono, Id(id), null, token),
             "executar" when cauda is [var id] =>
                 await ExecutarAcaoAsync(servicos, dono, Id(id), token),
+            "autorizacoes" when cauda is [] => Ok(await Autorizacoes(servicos).ListarAsync(dono, token)),
+            "autorizacao-propor" when cauda is [var repo, var grupos, var paralelismo, var maximo, var dias, var acoes, .. var issues] &&
+                issues.Length <= 1 => Ok(await Autorizacoes(servicos).ProporAsync(dono, new(Alias(repo), Lista(grupos),
+                    acoes == "todas" ? AutorizacaoPrevia.AcoesAutorizaveis : Lista(acoes), Numero(paralelismo), Numero(maximo),
+                    TimeSpan.FromDays(Numero(dias)), issues is [var lista] ? Lista(lista).Select(Numero).ToArray() : null), token)),
+            "autorizacao-confirmar" when cauda is [var id, var hash] =>
+                Autorizacao(await Autorizacoes(servicos).ConfirmarAsync(dono, Id(id), Hash(hash), token)),
+            "autorizacao-pausar" when cauda is [var id] =>
+                Autorizacao(await Autorizacoes(servicos).PausarAsync(dono, Id(id), null, token)),
+            "autorizacao-retomar" when cauda is [var id] =>
+                Autorizacao(await Autorizacoes(servicos).RetomarAsync(dono, Id(id), token)),
+            "autorizacao-revogar" when cauda is [var id] =>
+                Autorizacao(await Autorizacoes(servicos).RevogarAsync(dono, Id(id), null, token)),
             "ci" when cauda is [var repo, var pr, var sha] =>
                 await CiAsync(servicos, uid, Alias(repo), Numero(pr), Hash(sha, completo: true), token),
             _ => Recusar("Comando ou argumentos inválidos. Consulte dante supervisionar --help.", 2)
@@ -318,6 +331,15 @@ internal sealed class ComandosDaSupervisao(
         return documento.RootElement.TryGetProperty("aprovacao", out var valor) && valor.TryGetGuid(out var id)
             ? id : null;
     }
+
+    private static IAutorizacoesPreviasAppService Autorizacoes(IServiceProvider servicos) =>
+        servicos.GetRequiredService<IAutorizacoesPreviasAppService>();
+
+    private static RespostaDaSupervisao Autorizacao(AutorizacaoPreviaDto? autorizacao) =>
+        autorizacao is null ? Recusar("Autorização não encontrada.") : Ok(autorizacao);
+
+    private static string[] Lista(string texto) =>
+        texto.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     private static string Prefixo(ProprietarioDaExecucao dono, string alias, int issue) =>
         FormattableString.Invariant($"{dono.Autor}:{alias}:{issue}:");

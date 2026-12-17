@@ -30,7 +30,7 @@ public sealed partial class GerenciadorDeWorktreesGit(
     private readonly TimeSpan limite = limite ?? TimeSpan.FromSeconds(30);
 
     public async Task<WorktreePlanejada> PlanejarAsync(RepositorioCadastrado repositorio, long numeroDaExecucao,
-        string handle, CancellationToken cancellationToken = default)
+        string handle, CancellationToken cancellationToken = default, string? shaBase = null)
     {
         ArgumentNullException.ThrowIfNull(repositorio);
         if (numeroDaExecucao < 1) throw new WorktreeInvalidaException("Número de execução inválido.");
@@ -41,9 +41,11 @@ public sealed partial class GerenciadorDeWorktreesGit(
         var raizGit = await ConsultarAsync(checkout, cancellationToken, "rev-parse", "--show-toplevel");
         if (raizGit is null || Canonico(raizGit, "raiz Git") != checkout)
             throw new WorktreeInvalidaException($"{repositorio.Alias} não é a raiz de um repositório Git.");
-        var sha = await ConsultarAsync(checkout, cancellationToken, "rev-parse", "--verify", "--quiet", "HEAD^{commit}");
-        if (sha is not { Length: 40 } || !sha.All(Uri.IsHexDigit))
-            throw new WorktreeInvalidaException($"{repositorio.Alias} não tem commit em HEAD para servir de base.");
+        if (shaBase is not null && (shaBase.Length != 40 || !shaBase.All(char.IsAsciiHexDigitLower)))
+            throw new WorktreeInvalidaException("A base informada não é um SHA completo.");
+        var sha = await ConsultarAsync(checkout, cancellationToken, "rev-parse", "--verify", "--quiet", $"{shaBase ?? "HEAD"}^{{commit}}");
+        if (sha is not { Length: 40 } || !sha.All(Uri.IsHexDigit) || (shaBase is not null && sha != shaBase))
+            throw new WorktreeInvalidaException($"{repositorio.Alias} não tem o commit {shaBase?[..12] ?? "HEAD"} para servir de base.");
         var branch = $"dante/{handle}/e{numeroDaExecucao}";
         if (await ConsultarAsync(checkout, cancellationToken, "check-ref-format", "--branch", branch) is null)
             throw new WorktreeInvalidaException("Nome de branch inválido para a worktree.");

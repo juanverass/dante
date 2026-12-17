@@ -441,7 +441,7 @@ public sealed class GateDoRoteiroPostgreSqlTests : IDisposable
         await contexto.GetService<IMigrator>().MigrateAsync("20261117200148_GruposDeAgentes");
         // As 3 funções do gate, a dos vereditos, as 3 das delegações (#309), as 8 da coordenação, a da síntese (#310) e a
         // das aprovações de ação (#311) e a dos checkpoints de continuidade (#344): migrations seguintes, desfeitas junto.
-        Assert.Equal(antes - 18, await Escalar(banco, funcoes));
+        Assert.Equal(antes - 21, await Escalar(banco, funcoes));
         Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'orquestracao' " +
             "AND table_name IN ('roteiros_da_execucao', 'participantes_da_execucao', 'pedidos_de_aprovacao')"));
         await contexto.Database.MigrateAsync();
@@ -482,7 +482,7 @@ public sealed class GateDoRoteiroPostgreSqlTests : IDisposable
         }
 
         public Task<WorktreePlanejada> PlanejarAsync(RepositorioCadastrado repositorio, long numeroDaExecucao, string handle,
-            CancellationToken cancellationToken = default) => inner.PlanejarAsync(repositorio, numeroDaExecucao, handle, cancellationToken);
+            CancellationToken cancellationToken = default, string? shaBase = null) => inner.PlanejarAsync(repositorio, numeroDaExecucao, handle, cancellationToken, shaBase);
         public Task CriarOuAdotarAsync(WorktreePlanejada worktree, CancellationToken cancellationToken = default) =>
             inner.CriarOuAdotarAsync(worktree, cancellationToken);
         public Task ValidarAsync(WorktreePlanejada worktree, CancellationToken cancellationToken = default) =>
