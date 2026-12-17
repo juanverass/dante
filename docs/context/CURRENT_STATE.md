@@ -350,7 +350,8 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   exposição do host, a esteira como solicitante, CI de PR automático e merge automatizado seguem pendentes.
 
 - **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
-  somente leitura (#237) em revisão; correlação PR/commit e consulta pelo Telegram (#238) é o próximo.
+  somente leitura (#237) e correlação PR/commit com consulta pelo Telegram (#238, AD-77) integrados. Próximos: diagnóstico
+  (#239) e correção supervisionada (#240).
 
 Para saber quem está trabalhando em qual Issue, consulte os comentários de turno na
 própria Issue.
