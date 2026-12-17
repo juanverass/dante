@@ -1,6 +1,6 @@
 #!/usr/bin/bash
-# Com rede e sem privilégios: congela num diretório do host o que a validação em sandbox usa sem rede (pacotes NuGet e
-# PostgreSQL 17 com pgvector) e escreve a validação do projeto (AD-98). Rode de novo, com outro destino, quando o projeto mudar
+# Com rede e sem privilégios: congela num diretório do host o que a validação em sandbox usa sem rede (pacotes NuGet,
+# dotnet-ef e PostgreSQL 17 com pgvector) e escreve a validação do projeto (AD-98). Rode de novo, com outro destino, quando o projeto mudar
 # de pacotes.
 #
 #   preparar-base.sh <@alias> <checkout> <solução> <variável-de-conexão> <destino-novo> <diretório-das-políticas>
@@ -22,6 +22,15 @@ trap 'rm -rf -- "$t"' EXIT
 git clone --quiet --no-hardlinks "$repo" "$t/fonte"
 dotnet restore "$t/fonte/$solucao" -m:1 --packages "$t/nuget" -p:NuGetAudit=false -v quiet
 rm -rf -- "$t/fonte"
+# dotnet-ef da mesma versão do EF do projeto, no cache de pacotes: o implementador gera migrations sem rede.
+if [[ -d $t/nuget/microsoft.entityframeworkcore.design ]]; then
+    ef=$(ls -v "$t/nuget/microsoft.entityframeworkcore.design" | tail -1)
+    mkdir "$t/ferramenta"
+    printf '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><PackageDownload Include="dotnet-ef" Version="[%s]" /></ItemGroup></Project>\n' "$ef" > "$t/ferramenta/ferramenta.csproj"
+    dotnet restore "$t/ferramenta/ferramenta.csproj" -m:1 --packages "$t/nuget" -p:NuGetAudit=false -v quiet
+    rm -rf -- "$t/ferramenta"
+    [[ -n $(find "$t/nuget/dotnet-ef/$ef/tools" -name dotnet-ef.dll) ]] || { echo "dotnet-ef $ef não ficou na base." >&2; exit 1; }
+fi
 mkdir "$t/vazio" "$t/deb" "$t/pg"
 (cd "$t/deb" && apt-get download -q 'postgresql-17=17.12-1.pgdg26.04+1' 'postgresql-17-pgvector=0.8.7-2.pgdg26.04+1' > /dev/null)
 for deb in "$t"/deb/*.deb; do dpkg-deb -x "$deb" "$t/pg"; done
