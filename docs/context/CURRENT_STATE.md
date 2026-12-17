@@ -1603,3 +1603,10 @@ e acessível à conta dedicada autorizada. A CLI consulta o plano, prepara e lib
 o roteiro após claim executado, acompanha a revisão, decide o artefato, solicita,
 aprova e executa ações individuais no gateway e confere o CI no head informado.
 O piloto #385 depende de revisão, credenciais dedicadas e autorização da janela.
+
+### Revisão sem veredito (#369, AD-95)
+
+A revisão confinada usa o modo padrão do Codex, com o mesmo sandbox. Uma revisão que termina sem veredito grava o evento
+`RevisaoSemVeredito`, só com hash, causa e contagens. O dono pode refazer apenas essa revisão com
+`dante supervisionar revisao-refazer <E…> <hash-completo>`, no máximo duas vezes por execução, sobre o conteúdo com esse
+hash. As demais falhas continuam terminais. Sem migration.

@@ -197,6 +197,18 @@ public sealed class Execucao : EntidadeBase
         EncerradaEm = quando;
     }
 
+    // Única saída de Falhou (#369, AD-95): um Roteiro cuja revisão terminou sem veredito volta à fila só para refazer a
+    // revisão, por decisão do dono vinculada ao hash do artefato. Quem chama já conferiu a etapa, o limite e a worktree.
+    // Não entra em Transicoes: para todo o resto, Falhou continua final. O erro fica na etapa que falhou e nos eventos.
+    public void ReabrirParaRevisao()
+    {
+        if (Tipo != TipoDeExecucao.Roteiro || Estado != EstadoDaExecucao.Falhou) throw Invalida(EstadoDaExecucao.Pendente);
+        Estado = EstadoDaExecucao.Pendente;
+        Motivo = null;
+        Erro = null;
+        EncerradaEm = null;
+    }
+
     public void Cancelar(string? motivo, DateTimeOffset quando)
     {
         Transitar(EstadoDaExecucao.Cancelada, TextoOpcional(motivo));

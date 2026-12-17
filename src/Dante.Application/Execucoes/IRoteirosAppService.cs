@@ -69,6 +69,19 @@ public interface IRoteirosAppService
     Task<ResultadoDaDecisaoDto> RevisarNovamenteAsync(ProprietarioDaExecucao proprietario, string codigo,
         CancellationToken cancellationToken = default);
 
+    // Refaz só a revisão de um roteiro que falhou porque o revisor não registrou veredito (#369, AD-95), por decisão do
+    // dono vinculada ao hash completo do artefato. Na mesma execução e na mesma rodada, uma etapa de revisão nova, com
+    // sessão nova; a que falhou fica como está. Só com a etapa falha sendo a última e por esse motivo exato, a worktree no
+    // host, sem commits além da base, e o conteúdo com esse hash antes e depois de gravar. No máximo
+    // RoteirosAppService.MaximoDeRevisoesRefeitas por execução; repetir o pedido em curso devolve o mesmo resultado. Não
+    // registra veredito nem aprova nada. Hash malformado: ArgumentException; recusa: InvalidOperationException.
+    Task<ResultadoDaDecisaoDto> RefazerRevisaoAsync(ProprietarioDaExecucao proprietario, string codigo, string hashDoArtefato,
+        CancellationToken cancellationToken = default);
+
+    // Antes de abrir a sessão do revisor: se a etapa é uma revisão refeita, o motivo para não começar quando a worktree não
+    // é mais a autorizada. Nulo quando confere ou quando a etapa não é refeita.
+    Task<string?> RecusaDaRevisaoRefeitaAsync(Guid idEtapa, string hashAtual, CancellationToken cancellationToken = default);
+
     // Objetivo sanitizado novo para uma execução que o aguarda; recusado se a redação também o alterar.
     Task<bool> SubstituirObjetivoAsync(ProprietarioDaExecucao proprietario, string codigo, string objetivo,
         CancellationToken cancellationToken = default);

@@ -401,10 +401,12 @@ public sealed class CodexSessionDriver(
         string? currentModel;
         TaskCompletionSource? confirmation;
         IReadOnlyList<string> roots;
+        bool revisao;
         lock (gate)
         {
             thread = RequireThread();
             roots = writableRoots;
+            revisao = revisaoConfinada;
             current = pendingProfile ?? profile;
             confirmation = pendingProfile is null ? null : new(TaskCreationOptions.RunContinuationsAsynchronously);
             modeConfirmation = confirmation;
@@ -428,9 +430,13 @@ public sealed class CodexSessionDriver(
         if (current == AgentPermissionProfile.Plan || confirmation is not null)
         {
             // The plan collaboration mode needs the model explicitly; thread/start reported it.
+            // The confined review (#369) runs in the default mode: the plan mode tells the model, above anything the user
+            // asks, not to act, and registering the verdict is an action. Nothing is relaxed: the review never relied on
+            // this mode. Its limits are the permission profile, the closed shell environment and the approval policy,
+            // confirmed before the thread got its first turn (StartAsync), and ChangeModeAsync refuses it.
             parameters["collaborationMode"] = new JsonObject
             {
-                ["mode"] = current == AgentPermissionProfile.Plan ? "plan" : "default",
+                ["mode"] = current == AgentPermissionProfile.Plan && !revisao ? "plan" : "default",
                 ["settings"] = new JsonObject { ["model"] = currentModel, ["developer_instructions"] = null }
             };
         }

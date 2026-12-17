@@ -1,3 +1,4 @@
+using Dante.Worker.Coordenacao;
 using Dante.Worker.Sessions;
 
 namespace Dante.Worker.Execucoes;
@@ -26,6 +27,13 @@ public sealed class ObservadorDoRoteiro(SessionRegistry sessoes, long idDoDono) 
 
     public int AprovacoesNegadas { get; private set; }
 
+    // Contagens para o diagnóstico de uma revisão sem veredito (#369): nunca o conteúdo.
+    public int Turnos { get; private set; }
+    public int Comandos { get; private set; }
+    public int EntregasIniciadas { get; private set; }
+    public int ConsultasIniciadas { get; private set; }
+    public int OutrasFerramentas { get; private set; }
+
     // Antes de enviar o próximo turno: a espera seguinte é dele.
     public void ProximoTurno()
     {
@@ -33,6 +41,7 @@ public sealed class ObservadorDoRoteiro(SessionRegistry sessoes, long idDoDono) 
         {
             if (turno.Task.IsCompleted) turno = Novo();
             ultimaMensagem = null;
+            Turnos++;
         }
     }
 
@@ -42,6 +51,16 @@ public sealed class ObservadorDoRoteiro(SessionRegistry sessoes, long idDoDono) 
         {
             case MessageCompletedEvent mensagem when !string.IsNullOrWhiteSpace(mensagem.Text):
                 lock (gate) ultimaMensagem = mensagem.Text;
+                break;
+            case ToolStartedEvent ferramenta:
+                lock (gate)
+                {
+                    if (ferramenta.Kind == AgentToolKind.Command) Comandos++;
+                    else if (ferramenta.Server != ServidorMcpDeCoordenacao.Nome) OutrasFerramentas++;
+                    else if (ferramenta.ToolName == ServidorMcpDeCoordenacao.EntregarResultado) EntregasIniciadas++;
+                    else if (ferramenta.ToolName == ServidorMcpDeCoordenacao.EstadoDaExecucao) ConsultasIniciadas++;
+                    else OutrasFerramentas++;
+                }
                 break;
             case ApprovalRequestedEvent aprovacao:
                 AprovacoesNegadas++;

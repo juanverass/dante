@@ -488,7 +488,9 @@ Somente após a autorização específica, inicie o Worker na janela homologada.
    `artefato-aprovar <E…> <hash-do-artefato>`,
    `artefato-corrigir <E…> <hash-do-artefato> '<instrução>'` ou
    `artefato-recusar <E…>`. Se o artefato mudou, use `artefato-revisar <E…>`
-   para obter uma nova revisão dentro do mesmo roteiro.
+   para obter uma nova revisão dentro do mesmo roteiro. Se a execução falhou porque
+   o revisor não registrou veredito, use `revisao-refazer <E…> <hash-completo>`
+   ([quando usar](esteira-supervisionada.md#5-conferir-a-revisão-independente)).
 4. Solicite `entrega <E…>`, `publicar <E…> @dante 385 <branch>` e
    `pr <E…> @dante 385 <branch>`, nessa ordem. Aprove e execute cada pedido
    separadamente. Use a branch mostrada no estado do roteiro.

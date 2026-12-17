@@ -400,7 +400,19 @@ public sealed class ExecutorDeRoteirosDaFila(
         controle.UsarWorktrees(worktrees);
         var principal = worktrees.Single(w => w.Principal);
         var alteracoes = await gerenciador!.ResumirAlteracoesAsync(principal.Planejada, LimiteDoDiffNoPrompt, cancellationToken);
-        var escopoDaRevisao = new EscopoDaRevisaoDto(alvo.IdExecucao, roteiro.Codigo, alvo.IdEtapa, passo.Rodada, alteracoes.Hash);
+        // Revisão refeita (#369): só começa sobre o conteúdo que o dono autorizou, conferido antes de qualquer processo.
+        await using (var escopo = escopos.CreateAsyncScope())
+            if (await escopo.ServiceProvider.GetRequiredService<IRoteirosAppService>()
+                    .RecusaDaRevisaoRefeitaAsync(alvo.IdEtapa, alteracoes.Hash, cancellationToken) is { } recusa)
+            {
+                await FalharAsync(alvo, controle, roteiro, recusa);
+                return;
+            }
+        var canal = new RegistroDoCanalDaRevisao();
+        var escopoDaRevisao = new EscopoDaRevisaoDto(alvo.IdExecucao, roteiro.Codigo, alvo.IdEtapa, passo.Rodada, alteracoes.Hash)
+        {
+            Canal = canal
+        };
         var configuracao = versao.Configuracao;
         var pedido = new SessionStartRequest(roteiro.IdDoUsuarioNoCanal, configuracao.Driver,
             JobExecutionContext.Repository(principal.Alias, principal.Caminho), AmbienteMinimo, AgentPermissionProfile.Plan,
@@ -413,13 +425,14 @@ public sealed class ExecutorDeRoteirosDaFila(
                 CheckoutsDaEscrita = [principal.CaminhoDoRepositorio]
             });
         var anterior = await UltimoVereditoAsync(roteiro, cancellationToken);
+        ObservadorDoRoteiro? observado = null;
         var resultado = await TurnoAsync(alvo, controle, roteiro, pedido,
             PromptDeRevisao(roteiro, participante, objetivo, passo.Rodada, alteracoes, anterior),
             lembrete: async token => await VereditoAsync(alvo.IdEtapa, token) is null
                 ? "Você ainda não registrou o veredito. Registre agora com a ferramenta entregar_resultado do " +
                   "dante_coordenacao (aprovado, requer_correcoes com os itens, ou bloqueado); texto livre não conta."
                 : null,
-            cancellationToken);
+            cancellationToken, visto => observado = visto);
         if (resultado.EstadoFinal != EstadoDaEtapa.Concluida)
         {
             await ConcluirAsync(alvo, controle, roteiro, passo, new ConclusaoDoPassoDto(resultado));
@@ -428,8 +441,11 @@ public sealed class ExecutorDeRoteirosDaFila(
         var veredito = await VereditoAsync(alvo.IdEtapa, CancellationToken.None);
         if (veredito is null)
         {
+            var diagnostico = Diagnostico(alteracoes.Hash, passo.Rodada, canal, observado);
+            logger.LogWarning("Revisão de {Execucao} sem veredito: {Causa}, {Turnos} turno(s), {Entregas} entrega(s) tentada(s).",
+                alvo.Codigo, diagnostico.Causa, diagnostico.Turnos, diagnostico.EntregasTentadas);
             await ConcluirAsync(alvo, controle, roteiro, passo, new ConclusaoDoPassoDto(new ResultadoDaEtapaDto(
-                EstadoDaEtapa.Falhou, Erro: "O revisor terminou sem registrar o veredito pela ferramenta; nada é aprovado.")));
+                EstadoDaEtapa.Falhou, Erro: RoteirosAppService.ErroSemVeredito)) { Diagnostico = diagnostico });
             return;
         }
         // O artefato decidido é o revisado: a worktree não pode ter mudado durante a revisão somente leitura.
@@ -444,13 +460,29 @@ public sealed class ExecutorDeRoteirosDaFila(
             new ConclusaoDoPassoDto(resultado, veredito.Veredito, alteracoes.Hash));
     }
 
+    // A causa vem do que o Worker viu: o canal (autenticado, chamadas recebidas) e as ferramentas que a CLI anunciou. Uma
+    // entrega que a CLI iniciou e não chegou ao canal conta como tentada.
+    internal static DiagnosticoDaRevisaoDto Diagnostico(string hash, int rodada, RegistroDoCanalDaRevisao canal,
+        ObservadorDoRoteiro? observado)
+    {
+        var tentadas = Math.Max(canal.EntregasTentadas, observado?.EntregasIniciadas ?? 0);
+        return new DiagnosticoDaRevisaoDto(hash, rodada,
+            tentadas > 0 ? CausaDaRevisaoSemVeredito.ChamadaRecusada
+                : canal.Autenticado ? CausaDaRevisaoSemVeredito.NaoChamou : CausaDaRevisaoSemVeredito.CanalNaoConectou,
+            observado?.Turnos ?? 0, Math.Max(canal.ConsultasDeEstado, observado?.ConsultasIniciadas ?? 0), tentadas,
+            canal.EntregasRecusadas, observado?.Comandos ?? 0, observado?.OutrasFerramentas ?? 0,
+            observado?.AprovacoesNegadas ?? 0, observado?.UltimaMensagem?.Length ?? 0);
+    }
+
     // Uma sessão reservada, um turno (e um lembrete opcional), encerrada sempre. Posse perdida cancela o token.
     private async Task<ResultadoDaEtapaDto> TurnoAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle,
         RoteiroDaExecucaoDto roteiro, SessionStartRequest pedido, string prompt,
-        Func<CancellationToken, Task<string?>>? lembrete, CancellationToken cancellationToken)
+        Func<CancellationToken, Task<string?>>? lembrete, CancellationToken cancellationToken,
+        Action<ObservadorDoRoteiro>? observar = null)
     {
         await controle.IniciarAsync(cancellationToken);
         var observador = new ObservadorDoRoteiro(Sessoes, roteiro.IdDoUsuarioNoCanal);
+        observar?.Invoke(observador);
         var iniciada = await Sessoes.StartAsync(pedido with { Observer = observador }, cancellationToken);
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
             return new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: iniciada.Error ?? "Sessão não iniciada.");
