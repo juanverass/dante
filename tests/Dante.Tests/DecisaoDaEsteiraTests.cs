@@ -30,6 +30,15 @@ public sealed class DecisaoDaEsteiraTests
             acoes: Feitas([Claim, .. Ordem, CatalogoDeAcoes.EncaminharParaRevisao.Nome]), ci: true)));
     }
 
+    [Fact]
+    public void PassoDevolvidoPelaCredencialNaoApareceComoAgentesTrabalhando()
+    {
+        var fatos = Fatos(EstadoDaExecucao.EmExecucao, acoes: Feitas(Claim));
+        Assert.Equal("agentes trabalhando", DecisaoDaEsteira.Decidir(fatos).Motivo);
+        var passo = DecisaoDaEsteira.Decidir(fatos with { AguardandoCredencial = true });
+        Assert.Equal((TipoDePassoDaEsteira.Aguardar, "Aguardando renovação de credencial"), (passo.Tipo, passo.Motivo));
+    }
+
     [Theory]
     [InlineData(SituacaoDaValidacao.Aprovada, true, TipoDePassoDaEsteira.AprovarArtefato)]
     [InlineData(SituacaoDaValidacao.Reprovada, true, TipoDePassoDaEsteira.CorrigirArtefato)]
