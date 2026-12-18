@@ -84,10 +84,17 @@ internal static class ProcessTree
         try
         {
             using var process = Process.GetProcessById(id);
-            try { return process.StartTime; }
-            catch (InvalidOperationException) when (process.HasExited) { return null; }
+            return InicioOuEncerrado(() => process.StartTime, () => process.HasExited);
         }
         catch (ArgumentException) { return null; } // Saiu durante a descoberta, não falha de acesso.
+    }
+
+    // Saiu entre abrir e ler: o .NET lança InvalidOperationException ou, se o /proc/<pid>/stat já sumiu, Win32Exception. Com o
+    // processo vivo, as duas são falha de acesso e seguem.
+    internal static DateTime? InicioOuEncerrado(Func<DateTime> lerInicio, Func<bool> encerrou)
+    {
+        try { return lerInicio(); }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception && encerrou()) { return null; }
     }
 
     // Kills the process and whatever it started, unless the PID now belongs to another process.

@@ -11,6 +11,17 @@ public sealed class InteractiveAgentProcessTests
         AppContext.BaseDirectory, "Dante.Tests.runtimeconfig.json");
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
+    // Processo que sai entre abrir e ler o /proc é processo encerrado; vivo, a mesma exceção é falha de acesso (#454).
+    [Fact]
+    public void SaidaDuranteALeituraDaIdentidadeNaoEhFalhaDeObservacao()
+    {
+        foreach (var falha in new Exception[] { new System.ComponentModel.Win32Exception("sumiu"), new InvalidOperationException("saiu") })
+        {
+            Assert.Null(ProcessTree.InicioOuEncerrado(() => throw falha, () => true));
+            Assert.Same(falha, Record.Exception(() => ProcessTree.InicioOuEncerrado(() => throw falha, () => false)));
+        }
+    }
+
     [Fact]
     public async Task OutputArrivesBeforeTheProcessExitsAndInputReachesTheSameProcess()
     {
