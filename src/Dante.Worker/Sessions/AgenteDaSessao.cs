@@ -29,6 +29,12 @@ public sealed record AgenteDaSessao(string Handle, VersaoDoAgenteDto Versao, str
 
     public Dante.Application.Execucoes.EscopoDaRevisaoDto? EscopoDaRevisao { get; init; }
 
+    // Leitura isolada (#401, AD-105): agente que lê conteúdo externo roda no sandbox de SO sem repositório, vendo só o
+    // runtime mínimo e um diretório vazio próprio. As ferramentas do D.A.N.T.E. continuam decididas pela concessão da
+    // versão e entram só pela ponte por sessão. Sem sandbox disponível, ou com uma ferramenta concedida indisponível
+    // (sem banco, escopo autorizado ou credencial), a sessão é recusada.
+    public bool LeituraIsolada { get; init; }
+
     // Delegação (#309, PR 3): a sessão da etapa de origem (delega) ou da subordinada (entrega o resultado) recebe o
     // dante_coordenacao no perfil deste escopo, fixado pelo orquestrador; o agente nunca informa execução, etapa nem dono.
     public Dante.Worker.Coordenacao.EscopoDeCoordenacao? Coordenacao { get; init; }

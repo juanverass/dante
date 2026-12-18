@@ -46,7 +46,11 @@ public sealed class FerramentasDoBrainParaAgentes(TelegramBrain brain, Operacoes
                 ? [Assembly.GetEntryAssembly()!.Location] : [];
             if (comando is { } customizado) { executavel = customizado.Command; prefixo = customizado.Prefix.ToArray(); }
             return [new(ServidorMcpDoBrain.Nome, executavel, [.. prefixo, ServidorMcpDoBrain.Argumento, "--pipe", nome],
-                new Dictionary<string, string>(), ServidorMcpDoBrain.FerramentasDeLeitura)];
+                new Dictionary<string, string>(), ServidorMcpDoBrain.FerramentasDeLeitura)
+            {
+                // Leitura isolada (#401, AD-105): o mesmo processo stdio, num sandbox próprio, com o mesmo pipe desta sessão.
+                Confinado = ServidorConfinadoDoWorker.Para(comando, [ServidorMcpDoBrain.Argumento, "--pipe", nome], [nome])
+            }];
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

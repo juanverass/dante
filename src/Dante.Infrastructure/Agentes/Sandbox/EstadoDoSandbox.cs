@@ -3,7 +3,8 @@ using System.Text.RegularExpressions;
 namespace Dante.Infrastructure.Agentes.Sandbox;
 
 // Estado efêmero de uma sessão em <raiz>/<id> (0700): home/ (HOME do agente, com a credencial mínima), etc/ (/etc
-// sintético), ponte/ (script da ponte de rede) e egress/ (socket do proxy). O mesmo id nomeia o scope
+// sintético), ponte/ (scripts da ponte de rede e do repassador de ferramentas), egress/ (socket do proxy), mcp/ (sockets da
+// ponte de ferramentas, #401) e trabalho/ (o diretório vazio próprio da leitura isolada). O mesmo id nomeia o scope
 // dante-agent-<id>.scope, então a limpeza de órfãos sabe se a sessão ainda existe. Enquanto a sessão vive, o Worker
 // mantém <raiz>/<id>.trava aberta com exclusividade.
 // A remoção nunca segue link: o agente pode ter trocado qualquer coisa do HOME por um link para fora (spike #335,
@@ -27,6 +28,8 @@ internal sealed partial class EstadoDoSandbox : IDisposable
     public string Caminho { get; }
     public string Home => Path.Combine(Caminho, "home");
     public string Socket => Path.Combine(Caminho, "egress", "egress.sock");
+    public string Ferramentas => Path.Combine(Caminho, "mcp");
+    public string Trabalho => Path.Combine(Caminho, "trabalho");
     public string Unidade => "dante-agent-" + Id + ".scope";
 
     internal static EstadoDoSandbox Criar(string raiz, uint uid, uint gid)
@@ -42,7 +45,7 @@ internal sealed partial class EstadoDoSandbox : IDisposable
         try
         {
             Directory.CreateDirectory(estado.Caminho, SoDono);
-            foreach (var sub in new[] { "home", "etc", "ponte", "egress" })
+            foreach (var sub in new[] { "home", "etc", "ponte", "egress", "mcp", "trabalho" })
                 Directory.CreateDirectory(Path.Combine(estado.Caminho, sub), SoDono);
             Escrever(Path.Combine(estado.Caminho, "etc", "passwd"),
                 $"{AmbienteDoSandbox.Usuario}:x:{uid}:{gid}:{AmbienteDoSandbox.Usuario}:{AmbienteDoSandbox.Home}:/usr/bin/bash\n");
@@ -50,6 +53,7 @@ internal sealed partial class EstadoDoSandbox : IDisposable
             Escrever(Path.Combine(estado.Caminho, "etc", "hosts"), "127.0.0.1 localhost\n::1 localhost\n");
             Escrever(Path.Combine(estado.Caminho, "etc", "nsswitch.conf"), "passwd: files\ngroup: files\nhosts: files\n");
             Escrever(Path.Combine(estado.Caminho, "ponte", "ponte.py"), PonteDeEgress.Script);
+            Escrever(Path.Combine(estado.Caminho, "ponte", "mcp.py"), PonteDeFerramentas.Script);
             return estado;
         }
         catch
@@ -70,7 +74,7 @@ internal sealed partial class EstadoDoSandbox : IDisposable
         if ((info.UnixFileMode & ~SoDono) != 0) File.SetUnixFileMode(raiz, SoDono);
     }
 
-    private static void Escrever(string caminho, string conteudo)
+    internal static void Escrever(string caminho, string conteudo)
     {
         using var arquivo = new FileStream(caminho, new FileStreamOptions
         {

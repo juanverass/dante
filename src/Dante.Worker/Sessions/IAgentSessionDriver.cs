@@ -24,7 +24,12 @@ public sealed record AgentSessionStartOptions(
     // Review step of a Roteiro (#308): plan profile, the execution worktree as working directory, an OS read-only sandbox
     // without network or interactive approval that the driver confirms at start, and only the dante_coordenacao tool
     // server. A driver that cannot enforce it refuses before starting a process.
-    bool LeituraConfinada = false);
+    bool LeituraConfinada = false,
+    // Isolated read session without repository (#401, AD-105): the whole CLI runs in the OS sandbox seeing only the minimal
+    // runtime and an empty directory of its own; the granted tool servers reach it only through the per-session bridge,
+    // each one interpreted by its own confined process (AgentToolServer.Confinado). A driver that cannot enforce it refuses
+    // before starting a process, never opening the session unconfined.
+    bool LeituraIsolada = false);
 
 // Upstream session id (Claude session_id, Codex thread.id) and the OS id of the process that serves it. Model is the
 // model the CLI reports for the session when it says so at start (Codex thread/start), even without a selection.

@@ -77,6 +77,10 @@ public sealed class CodexSessionDriver(
             throw new InvalidOperationException("Este driver já iniciou uma sessão.");
         }
 
+        // Isolated read (#401, AD-105) needs the OS sandbox of the whole CLI, which has no Codex profile: refused here.
+        if (options.LeituraIsolada)
+            throw new AgentProtocolException(
+                "Leitura isolada via Codex não está disponível: o Codex não tem perfil no sandbox de SO; nada foi iniciado.");
         if (options.EscritaConfinada && (options.Profile == AgentPermissionProfile.Plan || options.IsGeneral ||
                                          options.ToolServers is { Count: > 0 } || options.LeituraConfinada))
             throw new AgentProtocolException("Sessão de escrita confinada inválida; nada foi iniciado.");

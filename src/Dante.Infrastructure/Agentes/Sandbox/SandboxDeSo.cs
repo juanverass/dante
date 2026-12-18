@@ -68,12 +68,27 @@ public sealed class SandboxDeSo : ICredencialDoAgente
     // Decisões do proxy da última sessão iniciada por este lançador, para evidência e diagnóstico (destino e motivo).
     internal Func<IReadOnlyList<DecisaoDeEgress>>? DecisoesDaUltimaSessao { get; private set; }
 
+    // Ponte de ferramentas da última sessão iniciada por este lançador (#401), para evidência: conexões aceitas.
+    internal PonteDeFerramentas? FerramentasDaUltimaSessao { get; private set; }
+
     internal async Task<ProcessoContido> IniciarAsync(AgentProcessRequest request, ProcessStartInfo modelo,
         CancellationToken cancellationToken)
     {
         var pedido = request.Sandbox ?? throw new ArgumentException("Pedido sem sandbox.", nameof(request));
         if (!Enum.IsDefined(pedido.Modo)) throw new AgentProcessStartException("Modo do sandbox inválido.");
-        if (request.IsGeneral) throw new AgentProcessStartException("O General Mode não roda no sandbox de repositório.");
+        var isolada = pedido.Modo == ModoDoSandbox.LeituraIsolada;
+        // Só a leitura isolada roda sem repositório (#401): nas demais, o General Mode continua recusado.
+        if (request.IsGeneral && !isolada) throw new AgentProcessStartException("O General Mode não roda no sandbox de repositório.");
+        var ferramentas = pedido.Ferramentas ?? [];
+        // Ferramentas do D.A.N.T.E. só entram pela leitura isolada (#401, AD-105); a escrita e a revisão seguem sem elas.
+        if (ferramentas.Count > 0 && !isolada)
+            throw new AgentProcessStartException("Ferramentas do D.A.N.T.E. no sandbox só na leitura isolada; sessão recusada.");
+        if (ferramentas.Any(canal => canal is null || canal.Servidor is null || string.IsNullOrWhiteSpace(canal.Nome)) ||
+            ferramentas.Select(canal => canal.Nome).Distinct(StringComparer.Ordinal).Count() != ferramentas.Count)
+            throw new AgentProcessStartException("Canais de ferramenta do sandbox inválidos ou repetidos; sessão recusada.");
+        // A leitura isolada vê só o runtime mínimo e o próprio diretório: nenhuma raiz, cache ou banco do host.
+        if (isolada && ((pedido.RaizesAdicionais?.Count ?? 0) > 0 || pedido.ComCacheNuGet || pedido.PostgreSqlDeTeste is not null))
+            throw new AgentProcessStartException("Leitura isolada não monta repositório, cache NuGet nem banco; sessão recusada.");
         // Mesma regra de bindings dos lançamentos sem sandbox (#348): valor com credencial reservada do host recusa a
         // sessão antes de qualquer estado; nomes reservados são descartados pelo AmbienteDoSandbox.
         if (PoliticaDeAmbienteDosAgentes.ConferirBindings(request.EnvironmentVariables) is { } recusa)
@@ -84,6 +99,16 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         ExigirExecutavel(opcoes.Bubblewrap, "bubblewrap");
         var comRede = perfil.Egress.Count > 0;
         if (comRede) ExigirExecutavel(opcoes.Python, "Python da ponte de rede");
+        if (ferramentas.Count > 0)
+        {
+            // O repassador roda o Python configurado (o mesmo conferido aqui) sob env -i, e o lançador é o bash do /usr.
+            ExigirExecutavel(opcoes.Python, "Python da ponte de ferramentas");
+            ExigirExecutavel("/usr/bin/env", "env da ponte de ferramentas");
+            PonteDeFerramentas.ScriptDoLancador(opcoes.Python);
+            // O processo que interpreta o MCP de cada servidor roda num segundo sandbox: tudo conferido antes do estado.
+            foreach (var canal in ferramentas)
+                MontagemDoServidorDeFerramenta.Conferir(canal.Servidor, opcoes.HomeDoHost, opcoes.RaizDoEstado);
+        }
 
         var executavel = resolvedor.Resolve(request.Agent)
             ?? throw new AgentProcessStartException($"{request.Agent} executable is unavailable. Install it and add its native binary to PATH.");
@@ -94,26 +119,38 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         if (!File.Exists(real) || new FileInfo(real).LinkTarget is not null)
             throw new AgentProcessStartException("Executável do agente inexistente para o sandbox.");
 
-        var trabalho = CaminhosDoSandbox.RaizDeTrabalho(request.WorkingDirectory, opcoes.HomeDoHost, opcoes.RaizDoEstado);
-        var adicionais = (pedido.RaizesAdicionais ?? []).Select(raiz =>
-            CaminhosDoSandbox.RaizDeTrabalho(raiz, opcoes.HomeDoHost, opcoes.RaizDoEstado)).Distinct(StringComparer.Ordinal).ToArray();
-        var raizes = new[] { trabalho }.Concat(adicionais).ToArray();
-        if (raizes.Distinct(StringComparer.Ordinal).Count() != raizes.Length ||
-            raizes.Any(a => raizes.Any(b => a != b && CaminhosDoSandbox.Contem(a, b))))
-            throw new AgentProcessStartException("Raízes do sandbox repetidas ou aninhadas.");
-        var gits = raizes.Select(CaminhosDoSandbox.DiretorioGitComum).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-        if (gits.Any(git => raizes.Any(raiz => CaminhosDoSandbox.Contem(git, raiz))))
-            throw new AgentProcessStartException("Uma raiz do sandbox fica dentro de um diretório Git comum.");
-        string? nuget = null;
-        // Cache declarado pelo host entra em toda sessão (#369, AD-98): o implementador compila e testa sem rede antes de entregar.
-        if (pedido.ComCacheNuGet || opcoes.CacheNuGet is not null)
-            nuget = CaminhosDoSandbox.DiretorioReal(opcoes.CacheNuGet
-                ?? throw new AgentProcessStartException("Toolchain offline pedida sem cache NuGet configurado."), "Cache NuGet");
-        var postgreSql = pedido.PostgreSqlDeTeste is { } pg ? CaminhosDoSandbox.DiretorioReal(pg.DiretorioDoSocket, "Socket do PostgreSQL de teste") : null;
+        string trabalho;
+        string[] adicionais, raizes, gits;
+        string? nuget = null, postgreSql = null;
+        if (isolada)
+        {
+            // O diretório de trabalho do pedido não é montado: o agente trabalha no diretório vazio da própria sessão.
+            trabalho = AmbienteDoSandbox.DiretorioIsolado;
+            adicionais = raizes = gits = [];
+        }
+        else
+        {
+            trabalho = CaminhosDoSandbox.RaizDeTrabalho(request.WorkingDirectory, opcoes.HomeDoHost, opcoes.RaizDoEstado);
+            adicionais = (pedido.RaizesAdicionais ?? []).Select(raiz =>
+                CaminhosDoSandbox.RaizDeTrabalho(raiz, opcoes.HomeDoHost, opcoes.RaizDoEstado)).Distinct(StringComparer.Ordinal).ToArray();
+            raizes = new[] { trabalho }.Concat(adicionais).ToArray();
+            if (raizes.Distinct(StringComparer.Ordinal).Count() != raizes.Length ||
+                raizes.Any(a => raizes.Any(b => a != b && CaminhosDoSandbox.Contem(a, b))))
+                throw new AgentProcessStartException("Raízes do sandbox repetidas ou aninhadas.");
+            gits = raizes.Select(CaminhosDoSandbox.DiretorioGitComum).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+            if (gits.Any(git => raizes.Any(raiz => CaminhosDoSandbox.Contem(git, raiz))))
+                throw new AgentProcessStartException("Uma raiz do sandbox fica dentro de um diretório Git comum.");
+            // Cache declarado pelo host entra em toda sessão (#369, AD-98): o implementador compila e testa sem rede antes de entregar.
+            if (pedido.ComCacheNuGet || opcoes.CacheNuGet is not null)
+                nuget = CaminhosDoSandbox.DiretorioReal(opcoes.CacheNuGet
+                    ?? throw new AgentProcessStartException("Toolchain offline pedida sem cache NuGet configurado."), "Cache NuGet");
+            postgreSql = pedido.PostgreSqlDeTeste is { } pg ? CaminhosDoSandbox.DiretorioReal(pg.DiretorioDoSocket, "Socket do PostgreSQL de teste") : null;
+        }
 
         await LimparOrfaosAsync(cancellationToken);
         var estado = EstadoDoSandbox.Criar(opcoes.RaizDoEstado, geteuid(), getegid());
         ProxyDeEgress? proxy = null;
+        PonteDeFerramentas? ponte = null;
         var transferido = false;
         try
         {
@@ -124,11 +161,19 @@ public sealed class SandboxDeSo : ICredencialDoAgente
                 var ativo = proxy;
                 DecisoesDaUltimaSessao = () => ativo.Decisoes;
             }
+            if (ferramentas.Count > 0)
+            {
+                EstadoDoSandbox.Escrever(Path.Combine(estado.Caminho, "ponte", "mcp.sh"), PonteDeFerramentas.ScriptDoLancador(opcoes.Python));
+                var bubblewrap = opcoes.Bubblewrap;
+                ponte = PonteDeFerramentas.Iniciar(estado.Ferramentas, ferramentas,
+                    servidor => MontagemDoServidorDeFerramenta.Inicio(bubblewrap, servidor), logger);
+                FerramentasDaUltimaSessao = ponte;
+            }
             var plano = new PlanoDoSandbox(real, perfil.NomeDoExecutavel, pedido.Modo, trabalho, adicionais, gits, estado.Caminho,
-                comRede, nuget, postgreSql);
+                comRede, nuget, postgreSql, ponte is not null);
             var inicio = new ProcessStartInfo(opcoes.Bubblewrap)
             {
-                UseShellExecute = false, WorkingDirectory = trabalho, CreateNoWindow = true,
+                UseShellExecute = false, WorkingDirectory = isolada ? estado.Trabalho : trabalho, CreateNoWindow = true,
                 RedirectStandardInput = modelo.RedirectStandardInput, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardInputEncoding = modelo.StandardInputEncoding, StandardOutputEncoding = modelo.StandardOutputEncoding,
                 StandardErrorEncoding = modelo.StandardErrorEncoding
@@ -142,12 +187,13 @@ public sealed class SandboxDeSo : ICredencialDoAgente
             foreach (var argumento in MontagemDoBubblewrap.Argumentos(plano, request.Arguments)) inicio.ArgumentList.Add(argumento);
 
             logger?.LogInformation(
-                "Sandbox de SO {Unidade}: provider {Provider}, modo {Modo}, {Raizes} raiz(es), rede {Rede}, credencial vence {Vencimento:u}",
+                "Sandbox de SO {Unidade}: provider {Provider}, modo {Modo}, {Raizes} raiz(es), rede {Rede}, ferramentas {Ferramentas}, credencial vence {Vencimento:u}",
                 estado.Unidade, request.Agent, pedido.Modo, raizes.Length,
-                comRede ? string.Join(",", perfil.Egress) : "nenhuma", vencimento);
+                comRede ? string.Join(",", perfil.Egress) : "nenhuma",
+                ferramentas.Count == 0 ? "nenhuma" : string.Join(",", ferramentas.Select(canal => canal.Nome)), vencimento);
             var contido = await ContencaoSystemd.IniciarAsync(inicio, cancellationToken, identificador: estado.Id,
                 propriedades: perfil.Limites.PropriedadesDoScope());
-            var resultado = contido with { Contencao = new ContencaoDoSandbox(contido.Contencao, estado, proxy) };
+            var resultado = contido with { Contencao = new ContencaoDoSandbox(contido.Contencao, estado, proxy, ponte) };
             transferido = true;
             return resultado;
         }
@@ -155,6 +201,7 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         {
             // A contenção já confirmou o scope vazio (ou nunca o criou) antes de chegar aqui.
             if (proxy is not null) await proxy.DisposeAsync();
+            if (ponte is not null) await ponte.DisposeAsync();
             try { estado.Remover(); }
             catch (Exception erroDeLimpeza) when (erroDeLimpeza is IOException or UnauthorizedAccessException)
             {
@@ -233,12 +280,13 @@ public sealed class SandboxDeSo : ICredencialDoAgente
 public sealed record RelatorioDeOrfaosDoSandbox(IReadOnlyList<string> ScopesParados, IReadOnlyList<string> ScopesNaoParados,
     IReadOnlyList<string> EstadosRemovidos, bool ListagemIndisponivel);
 
-// A contenção da AD-63 mais a desmontagem do sandbox. O proxy cai primeiro (o agente perde a saída de rede no mesmo
-// instante); o estado só é removido depois de o scope estar confirmadamente vazio. Se a confirmação falha, o estado fica
-// (nenhum processo pode estar usando um HOME apagado por engano) e a limpeza de órfãos o remove depois.
+// A contenção da AD-63 mais a desmontagem do sandbox. O proxy e a ponte de ferramentas caem primeiro (o agente perde a
+// saída de rede e as ferramentas no mesmo instante; o repassador termina ao perder o socket); o estado só é removido
+// depois de o scope estar confirmadamente vazio. Se a confirmação falha, o estado fica (nenhum processo pode estar usando
+// um HOME apagado por engano) e a limpeza de órfãos o remove depois.
 [System.Runtime.Versioning.SupportedOSPlatform("linux")]
-internal sealed class ContencaoDoSandbox(IContencaoDeAgente interna, EstadoDoSandbox estado, ProxyDeEgress? proxy)
-    : IContencaoDeAgente
+internal sealed class ContencaoDoSandbox(IContencaoDeAgente interna, EstadoDoSandbox estado, ProxyDeEgress? proxy,
+    PonteDeFerramentas? ponte = null) : IContencaoDeAgente
 {
     private int desmontado;
 
@@ -247,6 +295,7 @@ internal sealed class ContencaoDoSandbox(IContencaoDeAgente interna, EstadoDoSan
     public async Task EncerrarEConfirmarVaziaAsync(CancellationToken cancellationToken)
     {
         if (proxy is not null) await proxy.DisposeAsync();
+        if (ponte is not null) await ponte.DisposeAsync();
         await interna.EncerrarEConfirmarVaziaAsync(cancellationToken);
         if (Interlocked.Exchange(ref desmontado, 1) == 0) estado.Remover();
     }
@@ -254,6 +303,7 @@ internal sealed class ContencaoDoSandbox(IContencaoDeAgente interna, EstadoDoSan
     public void Dispose()
     {
         proxy?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        ponte?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         interna.Dispose();
         estado.Dispose();
     }
