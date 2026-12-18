@@ -23,6 +23,16 @@ public static class DependencyInjection
             services.AddBrain(configuration);
             services.AddOrquestracao(connectionString);
             services.AddFilaDuravel(connectionString);
+            // Módulos de persistência (AD-102): só com banco e Orquestracao:Habilitada=true, sem conectar nem migrar. Com
+            // a chave ausente, falsa ou inválida, nada dos módulos é composto. A migração administrativa não depende
+            // deste registro: cria o contexto do módulo a partir da conexão configurada.
+            if (OrquestracaoHabilitada(configuration))
+            {
+                services.AddPersistenciaDeAutomacao(connectionString);
+                services.AddPersistenciaDeConversas(connectionString);
+                services.AddPersistenciaDeCatalogo(connectionString);
+                services.AddPersistenciaDeComunicacao(connectionString);
+            }
         }
 
         services.AddContextos();
@@ -32,4 +42,8 @@ public static class DependencyInjection
         services.AddIntegracaoDeCodigo(configuration);
         return services;
     }
+
+    // Mesma leitura do Worker: só o valor booleano true habilita.
+    private static bool OrquestracaoHabilitada(IConfiguration configuration) =>
+        bool.TryParse(configuration["Orquestracao:Habilitada"], out var habilitada) && habilitada;
 }

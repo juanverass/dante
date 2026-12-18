@@ -121,6 +121,33 @@ O cadastro de agentes (AD-68) usa o mesmo contexto, schema e histórico: mapping
 migration `CadastroDeAgentes`); `CadastroDeAgentesPostgreSqlTests` cobre persistência, hash, triggers e unicidade do
 handle.
 
+### Módulos de persistência independentes (AD-102)
+
+Automação, conversas, catálogo e comunicação têm cada um o próprio contexto (`Data/<Modulo>/<Modulo>DbContext`, base
+`ContextoDeModulo`), schema (`automacao`, `conversas`, `catalogo`, `comunicacao`), histórico
+(`<schema>.__historico_de_migrations`), migrations em `Data/<Modulo>/Migrations` e unidade de trabalho
+(`IUnitOfWorkDa<Modulo>`). Mappings e repositories ficam em `Modulos/<Modulo>` e só podem mapear entidades de
+`Dante.Domain.<Modulo>`; o Brain e o ledger os excluem. Um módulo referencia outro só por Id e por caso de uso
+idempotente, sem FK nem transação entre módulos. Os módulos estão registrados em `ModulosDePersistencia`.
+
+Pontos de registro, um por módulo: `Dante.Application/Composicao/ServicosDe<Modulo>.cs`,
+`Dante.Infrastructure/Composicao/<Modulo>ServiceCollectionExtensions.cs` e `Dante.Worker/<Modulo>/ComposicaoDe<Modulo>.cs`,
+os dois só com banco e `Orquestracao:Habilitada=true`. Com a chave ausente, falsa ou inválida, nada dos módulos é
+composto. A migração por `--modulo` não depende desse registro e funciona com a chave desligada.
+
+```bash
+ConnectionStrings__Dante=Host=localhost dotnet exec \
+  "$NUGET_PACKAGES/dotnet-ef/10.0.6/tools/net8.0/any/dotnet-ef.dll" migrations add NomeDaMudanca --no-build \
+  --project src/Dante.Infrastructure --context AutomacaoDbContext --output-dir Data/Automacao/Migrations
+# mesma barreira da AD-90; --modulo vem logo depois de migrate
+dotnet run --project src/Dante.Worker -- --orquestracao migrate --modulo automacao \
+  --destino <host>:<porta>/<database> --usuario <papel> --cluster <cluster_name do servidor>
+```
+
+Migrar um módulo nunca toca o Brain, o ledger nem outro módulo. Módulo desconhecido ou `--modulo` sem valor é recusado
+(código 2) antes de compor o banco. `ModulosDePersistenciaTests` cobre a migração isolada e repetível, a recusa antes de
+DDL, a composição e a regra de não mapear entidade de outro módulo.
+
 ## Novos mappings e repositories
 
 Cada entidade tem uma `IEntityTypeConfiguration<T>` concreta em `Modulos/<Modulo>`,
