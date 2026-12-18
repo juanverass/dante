@@ -53,6 +53,25 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM orquestracao.eventos WHERE dados::text LIKE '%CS1002%'"));
     }
 
+    // O caso da E19 do piloto: a entrega só edita e apaga arquivos que já existiam, e precisa da validação como qualquer outra.
+    [PostgreSqlFact]
+    public async Task EntregaSemArquivoNovoTambemEhValidada()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco);
+        var validacao = new ValidacaoFalsa(_ => null);
+        a.Validacao = validacao;
+        await a.IniciarAsync();
+        await a.GrupoAtivoAsync(rodadas: 0);
+        await a.Send("/grupo eng @first edite o arquivo", 10);
+        var driver = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        File.AppendAllText(Path.Combine(driver.StartOptions!.WorkingDirectory, "README.md"), "editado\n");
+        Concluir(driver, "Pronto.");
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão da rodada 0"), driver);
+        Assert.Contains("ambiente isolado: aprovado", revisor.Calls.Single(c => c.StartsWith("turn:")));
+        Assert.Single(validacao.Hashes);
+    }
+
     [PostgreSqlFact]
     public async Task ValidacaoQueNuncaPassaParaDeCorrigirEORevisorSabe()
     {
@@ -120,7 +139,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             CancellationToken cancellationToken = default)
         {
             Hashes.Enqueue(hashDoArtefato);
-            var saida = falha(File.ReadAllText(Path.Combine(worktree.Caminho, "a.txt")));
+            var arquivo = Path.Combine(worktree.Caminho, "a.txt");
+            var saida = falha(File.Exists(arquivo) ? File.ReadAllText(arquivo) : "");
             return Task.FromResult(saida is null ? new ResultadoDaValidacaoDto(SituacaoDaValidacao.Aprovada, hashDoArtefato)
                 : new ResultadoDaValidacaoDto(SituacaoDaValidacao.Reprovada, hashDoArtefato, "compilar", "Código 1.", saida));
         }
