@@ -31,7 +31,8 @@ public sealed partial class RoteirosAppService(
     ICommitDeWorktree commits,
     IAutorizacaoPreviaRepository autorizacoes,
     IIssueDaEsteiraRepository issuesDaEsteira,
-    IdentidadeDoProcessador? identidade = null) : IRoteirosAppService
+    IdentidadeDoProcessador? identidade = null,
+    LimitesDeRecuperacao? limitesDeRecuperacao = null) : IRoteirosAppService
 {
     public const string ObjetivoProtegido = "[conteúdo protegido]";
 
@@ -686,7 +687,11 @@ public sealed partial class RoteirosAppService(
     }
 
     // Próxima etapa do roteiro, numerada depois de todas as existentes e dependente da anterior (ordem topológica).
-    private async Task<EtapaDaExecucao> NovaEtapaAsync(Execucao execucao, EtapaDaExecucao anterior,
+    private Task<EtapaDaExecucao> NovaEtapaAsync(Execucao execucao, EtapaDaExecucao anterior, TipoDePassoDoRoteiro passo,
+        int rodada, RoteiroDaExecucao roteiro, DateTimeOffset agora, CancellationToken cancellationToken) =>
+        NovaEtapaAsync(execucao, [anterior], passo, rodada, roteiro, agora, cancellationToken);
+
+    private async Task<EtapaDaExecucao> NovaEtapaAsync(Execucao execucao, IReadOnlyCollection<EtapaDaExecucao> requeridas,
         TipoDePassoDoRoteiro passo, int rodada, RoteiroDaExecucao roteiro, DateTimeOffset agora,
         CancellationToken cancellationToken)
     {
@@ -712,7 +717,8 @@ public sealed partial class RoteirosAppService(
                 versao.Driver, versao.Modelo, versao.Esforco);
         }
         await etapas.AdicionarAsync(nova, cancellationToken);
-        await dependencias.AdicionarAsync(new DependenciaDeEtapa(nova, anterior), cancellationToken);
+        foreach (var requerida in requeridas)
+            await dependencias.AdicionarAsync(new DependenciaDeEtapa(nova, requerida), cancellationToken);
         return nova;
     }
 

@@ -87,7 +87,7 @@ public sealed class EsteiraContinua(
         {
             var avanco = await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().AvancarAsync(id, cancellationToken));
             if (avanco.Mudou) logger.LogInformation("Esteira: {Passo}: {Motivo}.", avanco.Passo, avanco.Motivo);
-            if (avanco.Passo == TipoDePassoDaEsteira.LiberarRoteiro) sinal.Sinalizar();
+            if (avanco.Passo is TipoDePassoDaEsteira.LiberarRoteiro or TipoDePassoDaEsteira.Recuperar) sinal.Sinalizar();
             if (avanco.RepetirApos is { } espera) proximas[id] = relogio.GetUtcNow() + espera;
             if (!avanco.Mudou || avanco.RepetirApos is not null) return;
         }

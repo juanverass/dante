@@ -1646,6 +1646,9 @@ conduz em paralelo até a PR com CI aprovado e `status:review`. O que só uma pe
 supervisionar esteira` mostra projetos, contas e Issues. Desligada por padrão e não ativada no homelab. O merge é do dono. Um CI vermelho
 depois da PR não é corrigido sozinho.
 
+Recuperação (#450, AD-142): com `Orquestracao:Esteira:{RodadasAdicionais, RetomadasDeEscrita}`, a esteira continua na mesma worktree uma
+execução bloqueada no limite de rodadas ou uma escrita encerrada antes do fim, com limite por execução. Ausentes, nada é recuperado.
+
 ### Painel de terminal (#369, AD-100)
 
 `dante tui` mostra e gerencia projetos, grupos, agentes, execuções e aprovações do Worker local, pelos comandos da supervisão. Só no host
