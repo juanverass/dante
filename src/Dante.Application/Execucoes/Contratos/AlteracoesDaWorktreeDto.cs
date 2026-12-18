@@ -5,5 +5,6 @@ namespace Dante.Application.Execucoes;
 // caminho e SHA-256 de cada arquivo novo). O hash é o artefato a que o veredito e a decisão humana se vinculam.
 public sealed record AlteracoesDaWorktreeDto(string Diff, bool Cortado, IReadOnlyList<string> NaoRastreados, string Hash)
 {
-    public bool Vazias => Diff.Length == 0 && NaoRastreados.Count == 0;
+    // Cortado até nada (limite 0) ainda é diff: só editar ou apagar arquivos também é alteração.
+    public bool Vazias => Diff.Length == 0 && !Cortado && NaoRastreados.Count == 0;
 }
