@@ -195,6 +195,13 @@ public sealed class ExecutorDeRoteirosDaFila(
             checkpoint = await escopo.ServiceProvider.GetRequiredService<IContinuidadeDoRoteiroAppService>()
                 .ObterCheckpointDaContinuacaoAsync(alvo.IdEtapa, cancellationToken);
         }
+        var continuacao = Continuacao(checkpoint);
+        if (passo.Passo is TipoDePassoDoRoteiro.Implementar or TipoDePassoDoRoteiro.Corrigir)
+        {
+            await using var escopo = escopos.CreateAsyncScope();
+            if (await escopo.ServiceProvider.GetRequiredService<IRoteirosAppService>().EscritaRetomadaAsync(alvo.IdEtapa, cancellationToken))
+                continuacao += Retomada;
+        }
         switch (passo.Passo)
         {
             case TipoDePassoDoRoteiro.Implementar when await TemWorktreeAsync(alvo, cancellationToken):
@@ -207,7 +214,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                     return;
                 }
                 await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
-                    PromptDeImplementacao(roteiro, participante, objetivo) + Continuacao(checkpoint), cancellationToken);
+                    PromptDeImplementacao(roteiro, participante, objetivo) + continuacao, cancellationToken);
                 break;
             case TipoDePassoDoRoteiro.Implementar:
                 if (await PrepararWorktreeAsync(alvo, controle, roteiro, participante, cancellationToken) is { } recusaDaReserva)
@@ -216,7 +223,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                     return;
                 }
                 await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
-                    PromptDeImplementacao(roteiro, participante, objetivo) + Continuacao(checkpoint), cancellationToken);
+                    PromptDeImplementacao(roteiro, participante, objetivo) + continuacao, cancellationToken);
                 break;
             case TipoDePassoDoRoteiro.Corrigir:
                 // Sem capacidade: CapacidadeDeWorktreesIndisponivelException, o processador espera sem contar tentativa.
@@ -229,7 +236,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                 var revisao = await UltimoVereditoAsync(roteiro, cancellationToken);
                 await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
                     PromptDeCorrecao(roteiro, participante, objetivo, passo.Rodada, revisao, roteiro.UltimaInstrucaoDeCorrecao) +
-                    Continuacao(checkpoint), cancellationToken);
+                    continuacao, cancellationToken);
                 break;
             default:
                 await RevisarAsync(alvo, controle, roteiro, passo, participante, versao, objetivo, cancellationToken);
@@ -315,6 +322,13 @@ public sealed class ExecutorDeRoteirosDaFila(
                     logger.LogInformation("Validação de {Execucao}: {Situacao}, etapa {Etapa}, tentativa {Tentativa}, {Segundos}s.",
                         roteiro.Codigo, validado.Situacao, validado.Etapa, tentativa, (int)validado.Duracao.TotalSeconds);
                     if (validado.Situacao != SituacaoDaValidacao.Reprovada || tentativa > CorrecoesPelaValidacao) break;
+                    // A vaga cobriu a credencial para uma sessão; a próxima do mesmo passo pode já não caber nela. A causa fica no
+                    // ledger em vez de uma recusa genérica de abertura, e a esteira sabe que o passo pode continuar (AD-142).
+                    if (contas?.CredencialInsuficiente(configuracao.Driver) is { } curta)
+                    {
+                        resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: curta);
+                        break;
+                    }
                     resultado = await TurnoAsync(alvo, controle, roteiro, pedido, PromptDaValidacao(prompt, validado), lembrete: null,
                         cancellationToken);
                 }
@@ -393,6 +407,10 @@ public sealed class ExecutorDeRoteirosDaFila(
         };
         return texto is null ? Task.CompletedTask : AvisarAsync(roteiro, texto);
     }
+
+    // Escrita retomada (#450, AD-142): a sessão nova não viu a anterior, então o ponto de partida precisa ser dito.
+    internal const string Retomada = "\n\nRetomada: a sessão anterior deste passo terminou antes do fim, e as alterações dela estão na " +
+        "worktree. Não recomece nem descarte o que está lá: confira o estado atual, termine o que falta e rode os testes.";
 
     // Resumo sanitizado do checkpoint para quem continua: só metadados gravados pelo orquestrador e nomes de arquivo como
     // literais JSON (dado, não instrução); nunca o transcript nem a saída do agente anterior.

@@ -60,5 +60,9 @@ public enum TipoDeEventoDeOrquestracao
     RevisaoReaberta,
     // Build e testes do artefato no sandbox do host (#369, AD-98). Dados: hash do artefato e da configuração, situação, etapa e
     // tentativa; nunca a saída, que é texto do código do agente.
-    ArtefatoValidado
+    ArtefatoValidado,
+    // Recuperação pela esteira sob autorização prévia (#450, AD-142); a etapa é a que continua o trabalho. Dados: autorização, rodada,
+    // contagem, limite e causa, nunca texto do agente.
+    RodadaAdicionalConcedida,
+    EscritaRetomada
 }

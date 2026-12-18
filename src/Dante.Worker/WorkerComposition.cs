@@ -90,6 +90,7 @@ internal static class WorkerComposition
         if (OrquestracaoHabilitada(configuration))
         {
             services.AddSingleton(esteira);
+            services.AddSingleton(LimitesDeRecuperacao(configuration));
             services.AddSingleton<EsteiraContinua>();
             if (esteira.Habilitada) services.AddHostedService(provider => provider.GetRequiredService<EsteiraContinua>());
         }
@@ -242,6 +243,15 @@ internal static class WorkerComposition
             Inteiro(secao["SelecaoSegundos"]) ?? padrao.SelecaoSegundos);
         opcoes.Validar();
         return opcoes;
+    }
+
+    // Orquestracao:Esteira:{RodadasAdicionais, RetomadasDeEscrita} (#450, AD-142); ausentes, nada é recuperado.
+    internal static LimitesDeRecuperacao LimitesDeRecuperacao(IConfiguration configuration)
+    {
+        var secao = configuration.GetSection("Orquestracao:Esteira");
+        var limites = new LimitesDeRecuperacao(Inteiro(secao["RodadasAdicionais"]) ?? 0, Inteiro(secao["RetomadasDeEscrita"]) ?? 0);
+        limites.Validar();
+        return limites;
     }
 
     // Orquestracao:Entrega:{AutorNome, AutorEmail}: obrigatórias para entregar; nunca herdadas do Git do host.

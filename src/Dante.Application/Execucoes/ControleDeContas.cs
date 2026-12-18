@@ -90,6 +90,10 @@ public sealed class ControleDeContas(
         }
     }
 
+    // Motivo para não abrir agora outra sessão de escrita numa vaga já ocupada; nulo quando a credencial serve. Não renova: a própria
+    // vaga conta como escrita em andamento.
+    public string? CredencialInsuficiente(AgentKind conta) => credencial?.Conferir(conta)?.Motivo;
+
     // Erro real de limite devolvido pelo provider: vale mais que a leitura. Devolve até quando a conta fica parada.
     public async Task<DateTimeOffset> RegistrarLimiteAsync(AgentKind conta, CancellationToken cancellationToken)
     {
