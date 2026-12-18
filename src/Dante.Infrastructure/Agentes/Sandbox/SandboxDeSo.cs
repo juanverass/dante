@@ -21,6 +21,7 @@ public sealed class SandboxDeSo : ICredencialDoAgente
     private readonly ILogger? logger;
     private readonly Func<CancellationToken, Task<IReadOnlyCollection<string>>> scopesCarregados;
     private readonly Func<string, CancellationToken, Task> pararScope;
+    private readonly RenovacaoDoLoginDoClaude renovacao;
 
     public SandboxDeSo(OpcoesSandboxDeSo opcoes, IAgentExecutableResolver resolvedor, TimeProvider? relogio = null,
         ILogger<SandboxDeSo>? logger = null)
@@ -30,7 +31,7 @@ public sealed class SandboxDeSo : ICredencialDoAgente
 
     internal SandboxDeSo(OpcoesSandboxDeSo opcoes, IAgentExecutableResolver resolvedor, TimeProvider? relogio, ILogger? logger,
         Func<CancellationToken, Task<IReadOnlyCollection<string>>>? scopesCarregados,
-        Func<string, CancellationToken, Task>? pararScope = null)
+        Func<string, CancellationToken, Task>? pararScope = null, RenovacaoDoLoginDoClaude? renovacao = null)
     {
         ArgumentNullException.ThrowIfNull(opcoes);
         ArgumentNullException.ThrowIfNull(resolvedor);
@@ -42,6 +43,7 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         this.scopesCarregados = scopesCarregados ?? (async token =>
             (await new UnidadesDeContencaoSystemd().ListarAsync(token)).ToHashSet(StringComparer.Ordinal));
         this.pararScope = pararScope ?? ((unidade, token) => new UnidadesDeContencaoSystemd().PararAsync(unidade, token));
+        this.renovacao = renovacao ?? new RenovacaoDoLoginDoClaude();
     }
 
     // Há perfil configurado para o provider. Não garante que o host tenha bwrap e systemd: isso é conferido a cada
@@ -63,6 +65,26 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         {
             return new CredencialInsuficiente(exception.Message, exception.VenceEm);
         }
+    }
+
+    // Renovação preventiva no host (AD-141): só a credencial que o sandbox recebe sem refresh token. A CLI roda no host,
+    // fora de qualquer sandbox, com o refresh token só no ambiente dela. A troca revoga o access token anterior: quem chama
+    // só renova sem sessão de escrita em andamento.
+    public async Task<bool?> RenovarAsync(AgentKind agente, CancellationToken cancellationToken)
+    {
+        if (!opcoes.Provedores.TryGetValue(agente, out var perfil) ||
+            perfil.Credencial != TipoDeCredencialDoProvedor.ClaudeOAuthSemRenovacao) return null;
+        var executavel = resolvedor.Resolve(agente);
+        var falha = executavel is null ? "a CLI do Claude não está instalada no host"
+            : await renovacao.RenovarAsync(Path.GetFullPath(executavel), perfil.OrigemDaCredencial!, opcoes.HomeDoHost, cancellationToken);
+        if (falha is null)
+        {
+            logger?.LogInformation("Login do {Provider} renovado no host antes da sessão.", agente);
+            return true;
+        }
+        logger?.LogWarning("Renovação do login do {Provider} no host falhou: {Motivo}. Sessões de escrita aguardam a renovação; " +
+            "se persistir, rode `claude auth login` com a conta do Worker.", agente, falha);
+        return false;
     }
 
     // Decisões do proxy da última sessão iniciada por este lançador, para evidência e diagnóstico (destino e motivo).

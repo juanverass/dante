@@ -173,25 +173,31 @@ public sealed class EsteiraAppService(
             return await PararAsync(issue, recusa.Message, cancellationToken);
         }
 
-        async Task<FatosDaEsteira> FatosAsync() => new()
+        async Task<FatosDaEsteira> FatosAsync()
         {
-            Execucao = execucao.Estado,
-            MotivoDaExecucao = execucao.Motivo ?? execucao.Erro,
-            AguardandoClaim = (await fila.ListarAtivosAsync([execucao.Id], cancellationToken)).Any(t => t.DisponivelEm == DateTimeOffset.MaxValue),
-            Acoes = acoes.GroupBy(a => a.Acao).ToDictionary(g => g.Key, g =>
+            var ativos = await fila.ListarAtivosAsync([execucao.Id], cancellationToken);
+            return new()
             {
-                var ultima = g.OrderBy(a => a.CriadaEm).Last();
-                return new SituacaoDaAcao(ultima.Id, ultima.Estado, ultima.Motivo, g.Count(a => a.Estado is
-                    EstadoDaAprovacaoDeAcao.Falhou or EstadoDaAprovacaoDeAcao.Cancelada or EstadoDaAprovacaoDeAcao.Expirada));
-            }),
-            Concedidas = autorizacao.Acoes.ToHashSet(StringComparer.Ordinal),
-            ArtefatoPendente = pendente is not null,
-            Validacao = pendente is null ? null
-                : (await roteiros.ObterValidacaoAsync(execucao.Id, pendente.HashDoArtefato, cancellationToken))?.Situacao,
-            PodeCorrigir = pendente is not null && roteiro.Passos.Any(p => p.Tipo == TipoDePassoDoRoteiro.Corrigir) &&
-                pendente.Rodada < roteiro.RodadasDeRevisaoMaximas,
-            CiAprovado = ciAprovado
-        };
+                Execucao = execucao.Estado,
+                MotivoDaExecucao = execucao.Motivo ?? execucao.Erro,
+                AguardandoClaim = ativos.Any(t => t.DisponivelEm == DateTimeOffset.MaxValue),
+                AguardandoCredencial = ativos.Any(t => t.Estado == EstadoDoTrabalho.Pendente &&
+                    t.UltimoErro?.StartsWith(ControleDeContas.AguardandoRenovacao, StringComparison.Ordinal) == true),
+                Acoes = acoes.GroupBy(a => a.Acao).ToDictionary(g => g.Key, g =>
+                {
+                    var ultima = g.OrderBy(a => a.CriadaEm).Last();
+                    return new SituacaoDaAcao(ultima.Id, ultima.Estado, ultima.Motivo, g.Count(a => a.Estado is
+                        EstadoDaAprovacaoDeAcao.Falhou or EstadoDaAprovacaoDeAcao.Cancelada or EstadoDaAprovacaoDeAcao.Expirada));
+                }),
+                Concedidas = autorizacao.Acoes.ToHashSet(StringComparer.Ordinal),
+                ArtefatoPendente = pendente is not null,
+                Validacao = pendente is null ? null
+                    : (await roteiros.ObterValidacaoAsync(execucao.Id, pendente.HashDoArtefato, cancellationToken))?.Situacao,
+                PodeCorrigir = pendente is not null && roteiro.Passos.Any(p => p.Tipo == TipoDePassoDoRoteiro.Corrigir) &&
+                    pendente.Rodada < roteiro.RodadasDeRevisaoMaximas,
+                CiAprovado = ciAprovado
+            };
+        }
     }
 
     public async Task<IssueDaEsteiraDto?> RetomarAsync(ProprietarioDaExecucao dono, string codigo,

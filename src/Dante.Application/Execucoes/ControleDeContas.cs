@@ -29,7 +29,9 @@ public sealed record SituacaoDaContaDto(AgentKind Conta, int SessoesAtivas, int 
 // * vaga: no máximo SessoesSimultaneas passos por conta, contados em memória (um Worker por banco, AD-72);
 // * cota: no limiar ou sem leitura confiável, o passo não começa e volta à fila até o reset (ou a reconsulta);
 // * limite real do provider: satura a conta para todas as execuções, não só para a que o recebeu;
-// * credencial: sem validade para uma sessão, espera a renovação pelo host em vez de falhar a execução.
+// * credencial: sem validade para uma sessão, o host renova o login antes de despachar (AD-141), uma renovação por conta
+//   de cada vez e só sem escrita ativa da conta (a troca revoga o access token que as sessões em andamento usam); enquanto
+//   não renova, o passo espera em vez de falhar a execução.
 // Nada aqui inicia sessão nem decide troca de agente (isso é da continuidade, AD-84).
 public sealed class ControleDeContas(
     IReadOnlyDictionary<AgentKind, OpcoesDaConta> opcoes,
@@ -44,11 +46,21 @@ public sealed class ControleDeContas(
     internal static readonly TimeSpan EsperaMaxima = TimeSpan.FromHours(1);
     // A CLI do Claude renova o login a menos de 5 min do vencimento.
     internal static readonly TimeSpan JanelaDeRenovacao = TimeSpan.FromMinutes(4);
+    // Depois de uma renovação que falhou, a próxima tentativa espera: cada troca consome o refresh token do host.
+    internal static readonly TimeSpan EsperaPorSessoesAtivas = TimeSpan.FromMinutes(1);
+    internal static readonly TimeSpan EsperaAposFalhaDaRenovacao = TimeSpan.FromMinutes(15);
+
+    // Início do motivo de toda espera por credencial: é o que a fila grava no trabalho e o que a esteira mostra (AD-141).
+    public const string AguardandoRenovacao = "Aguardando renovação de credencial";
 
     private readonly TimeProvider relogio = relogio ?? TimeProvider.System;
     private readonly object gate = new();
     private readonly Dictionary<AgentKind, int> ativas = [];
     private readonly Dictionary<AgentKind, DateTimeOffset> saturadas = [];
+    private readonly Dictionary<AgentKind, SemaphoreSlim> renovacoes = [];
+    private readonly Dictionary<AgentKind, DateTimeOffset> renovacaoFalhouAte = [];
+    // Escritas em andamento: cada uma tem só a cópia do access token do host no sandbox, sem como renovar.
+    private readonly Dictionary<AgentKind, int> escritas = [];
 
     // Ocupa uma vaga até o descarte. conferirCota: falso quando a continuidade da execução lê a cota e decide por ela.
     public async Task<IDisposable> OcuparAsync(AgentKind conta, bool escrita, bool conferirCota,
@@ -68,7 +80,11 @@ public sealed class ControleDeContas(
         {
             if (conferirCota) await ConferirCotaAsync(conta, limites, cancellationToken);
             // Só a escrita recebe credencial do host (sandbox de SO, AD-78).
-            if (escrita) await ConferirCredencialAsync(conta, cancellationToken);
+            if (escrita)
+            {
+                await ConferirCredencialAsync(conta, cancellationToken);
+                vaga.ComEscrita();
+            }
             return vaga;
         }
         catch
@@ -116,17 +132,67 @@ public sealed class ControleDeContas(
     private async Task ConferirCredencialAsync(AgentKind conta, CancellationToken cancellationToken)
     {
         if (credencial?.Conferir(conta) is not { } recusa) return;
-        var agora = relogio.GetUtcNow();
-        // Perto do vencimento, qualquer uso da CLI no host renova o login; a leitura de cota é o uso sem custo de modelo.
-        if (recusa.VenceEm is { } vence && vence - agora <= JanelaDeRenovacao)
+        // Uma renovação por conta de cada vez: quem espera confere de novo e não troca um refresh token já trocado.
+        SemaphoreSlim renovacao;
+        lock (gate)
+            if (!renovacoes.TryGetValue(conta, out renovacao!)) renovacoes[conta] = renovacao = new SemaphoreSlim(1, 1);
+        await renovacao.WaitAsync(cancellationToken);
+        DateTimeOffset? proximaTentativa = null;
+        var semRenovacaoPropria = false;
+        try
         {
-            (cotas as LeitorDeCotaCompartilhado)?.Esquecer(conta);
-            await LerAsync(conta, cancellationToken);
-            if (credencial.Conferir(conta) is not { } depois) return;
-            recusa = depois;
+            if (credencial.Conferir(conta) is not { } atual) return;
+            recusa = atual;
+            var agora = relogio.GetUtcNow();
+            DateTimeOffset falhou;
+            lock (gate) falhou = renovacaoFalhouAte.GetValueOrDefault(conta);
+            int ativas;
+            lock (gate) ativas = escritas.GetValueOrDefault(conta);
+            if (falhou > agora) proximaTentativa = falhou;
+            else if (ativas > 0)
+            {
+                // A troca revogaria o access token das escritas em andamento. Novas escritas também esperam aqui, então as
+                // ativas terminam dentro do prazo da sessão e a renovação acontece em seguida.
+                recusa = recusa with { Motivo = $"{ativas} sessão(ões) de escrita em andamento usam o login atual; a renovação espera elas terminarem" };
+                proximaTentativa = agora + EsperaPorSessoesAtivas;
+            }
+            else
+            {
+                switch (await credencial.RenovarAsync(conta, cancellationToken))
+                {
+                    case true:
+                        lock (gate) renovacaoFalhouAte.Remove(conta);
+                        if (credencial.Conferir(conta) is not { } depois) return;
+                        recusa = depois;
+                        break;
+                    case false:
+                        proximaTentativa = relogio.GetUtcNow() + EsperaAposFalhaDaRenovacao;
+                        lock (gate) renovacaoFalhouAte[conta] = proximaTentativa.Value;
+                        break;
+                    default:
+                        semRenovacaoPropria = true;
+                        // Host sem renovação própria: perto do vencimento, qualquer uso da CLI no host renova o login, e a
+                        // leitura de cota é o uso sem custo de modelo.
+                        if (recusa.VenceEm is { } vence && vence - agora <= JanelaDeRenovacao)
+                        {
+                            (cotas as LeitorDeCotaCompartilhado)?.Esquecer(conta);
+                            await LerAsync(conta, cancellationToken);
+                            if (credencial.Conferir(conta) is not { } aposLeitura) return;
+                            recusa = aposLeitura;
+                        }
+                        break;
+                }
+            }
         }
-        throw new ContaIndisponivelException(recusa.Motivo, recusa.VenceEm is { } em && em - JanelaDeRenovacao > agora
-            ? Limitada(em - JanelaDeRenovacao) : agora + Reconsulta);
+        finally
+        {
+            renovacao.Release();
+        }
+        var instante = relogio.GetUtcNow();
+        var disponivel = proximaTentativa is { } tentativa ? Limitada(tentativa)
+            : semRenovacaoPropria && recusa.VenceEm is { } em && em - JanelaDeRenovacao > instante ? Limitada(em - JanelaDeRenovacao)
+            : instante + Reconsulta;
+        throw new ContaIndisponivelException($"{AguardandoRenovacao}: {recusa.Motivo}", disponivel);
     }
 
     private Task<LeituraDeCota> LerAsync(AgentKind conta, CancellationToken cancellationToken) =>
@@ -144,11 +210,25 @@ public sealed class ControleDeContas(
     private sealed class Vaga(ControleDeContas controle, AgentKind conta) : IDisposable
     {
         private int liberada;
+        private bool escrita;
+
+        public void ComEscrita()
+        {
+            lock (controle.gate)
+            {
+                controle.escritas[conta] = controle.escritas.GetValueOrDefault(conta) + 1;
+                escrita = true;
+            }
+        }
 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref liberada, 1) == 1) return;
-            lock (controle.gate) controle.ativas[conta]--;
+            lock (controle.gate)
+            {
+                controle.ativas[conta]--;
+                if (escrita) controle.escritas[conta]--;
+            }
         }
     }
 }

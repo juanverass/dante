@@ -39,6 +39,8 @@ public sealed record FatosDaEsteira
     public bool PodeCorrigir { get; init; }
     // Nulo: ainda não conferido para o head da PR.
     public bool? CiAprovado { get; init; }
+    // O passo voltou à fila esperando a renovação da credencial do provider no host (AD-141): nenhum agente trabalha.
+    public bool AguardandoCredencial { get; init; }
 }
 
 // O próximo passo de uma Issue sob a autorização prévia (#369, AD-99). Função pura sobre o ledger, sem estado próprio: a ordem é a
@@ -67,7 +69,8 @@ public static class DecisaoDaEsteira
                 new(TipoDePassoDaEsteira.LiberarRoteiro, "claim executado", Aprovacao: fatos.Acoes[CatalogoDeAcoes.ReivindicarIssue.Nome].Id);
         }
         if (fatos.Execucao != EstadoDaExecucao.Concluida)
-            return fatos.ArtefatoPendente ? Artefato(fatos) : Aguardar("agentes trabalhando");
+            return fatos.ArtefatoPendente ? Artefato(fatos)
+                : Aguardar(fatos.AguardandoCredencial ? ControleDeContas.AguardandoRenovacao : "agentes trabalhando");
         foreach (var acao in AposAprovacao)
             if (Pendencia(fatos, acao) is { } pendencia) return pendencia;
         if (fatos.CiAprovado is null) return new(TipoDePassoDaEsteira.ConferirCi, "PR aberta");
