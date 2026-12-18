@@ -543,7 +543,10 @@ public sealed class CoordenacaoDoRoteiroTests : IDisposable
         await gerenciador.CriarOuAdotarAsync(w);
         var vazia = await gerenciador.ResumirAlteracoesAsync(w, 1000);
         Assert.True(vazia.Vazias);
+        Assert.True((await gerenciador.ResumirAlteracoesAsync(w, 0)).Vazias);
         File.AppendAllText(Path.Combine(w.Caminho, "README.md"), "linha nova\n");
+        // Sem arquivo novo e com o diff cortado inteiro, ainda há alterações.
+        Assert.False((await gerenciador.ResumirAlteracoesAsync(w, 0)).Vazias);
         File.WriteAllText(Path.Combine(w.Caminho, "novo.txt"), "conteúdo\n");
         var resumo = await gerenciador.ResumirAlteracoesAsync(w, 1000);
         Assert.Contains("+linha nova", resumo.Diff);

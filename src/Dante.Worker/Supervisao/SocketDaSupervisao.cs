@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
@@ -19,7 +20,21 @@ internal sealed class SocketDaSupervisao(
     Func<uint, PedidoDaSupervisao, CancellationToken, Task<RespostaDaSupervisao>> atender,
     ILogger<SocketDaSupervisao> logger) : BackgroundService
 {
-    private const int FilaDeConexoes = 4;
+    // AD-104: conexões atendidas ao mesmo tempo. Acima disso, a conexão recebe a recusa na hora; no máximo
+    // MaximoDeRecusas recusas ficam abertas esperando o pedido, e uma nova desloca a mais antiga.
+    internal const int MaximoDeConexoes = 16;
+    internal const int MaximoDeRecusas = 16;
+    internal const string ConexoesEsgotadas =
+        "A supervisão local está no limite de conexões simultâneas. Aguarde um pedido terminar e tente novamente.";
+    // Tempo mínimo que uma recusa fica aberta antes de poder ser deslocada: dá ao cliente a chance de enviar o
+    // pedido sem encontrar o socket já fechado.
+    internal static readonly TimeSpan CarenciaDaRecusa = TimeSpan.FromSeconds(1);
+    // Fila do listen: absorve uma rajada enquanto o accept trabalha ou espera a carência de uma recusa.
+    private const int FilaDeConexoes = 64;
+    private static readonly byte[] QuadroDeRecusa = Quadro(new RespostaDaSupervisao(3, Erro: ConexoesEsgotadas));
+    private readonly ConcurrentDictionary<Task, byte> atendimentos = new();
+    private readonly LinkedList<Recusa> recusas = new();
+    private int atendidas;
     private Socket? servidor;
     private FileStream? trava;
 
@@ -91,25 +106,166 @@ internal sealed class SocketDaSupervisao(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
-            try
+            while (!stoppingToken.IsCancellationRequested)
             {
-                using var cliente = await AceitarAsync(stoppingToken);
-                if (cliente is null) continue;
-                if (!AutorizarPeer(cliente, uid))
+                Socket? cliente = null;
+                try
                 {
-                    logger.LogWarning("Conexão local recusada: peer fora da conta ou do namespace autorizado.");
-                    continue;
+                    cliente = await AceitarAsync(stoppingToken);
+                    if (cliente is null) continue;
+                    if (!AutorizarPeer(cliente, uid))
+                    {
+                        logger.LogWarning("Conexão local recusada: peer fora da conta ou do namespace autorizado.");
+                        continue;
+                    }
+                    // AD-104: cada conexão autorizada segue em tarefa própria; o accept volta a escutar na hora.
+                    // Atendimentos e recusas têm contagens separadas: recusa pendente nunca ocupa vaga de atendimento.
+                    if (Interlocked.Increment(ref atendidas) <= MaximoDeConexoes)
+                        Acompanhar(AtenderConexaoAsync(cliente, stoppingToken));
+                    else
+                    {
+                        Interlocked.Decrement(ref atendidas);
+                        // A vaga é aberta e a recusa escrita por inteiro antes de a conexão entrar na lista de
+                        // deslocáveis: um deslocamento nunca interrompe a escrita da mensagem.
+                        await AbrirVagaDeRecusaAsync(stoppingToken);
+                        if (!EscreverRecusa(cliente)) continue;
+                        Acompanhar(DrenarRecusaAsync(cliente, RegistrarRecusa(), stoppingToken));
+                    }
+                    cliente = null;
                 }
-                using var canal = new NetworkStream(cliente);
+                catch (Exception erro) when (!stoppingToken.IsCancellationRequested)
+                {
+                    // Um cliente nunca encerra o atendimento: exceção não tratada aqui pararia o host do Worker.
+                    logger.LogWarning("Conexão local encerrada ({Tipo}).", erro.GetType().Name);
+                }
+                finally
+                {
+                    cliente?.Dispose();
+                }
+            }
+        }
+        finally
+        {
+            // Os atendimentos em curso terminam (ou são cancelados pelo shutdown) antes de o serviço parar.
+            await Task.WhenAll(atendimentos.Keys);
+        }
+    }
+
+    private void Acompanhar(Task atendimento)
+    {
+        atendimentos.TryAdd(atendimento, 0);
+        _ = atendimento.ContinueWith(concluido => atendimentos.TryRemove(concluido, out _), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private async Task AtenderConexaoAsync(Socket cliente, CancellationToken stoppingToken)
+    {
+        await Task.Yield();
+        try
+        {
+            using (cliente)
+            await using (var canal = new NetworkStream(cliente))
                 await ReceberAsync(canal, stoppingToken);
-            }
-            catch (Exception erro) when (!stoppingToken.IsCancellationRequested)
-            {
-                // Um cliente nunca encerra o atendimento: exceção não tratada aqui pararia o host do Worker.
+        }
+        catch (Exception erro)
+        {
+            if (!stoppingToken.IsCancellationRequested)
                 logger.LogWarning("Conexão local encerrada ({Tipo}).", erro.GetType().Name);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref atendidas);
+        }
+    }
+
+    private sealed class Recusa
+    {
+        public CancellationTokenSource Deslocamento { get; } = new();
+        public long Inicio { get; } = Environment.TickCount64;
+        public TaskCompletionSource Encerrada { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private static byte[] Quadro(RespostaDaSupervisao resposta)
+    {
+        using var memoria = new MemoryStream();
+        ProtocoloDaSupervisao.EscreverAsync(memoria, resposta, ProtocoloDaSupervisao.MaximoResposta, CancellationToken.None)
+            .GetAwaiter().GetResult();
+        return memoria.ToArray();
+    }
+
+    // Com todas as vagas de recusa tomadas, desloca a mais antiga só depois da carência; até lá o accept espera (no
+    // máximo a carência), e a fila do listen segura as conexões seguintes. Assim os recursos continuam limitados.
+    private async Task AbrirVagaDeRecusaAsync(CancellationToken stoppingToken)
+    {
+        while (true)
+        {
+            Recusa antiga;
+            TimeSpan espera;
+            lock (recusas)
+            {
+                if (recusas.Count < MaximoDeRecusas) return;
+                antiga = recusas.First!.Value;
+                espera = CarenciaDaRecusa - TimeSpan.FromMilliseconds(Environment.TickCount64 - antiga.Inicio);
+                if (espera <= TimeSpan.Zero)
+                {
+                    recusas.RemoveFirst();
+                    antiga.Deslocamento.Cancel();
+                    return;
+                }
             }
+            await Task.WhenAny(antiga.Encerrada.Task, Task.Delay(espera, stoppingToken));
+            stoppingToken.ThrowIfCancellationRequested();
+        }
+    }
+
+    // A recusa (poucas centenas de bytes) é escrita de uma vez, sem bloquear, no buffer de um socket recém-aceito.
+    // Se o kernel não aceitar o quadro inteiro, a conexão é fechada em vez de receber uma mensagem truncada.
+    private bool EscreverRecusa(Socket cliente)
+    {
+        cliente.Blocking = false;
+        var enviados = cliente.Send(QuadroDeRecusa, SocketFlags.None, out var erro);
+        cliente.Blocking = true;
+        if (erro == SocketError.Success && enviados == QuadroDeRecusa.Length) return true;
+        logger.LogWarning("A recusa local não coube no buffer da conexão ({Codigo}).", erro);
+        return false;
+    }
+
+    private LinkedListNode<Recusa> RegistrarRecusa()
+    {
+        lock (recusas) return recusas.AddLast(new Recusa());
+    }
+
+    // A mensagem já foi entregue ao kernel. O pedido é drenado (até 5 s) para o fechamento não atropelar a escrita
+    // do cliente; o deslocamento só encurta essa espera.
+    private async Task DrenarRecusaAsync(Socket cliente, LinkedListNode<Recusa> vaga, CancellationToken stoppingToken)
+    {
+        await Task.Yield();
+        try
+        {
+            using var espera = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, vaga.Value.Deslocamento.Token);
+            espera.CancelAfter(TimeSpan.FromSeconds(5));
+            using (cliente)
+            await using (var canal = new NetworkStream(cliente))
+                await ProtocoloDaSupervisao.LerAsync<PedidoDaSupervisao>(canal, ProtocoloDaSupervisao.MaximoPedido,
+                    espera.Token);
+        }
+        catch (Exception erro)
+        {
+            // Cliente parado, pedido inválido ou recusa deslocada: a mensagem já foi entregue.
+            if (!stoppingToken.IsCancellationRequested && erro is not (OperationCanceledException or JsonException
+                    or InvalidDataException or EndOfStreamException or IOException))
+                logger.LogWarning("Conexão local recusada encerrada ({Tipo}).", erro.GetType().Name);
+        }
+        finally
+        {
+            lock (recusas)
+            {
+                if (vaga.List is not null) recusas.Remove(vaga);
+            }
+            vaga.Value.Deslocamento.Dispose();
+            vaga.Value.Encerrada.TrySetResult();
         }
     }
 
