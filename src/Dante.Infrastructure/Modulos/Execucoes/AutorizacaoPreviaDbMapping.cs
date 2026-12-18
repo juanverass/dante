@@ -22,7 +22,12 @@ public sealed class AutorizacaoPreviaDbMapping : EntidadeConfiguration<Autorizac
                 "conteudo::jsonb -> 'acoes' = to_jsonb(acoes) AND conteudo::jsonb -> 'grupos' = to_jsonb(grupos) AND " +
                 "conteudo::jsonb -> 'issues' = to_jsonb(issues) AND conteudo::jsonb ->> 'paralelismo' = paralelismo::text AND " +
                 "conteudo::jsonb ->> 'maximoDeIssues' = maximo_de_issues::text AND " +
-                "(conteudo::jsonb ->> 'validaAte')::timestamptz = valida_ate");
+                "(conteudo::jsonb ->> 'validaAte')::timestamptz = valida_ate AND " +
+                "conteudo::jsonb ->> 'substitui' IS NOT DISTINCT FROM substitui::text AND " +
+                "COALESCE(conteudo::jsonb -> 'refazer', '[]'::jsonb) = to_jsonb(refazer)");
+            t.HasCheckConstraint("ck_autorizacoes_previas_substituicao",
+                "(substitui IS NULL OR substitui <> id) AND (cardinality(refazer) = 0 OR substitui IS NOT NULL) AND " +
+                "(cardinality(issues) = 0 OR refazer <@ issues)");
             t.HasCheckConstraint("ck_autorizacoes_previas_limites",
                 $"paralelismo BETWEEN 1 AND {AutorizacaoPrevia.TetoDeParalelismo} AND " +
                 $"maximo_de_issues BETWEEN 1 AND {AutorizacaoPrevia.TetoDeIssues} AND valida_ate > criada_em AND " +
@@ -41,9 +46,13 @@ public sealed class AutorizacaoPreviaDbMapping : EntidadeConfiguration<Autorizac
         b.Ignore(x => x.Acoes);
         b.Ignore(x => x.Issues);
         b.Ignore(x => x.GruposAutorizados);
+        b.Ignore(x => x.Refazer);
         b.Property<List<string>>("grupos").HasField("grupos").HasColumnName("grupos").HasColumnType("text[]");
         b.Property<List<string>>("acoes").HasField("acoes").HasColumnName("acoes").HasColumnType("text[]");
         b.Property<List<int>>("issues").HasField("issues").HasColumnName("issues").HasColumnType("integer[]");
+        b.Property<List<int>>("refazer").HasField("refazer").HasColumnName("refazer").HasColumnType("integer[]").HasDefaultValueSql("'{}'");
+        b.Property(x => x.Substitui).HasColumnName("substitui");
+        b.HasOne<AutorizacaoPrevia>().WithMany().HasForeignKey(x => x.Substitui).OnDelete(DeleteBehavior.Restrict);
         b.Property(x => x.Paralelismo).HasColumnName("paralelismo");
         b.Property(x => x.MaximoDeIssues).HasColumnName("maximo_de_issues");
         b.Property(x => x.CriadaEm).HasColumnName("criada_em");

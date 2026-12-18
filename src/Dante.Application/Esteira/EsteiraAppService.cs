@@ -69,6 +69,10 @@ public sealed class EsteiraAppService(
         var lida = await selecao.SelecionarAsync(autorizacao.Alias, cancellationToken);
         if (lida.Situacao != SituacaoDaSelecao.Concluida) return new(lida.Mensagem ?? "a seleção não foi concluída", RepetirApos: lida.RepetirApos);
         var jaAssumidas = assumidas.Select(i => i.Issue).ToHashSet();
+        // O que ficou em qualquer autorização substituída antes desta já teve a sua vez; só recomeça o que o dono mandou refazer (AD-143).
+        if (autorizacao.Substitui is { } anterior)
+            jaAssumidas.UnionWith((await issues.ListarDaCadeiaAsync(anterior, cancellationToken)).Select(i => i.Issue)
+                .Except(autorizacao.Refazer));
         var candidatas = lida.Candidatas.Where(c => autorizacao.AdmiteIssue(c.Identidade.Numero) && !jaAssumidas.Contains(c.Identidade.Numero)).ToArray();
         if (candidatas.Length == 0) return new("nenhuma Issue elegível");
         // Grupo menos ocupado entre os autorizados, na ordem em que o dono os listou.

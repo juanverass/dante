@@ -55,12 +55,21 @@ Veredito "bloqueado", conteúdo alterado depois da revisão, erro desconhecido e
 antes de ligar os limites: `esteira-retomar <E…>`.
 
 Issue que a esteira já encerrou por fim de sessão volta sozinha, na mesma worktree, quando há vaga: autorização em vigor, Issue aberta e
-em `status:in-progress`. As encerradas por outro motivo só voltam por outra autorização. Para uma encerrada não voltar, tire
+em `status:in-progress`. As encerradas por outro motivo só voltam por outra autorização que as liste em refazer (abaixo). Para uma encerrada não voltar, tire
 `status:in-progress` ou feche a Issue.
 
 Push aceito que o GitHub demora a mostrar é conferido por até 10 min; a esteira segue quando a branch aparece no commit aprovado, sem
 outro push. Passado esse prazo, mesmo com o GitHub fora do ar, ela libera a vaga e chama você; depois que ele voltar,
 `esteira-retomar <E…>` confere de novo.
+
+## Trocar a autorização com a fila andando (AD-143)
+
+`autorizacao-substituir` propõe uma autorização nova no lugar da que está em vigor; a confirmação pelo hash faz a troca de uma vez:
+
+- segue sob a nova, na mesma execução e worktree, tudo o que não foi entregue: em andamento, esperando você ou encerrado por fim de sessão;
+- a nova precisa cobrir o que está em curso: Issue, grupo na mesma versão, ações e política. Faltando algo, nada muda e a resposta diz o quê;
+- `407:refazer` recomeça a Issue do zero. Cancele antes a execução antiga e devolva a Issue a `status:ready`; a worktree antiga fica;
+- com uma ação aprovada ou em execução (um push, por exemplo), a troca é recusada: repita em instantes.
 
 ## O que ainda é seu
 
@@ -68,4 +77,4 @@ outro push. Passado esse prazo, mesmo com o GitHub fora do ar, ela libera a vaga
 - Disparar o CI em projeto com CI manual (o próprio D.A.N.T.E.), e depois `esteira-retomar`.
 - CI vermelho depois da PR: a esteira para e mostra o motivo.
 - Issue escrita por outra pessoa: use o fluxo supervisionado.
-- Qualquer mudança de política, versão de grupo, limite ou prazo: proponha outra autorização.
+- Qualquer mudança de Issues, limite ou prazo: substitua a autorização. Política ou versão de grupo diferente só depois de terminar o que está em curso.

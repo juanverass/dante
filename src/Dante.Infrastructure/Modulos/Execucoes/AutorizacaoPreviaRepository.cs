@@ -12,6 +12,14 @@ public sealed class AutorizacaoPreviaRepository(OrquestracaoDbContext context)
     public async Task<IReadOnlyList<AutorizacaoPrevia>> ListarAtivasAsync(CancellationToken cancellationToken = default) =>
         await DbSet.Where(x => x.Estado == EstadoDaAutorizacaoPrevia.Ativa).OrderBy(x => x.Alias).ToListAsync(cancellationToken);
 
+    public async Task<AutorizacaoPrevia?> ObterParaAtualizarAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        if (Context.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Travar a autorização exige uma transação.");
+        return (await DbSet.FromSql($"SELECT *, xmin FROM orquestracao.autorizacoes_previas WHERE id = {id} FOR UPDATE")
+            .ToListAsync(cancellationToken)).SingleOrDefault();
+    }
+
     public async Task<IReadOnlyList<AutorizacaoPrevia>> ListarDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
         int limite, CancellationToken cancellationToken = default) =>
         await DbSet.Where(FiltroDeIdentidades.De<AutorizacaoPrevia>(identidades, x => x.CanalDoDono, x => x.IdDoDono)).OrderByDescending(x => x.CriadaEm).Take(limite)

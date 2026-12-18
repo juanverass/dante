@@ -16,7 +16,8 @@ public enum EstadoDaIssueDaEsteira
 
 // Issue que a esteira assumiu sob uma autorização prévia (#369, AD-97), com a execução que a resolve. É o vínculo que o
 // gateway exige para aprovar por autorização prévia e o registro que conta o limite de Issues: uma Issue entra uma vez por
-// autorização, então uma falha nunca vira repetição automática. O vínculo é imutável; só o acompanhamento muda.
+// autorização, então uma falha nunca vira repetição automática. O vínculo só muda quando o dono troca a autorização (AD-143); no
+// resto, só o acompanhamento muda.
 public sealed class IssueDaEsteira : EntidadeBase
 {
     private IssueDaEsteira()
@@ -88,6 +89,17 @@ public sealed class IssueDaEsteira : EntidadeBase
         if (Estado != EstadoDaIssueDaEsteira.Encerrada || PullRequest is not null)
             throw new TransicaoInvalidaException("Issue da esteira", Estado.ToString(), EstadoDaIssueDaEsteira.EmAndamento.ToString());
         (Estado, Motivo, AtualizadaEm) = (EstadoDaIssueDaEsteira.EmAndamento, null, quando);
+    }
+
+    // O dono trocou a autorização (#452, AD-143): execução, worktree, estado e motivo continuam; só muda sob qual ela está. Quem chama
+    // confere a cobertura, e o banco confere de novo.
+    public void Transferir(AutorizacaoPrevia nova, DateTimeOffset quando)
+    {
+        ArgumentNullException.ThrowIfNull(nova);
+        if (Estado == EstadoDaIssueDaEsteira.Entregue || nova.Substitui != IdAutorizacao || nova.Alias != Alias || !nova.Vigente(quando) ||
+            !nova.AdmiteIssue(Issue) || nova.Refazer.Contains(Issue))
+            throw new InvalidOperationException($"A Issue #{Issue} não pode seguir sob a nova autorização.");
+        IdAutorizacao = nova.Id;
     }
 
     private void Encerrar(EstadoDaIssueDaEsteira para, string? motivo, DateTimeOffset quando)

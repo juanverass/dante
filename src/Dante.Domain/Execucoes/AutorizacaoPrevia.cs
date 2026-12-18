@@ -37,6 +37,8 @@ public sealed partial record GrupoAutorizado(string Nome, string HashDaVersao)
 // * no máximo N Issues (ou só as listadas), P ao mesmo tempo, até uma data.
 // Mudar qualquer coisa é propor outra. O dono pausa ou revoga a qualquer momento, e o que foi aprovado por ela e ainda não
 // começou deixa de executar. O conteúdo e o hash são imutáveis; o banco confere de novo (trigger).
+// Pode substituir a autorização em vigor do mesmo projeto (#452, AD-143): ao confirmar, a anterior encerra e o que ela conduzia segue
+// sob esta, desde que coberto por inteiro. Refazer lista as Issues que recomeçam do zero em vez de seguir.
 public sealed partial class AutorizacaoPrevia : EntidadeBase
 {
     // Decidir o artefato no gate do roteiro (AD-69) não é ação do catálogo; aqui ganha nome para ser concedido à parte.
@@ -56,6 +58,7 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     private readonly List<string> acoes = [];
     private readonly List<string> grupos = [];
     private readonly List<int> issues = [];
+    private readonly List<int> refazer = [];
 
     private AutorizacaoPrevia()
     {
@@ -63,7 +66,7 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
 
     public AutorizacaoPrevia(string alias, string canalDoDono, long idDoDono, string hashDaPolitica,
         IEnumerable<GrupoAutorizado> grupos, IEnumerable<string> acoes, IEnumerable<int> issues, int paralelismo,
-        int maximoDeIssues, DateTimeOffset criadaEm, DateTimeOffset validaAte)
+        int maximoDeIssues, DateTimeOffset criadaEm, DateTimeOffset validaAte, Guid? substitui = null, IEnumerable<int>? refazer = null)
     {
         if (alias is null || !AliasValido().IsMatch(alias)) throw new ArgumentException("Alias inválido na autorização.", nameof(alias));
         if (string.IsNullOrWhiteSpace(canalDoDono) || canalDoDono.Length > Execucao.TamanhoMaximoDoCanal)
@@ -82,6 +85,13 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
             throw new ArgumentException($"A autorização cobre de 1 a {TetoDeIssues} Issues.", nameof(maximoDeIssues));
         if (this.issues.Any(i => i < 1) || this.issues.Count > maximoDeIssues)
             throw new ArgumentException("Issues listadas inválidas ou além do máximo da autorização.", nameof(issues));
+        this.refazer.AddRange((refazer ?? []).Distinct().Order());
+        if (substitui == Guid.Empty) throw new ArgumentException("Autorização substituída inválida.", nameof(substitui));
+        if (this.refazer.Count > 0 && substitui is null)
+            throw new ArgumentException("Só uma autorização que substitui outra refaz Issues dela.", nameof(refazer));
+        if (this.refazer.Any(i => i < 1) || this.refazer.Count > maximoDeIssues || (this.issues.Count > 0 && this.refazer.Except(this.issues).Any()))
+            throw new ArgumentException("As Issues a refazer precisam estar entre as autorizadas.", nameof(refazer));
+        Substitui = substitui;
         if (paralelismo is < 1 or > TetoDeParalelismo)
             throw new ArgumentException($"O paralelismo da autorização vai de 1 a {TetoDeParalelismo}.", nameof(paralelismo));
         if (validaAte <= criadaEm || validaAte - criadaEm > ValidadeMaxima)
@@ -107,6 +117,10 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     public IReadOnlyList<string> Acoes => acoes;
     // Vazia: qualquer Issue elegível pela política, até o máximo.
     public IReadOnlyList<int> Issues => issues;
+    // A autorização em vigor que esta substitui ao ser confirmada; nula na maioria.
+    public Guid? Substitui { get; private set; }
+    // Issues da substituída que não seguem: entram de novo na seleção, com execução e worktree novas.
+    public IReadOnlyList<int> Refazer => refazer;
     public int Paralelismo { get; private set; }
     public int MaximoDeIssues { get; private set; }
     public DateTimeOffset CriadaEm { get; private set; }
@@ -125,6 +139,21 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     public bool Cobre(string acao, string? alias, DateTimeOffset quando) => Vigente(quando) && alias == Alias && acoes.Contains(acao);
 
     public bool AdmiteIssue(int issue) => issues.Count == 0 || issues.Contains(issue);
+
+    // O que falta nesta para uma Issue que a substituída conduzia seguir sob ela; nulo quando está toda coberta.
+    public string? FaltaParaReceber(IssueDaEsteira issue, AutorizacaoPrevia anterior, GrupoAutorizado grupo)
+    {
+        ArgumentNullException.ThrowIfNull(issue);
+        ArgumentNullException.ThrowIfNull(anterior);
+        ArgumentNullException.ThrowIfNull(grupo);
+        if (!AdmiteIssue(issue.Issue)) return $"a Issue #{issue.Issue} não está na lista";
+        if (HashDaPolitica != anterior.HashDaPolitica) return $"a política do projeto é outra, e a Issue #{issue.Issue} segue pela anterior";
+        if (!grupos.Contains(grupo.ToString())) return $"o grupo {grupo.Nome}, na versão da Issue #{issue.Issue}, não está autorizado";
+        var acao = "";
+        foreach (var concedida in anterior.acoes)
+            if (acao.Length == 0 && !acoes.Contains(concedida)) acao = concedida;
+        return acao.Length == 0 ? null : $"a ação {acao}, concedida à Issue #{issue.Issue}, não está autorizada";
+    }
 
     public void Confirmar(string canal, long idDoDecisor, string? hashConfirmado, DateTimeOffset quando)
     {
@@ -186,7 +215,8 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
             json.WriteString("canal", CanalDoDono);
             json.WriteString("criadaEm", Instante(CriadaEm));
             json.WriteNumber("dono", IdDoDono);
-            json.WriteString("formato", "1");
+            // O formato 1 não muda: as autorizações já confirmadas continuam com o mesmo texto e o mesmo hash.
+            json.WriteString("formato", Substitui is null ? "1" : "2");
             Lista(json, "grupos", grupos);
             json.WriteStartArray("issues");
             foreach (var issue in issues) json.WriteNumberValue(issue);
@@ -194,6 +224,13 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
             json.WriteNumber("maximoDeIssues", MaximoDeIssues);
             json.WriteNumber("paralelismo", Paralelismo);
             json.WriteString("politica", HashDaPolitica);
+            if (Substitui is { } anterior)
+            {
+                json.WriteStartArray("refazer");
+                foreach (var issue in refazer) json.WriteNumberValue(issue);
+                json.WriteEndArray();
+                json.WriteString("substitui", anterior.ToString("D"));
+            }
             json.WriteString("validaAte", Instante(ValidaAte));
             json.WriteEndObject();
         }

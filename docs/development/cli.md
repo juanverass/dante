@@ -536,6 +536,15 @@ dante supervisionar autorizacao-pausar <uuid>                              # val
 A proposta lê a política e a versão ativa dos grupos naquele momento. Se qualquer uma mudar, proponha outra. As ações podem ser
 listadas no lugar de `todas`; o merge não existe na lista. Um último argumento opcional restringe a Issues específicas (`12,15`).
 
+Trocar com a fila andando (#452, AD-143): a nova cita a que está em vigor e vale no lugar dela ao ser confirmada. O que estava em curso ou
+à espera segue na mesma execução; `n:refazer` recomeça a Issue do zero, depois de a execução antiga falhar ou ser cancelada.
+
+```bash
+dante supervisionar cancelar E10
+dante supervisionar autorizacao-substituir <uuid-em-vigor> engenharia 3 50 30 todas 401,403,407:refazer,452
+dante supervisionar autorizacao-confirmar <uuid-da-nova> <hash>
+```
+
 ### Execução contínua (#369, AD-99)
 
 No Worker: `Orquestracao__Esteira__Habilitada=true`. `RitmoSegundos` (10) e `SelecaoSegundos` (120) são opcionais. Para uma Issue ser

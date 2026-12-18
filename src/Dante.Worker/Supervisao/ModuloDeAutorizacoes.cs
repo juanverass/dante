@@ -14,6 +14,7 @@ internal sealed class ModuloDeAutorizacoes : IModuloDaSupervisao
         Leitura("autorizacoes", 0, async (c, t) => Ok(await Autorizacoes(c.Servicos).ListarAsync(c.Dono, t))),
         // A lista de Issues é opcional: seis ou sete argumentos.
         new("autorizacao-propor", TipoDeComandoDaSupervisao.Alteracao, 6, 7, ProporAsync),
+        Alteracao("autorizacao-substituir", 7, SubstituirAsync),
         Alteracao("autorizacao-confirmar", 2, async (c, t) =>
             Autorizacao(await Autorizacoes(c.Servicos).ConfirmarAsync(c.Dono, Id(c.Argumentos[0]), Hash(c.Argumentos[1]), t))),
         Alteracao("autorizacao-pausar", 1, async (c, t) =>
@@ -28,10 +29,27 @@ internal sealed class ModuloDeAutorizacoes : IModuloDaSupervisao
     {
         var (repo, grupos, paralelismo, maximo, dias, acoes, issues) = (c.Argumentos[0], c.Argumentos[1], c.Argumentos[2],
             c.Argumentos[3], c.Argumentos[4], c.Argumentos[5], c.Argumentos[6..]);
-        return Ok(await Autorizacoes(c.Servicos).ProporAsync(c.Dono, new(Alias(repo), Lista(grupos),
-            acoes == "todas" ? AutorizacaoPrevia.AcoesAutorizaveis : Lista(acoes), Numero(paralelismo), Numero(maximo),
-            TimeSpan.FromDays(Numero(dias)), issues is [var lista] ? Lista(lista).Select(Numero).ToArray() : null), t));
+        return Ok(await Autorizacoes(c.Servicos).ProporAsync(c.Dono, Nova(Alias(repo), grupos, paralelismo, maximo, dias, acoes,
+            issues is [var lista] ? Lista(lista).Select(Numero).ToArray() : null), t));
     }
+
+    // Troca sem esvaziar a fila (AD-143). O projeto é o da autorização em vigor; "407:refazer" na lista recomeça a Issue do zero.
+    private static async Task<RespostaDaSupervisao> SubstituirAsync(ChamadaDaSupervisao c, CancellationToken t)
+    {
+        const string Refazer = ":refazer";
+        var atual = Id(c.Argumentos[0]);
+        if ((await Autorizacoes(c.Servicos).ListarAsync(c.Dono, t)).FirstOrDefault(a => a.Id == atual) is not { } emVigor)
+            return Recusar("Autorização não encontrada.");
+        var itens = Lista(c.Argumentos[6]);
+        var issues = itens.Select(i => Numero(i.EndsWith(Refazer, StringComparison.Ordinal) ? i[..^Refazer.Length] : i)).ToArray();
+        var refazer = itens.Where(i => i.EndsWith(Refazer, StringComparison.Ordinal)).Select(i => Numero(i[..^Refazer.Length])).ToArray();
+        return Ok(await Autorizacoes(c.Servicos).ProporAsync(c.Dono, Nova(emVigor.Alias, c.Argumentos[1], c.Argumentos[2], c.Argumentos[3],
+            c.Argumentos[4], c.Argumentos[5], issues) with { Substitui = atual, Refazer = refazer }, t));
+    }
+
+    private static NovaAutorizacaoPreviaDto Nova(string alias, string grupos, string paralelismo, string maximo, string dias, string acoes,
+        int[]? issues) => new(alias, Lista(grupos), acoes == "todas" ? AutorizacaoPrevia.AcoesAutorizaveis : Lista(acoes), Numero(paralelismo),
+            Numero(maximo), TimeSpan.FromDays(Numero(dias)), issues);
 
     internal static IAutorizacoesPreviasAppService Autorizacoes(IServiceProvider servicos) =>
         servicos.GetRequiredService<IAutorizacoesPreviasAppService>();

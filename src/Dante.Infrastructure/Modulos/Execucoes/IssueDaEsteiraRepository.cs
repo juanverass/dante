@@ -16,6 +16,15 @@ public sealed class IssueDaEsteiraRepository(OrquestracaoDbContext context)
         CancellationToken cancellationToken = default) =>
         await DbSet.Where(x => x.IdAutorizacao == idAutorizacao).OrderBy(x => x.CriadaEm).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<IssueDaEsteira>> ListarDaCadeiaAsync(Guid idAutorizacao, CancellationToken cancellationToken = default) =>
+        await DbSet.FromSql($"""
+            WITH RECURSIVE cadeia AS (
+                SELECT id, substitui FROM orquestracao.autorizacoes_previas WHERE id = {idAutorizacao}
+                UNION
+                SELECT p.id, p.substitui FROM orquestracao.autorizacoes_previas p JOIN cadeia c ON p.id = c.substitui)
+            SELECT i.*, i.xmin FROM orquestracao.issues_da_esteira i JOIN cadeia c ON c.id = i.id_autorizacao
+            """).ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<IssueDaEsteira>> ListarEmAndamentoAsync(CancellationToken cancellationToken = default) =>
         await DbSet.Where(x => x.Estado == EstadoDaIssueDaEsteira.EmAndamento).OrderBy(x => x.CriadaEm).ToListAsync(cancellationToken);
 }
