@@ -202,6 +202,112 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await Assert.ThrowsAsync<ArgumentException>(() => Pedir("autorizacao-substituir", Campo(nova, "id"), "eng", "1", "1", "1", "todas", "7:outra"));
     }
 
+    // A → B → C: o que ficou em A, encerrado ou entregue, não volta só por C listá-lo, nem pela seleção nem direto no banco.
+    [PostgreSqlFact]
+    public async Task VezGastaValeParaACadeiaInteiraDeTrocasESoRefazerADevolve()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        e.Issue(7, "Entregue em A");
+        var a = await e.AutorizarAsync();
+        await e.EscreverAsync("turn:Tarefa do grupo", "a\n");
+        await e.RevisarAsync("aprovado", "ok");
+        await e.AteAsync(async () => (await e.IssuesAsync(a)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
+        e.Issue(8, "Falha em A");
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        e.Implementando().Single().Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed, "erro que ninguém conhece"));
+        await e.AteAsync(async () => (await e.IssuesAsync(a)).Single(i => i.Issue == 8).Estado == EstadoDaIssueDaEsteira.Encerrada);
+
+        var b = await ConfirmarAsync(e, await ProporTrocaAsync(e, a, [9]));
+        Assert.Empty(b.IssuesAssumidas);
+        var c = await ConfirmarAsync(e, await ProporTrocaAsync(e, b.Id, [7, 8, 9]));
+        // As duas voltam a parecer Issue nova no GitHub.
+        foreach (var n in new[] { 7, 8 })
+        {
+            e.GitHub.Issues[n].Labels.RemoveAll(l => l.StartsWith("status:"));
+            e.GitHub.Issues[n].Labels.Add("status:ready");
+        }
+        for (var i = 0; i < 4; i++) await e.VoltaAsync();
+        Assert.Empty(await e.IssuesAsync(c.Id));
+        Assert.Contains("nenhuma Issue elegível", e.Servico.Selecoes.Single().Motivo);
+        async Task InserirAsync(Guid autorizacao, int issue)
+        {
+            // Outra execução do mesmo dono, sem vínculo: só a regra da cadeia pode recusar.
+            await using var escopo = e.A.Provider.CreateAsyncScope();
+            var s = escopo.ServiceProvider;
+            var execucao = new Execucao(1000 + issue, TipoDeExecucao.Avulsa, DonoDaEsteira.Canal, DonoDaEsteira.IdDoUsuario, "{}", null, DateTimeOffset.UtcNow);
+            await s.GetRequiredService<IExecucaoRepository>().AdicionarAsync(execucao);
+            await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
+            await Executar(banco, "INSERT INTO orquestracao.issues_da_esteira (id, id_autorizacao, id_execucao, alias, issue, estado, criada_em, atualizada_em) " +
+                $"VALUES (gen_random_uuid(), '{autorizacao}', '{execucao.Id}', '@first', {issue}, 0, now(), now())");
+        }
+        foreach (var n in new[] { 7, 8 })
+        {
+            var recusa = await Assert.ThrowsAsync<PostgresException>(() => InserirAsync(c.Id, n));
+            Assert.Contains("já foi assumida", recusa.MessageText);
+        }
+
+        Assert.Contains("não há o que refazer", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ProporTrocaAsync(e, c.Id, [7, 8, 9], refazer: [7]))).Message);
+        var d = await ConfirmarAsync(e, await ProporTrocaAsync(e, c.Id, [7, 8, 9], refazer: [8]));
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        Assert.Equal(8, Assert.Single(await e.IssuesAsync(d.Id)).Issue);
+        Assert.Single(e.GitHub.Prs);
+    }
+
+    // Refazer não depende do estado da Issue: a execução precisa ter acabado, e nenhuma ação dela sobra autorizada.
+    [PostgreSqlFact]
+    public async Task RefazerCancelaAAcaoAprovadaERecusaComAcaoEmExecucaoOuExecucaoViva()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Issue(7, "Abandonada");
+        var antiga = await e.AutorizarAsync();
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        var viva = e.Implementando().Single();
+        var aprovada = await PrAprovadaAsync(e, antiga);
+        var troca = await ProporTrocaAsync(e, antiga, [7], refazer: [7]);
+
+        // Issue marcada como encerrada com a execução ainda viva: continua recusada.
+        await Executar(banco, "UPDATE orquestracao.issues_da_esteira SET estado = 3");
+        Assert.Contains("cancele E", (await TrocaRecusadaAsync(e, troca)).Message);
+        await CancelarAsync(e, Path.GetFileName(viva.StartOptions!.WorkingDirectory));
+        await e.AteAsync(async () => await Escalar(banco, "SELECT count(*) FROM orquestracao.execucoes WHERE estado = " +
+            (int)EstadoDaExecucao.Cancelada) == 1);
+
+        // Em execução: o efeito pode estar acontecendo.
+        await Executar(banco, $"UPDATE orquestracao.aprovacoes_de_acao SET estado = {(int)EstadoDaAprovacaoDeAcao.EmExecucao}, iniciada_em = now() WHERE id = '{aprovada}'");
+        Assert.Contains("está em execução", (await TrocaRecusadaAsync(e, troca)).Message);
+        Assert.Equal(EstadoDaAutorizacaoPrevia.Ativa, await EstadoAsync(e, antiga));
+        await Executar(banco, $"UPDATE orquestracao.aprovacoes_de_acao SET estado = {(int)EstadoDaAprovacaoDeAcao.Falhou}, encerrada_em = now(), motivo = 'teste' WHERE id = '{aprovada}'");
+        var outra = await PrAprovadaAsync(e, antiga);
+
+        await ConfirmarAsync(e, troca);
+        Assert.Equal((long)EstadoDaAprovacaoDeAcao.Cancelada, await Escalar(banco, $"SELECT estado::bigint FROM orquestracao.aprovacoes_de_acao WHERE id = '{outra}'"));
+        Assert.Empty(e.GitHub.Prs);
+        e.GitHub.Issues[7].Labels.RemoveAll(l => l.StartsWith("status:"));
+        e.GitHub.Issues[7].Labels.Add("status:ready");
+        await e.AteAsync(() => e.Implementando().Any(d => d != viva));
+    }
+
+    // Uma PR pedida e aprovada pela autorização, ainda sem execução.
+    private static async Task<Guid> PrAprovadaAsync(EsteiraDeTeste e, Guid autorizacao)
+    {
+        const string branch = "dante/claude/teste";
+        RepositorioGitDeTeste.Git(e.GitHub.RemotoGit!, "update-ref", $"refs/heads/{branch}", e.Ponta);
+        Guid pedido;
+        await using (var escopo = e.A.Provider.CreateAsyncScope())
+        {
+            var execucao = (await escopo.ServiceProvider.GetRequiredService<IIssueDaEsteiraRepository>().ListarDaAutorizacaoAsync(autorizacao)).Single().IdExecucao;
+            pedido = (await escopo.ServiceProvider.GetRequiredService<IMutacoesDeCodigoAppService>()
+                .SolicitarPullRequestAsync(DonoDaEsteira, execucao, "@first", 7, branch, null)).Aprovacao.Id;
+        }
+        await using (var escopo = e.A.Provider.CreateAsyncScope())
+            await escopo.ServiceProvider.GetRequiredService<IAprovacoesDeAcaoAppService>().AprovarPorAutorizacaoPreviaAsync(pedido);
+        return pedido;
+    }
+
     // A troca no meio da entrega: ou espera a ação em execução, ou a esteira continua sob a nova. Nunca dois efeitos.
     [PostgreSqlFact]
     public async Task TrocaJuntoComAEntregaNaoDuplicaEfeitoNemGastaTentativa()
@@ -213,17 +319,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.AteAsync(() => e.Implementando().Length == 1);
 
         // Aprovada pela autorização atual e ainda não executada: a troca espera.
-        const string branch = "dante/claude/teste";
-        RepositorioGitDeTeste.Git(e.GitHub.RemotoGit!, "update-ref", $"refs/heads/{branch}", e.Ponta);
-        Guid pedido;
-        await using (var escopo = e.A.Provider.CreateAsyncScope())
-        {
-            var execucao = (await escopo.ServiceProvider.GetRequiredService<IIssueDaEsteiraRepository>().ListarDaAutorizacaoAsync(atual)).Single().IdExecucao;
-            pedido = (await escopo.ServiceProvider.GetRequiredService<IMutacoesDeCodigoAppService>()
-                .SolicitarPullRequestAsync(DonoDaEsteira, execucao, "@first", 7, branch, null)).Aprovacao.Id;
-        }
-        await using (var escopo = e.A.Provider.CreateAsyncScope())
-            await escopo.ServiceProvider.GetRequiredService<IAprovacoesDeAcaoAppService>().AprovarPorAutorizacaoPreviaAsync(pedido);
+        var pedido = await PrAprovadaAsync(e, atual);
         var troca = await ProporTrocaAsync(e, atual, [7]);
         Assert.Contains("está em execução", (await TrocaRecusadaAsync(e, troca)).Message);
         Assert.Equal(EstadoDaAutorizacaoPrevia.Ativa, await EstadoAsync(e, atual));

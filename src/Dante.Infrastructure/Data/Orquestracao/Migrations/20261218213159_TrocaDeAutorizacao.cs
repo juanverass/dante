@@ -104,6 +104,7 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                     assumidas bigint;
                     em_andamento bigint;
                     anterior orquestracao.autorizacoes_previas%ROWTYPE;
+                    repetidas bigint;
                 BEGIN
                     IF TG_OP = 'DELETE' THEN
                         RAISE EXCEPTION 'issues da esteira não são removidas' USING ERRCODE = 'restrict_violation';
@@ -123,7 +124,9 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                            OR a.alias <> OLD.alias OR a.hash_da_politica <> anterior.hash_da_politica OR NOT anterior.acoes <@ a.acoes
                            OR NOT (cardinality(a.issues) = 0 OR OLD.issue = ANY (a.issues)) OR OLD.issue = ANY (a.refazer)
                            OR NOT EXISTS (SELECT 1 FROM orquestracao.roteiros_da_execucao r WHERE r.id_execucao = OLD.id_execucao
-                                          AND r.nome_do_grupo || ':' || r.hash_da_versao_do_grupo = ANY (a.grupos)) THEN
+                                          AND r.nome_do_grupo || ':' || r.hash_da_versao_do_grupo = ANY (a.grupos))
+                           OR EXISTS (SELECT 1 FROM orquestracao.aprovacoes_de_acao p WHERE p.id_execucao = OLD.id_execucao
+                                      AND p.id_autorizacao_previa = OLD.id_autorizacao AND p.estado IN (1, 5)) THEN
                             RAISE EXCEPTION 'a autorização prévia nova não cobre esta issue' USING ERRCODE = 'restrict_violation';
                         END IF;
                         SELECT count(*), count(*) FILTER (WHERE estado = 0) INTO assumidas, em_andamento
@@ -164,10 +167,21 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                                       AND e.id_do_usuario_no_canal = a.id_do_dono) THEN
                         RAISE EXCEPTION 'a autorização prévia não cobre esta issue' USING ERRCODE = 'restrict_violation';
                     END IF;
-                    -- O que ficou na substituída já teve a sua vez: só recomeça o que a nova lista em refazer.
-                    IF a.substitui IS NOT NULL AND NOT NEW.issue = ANY (a.refazer)
-                       AND EXISTS (SELECT 1 FROM orquestracao.issues_da_esteira i WHERE i.id_autorizacao = a.substitui AND i.issue = NEW.issue) THEN
-                        RAISE EXCEPTION 'a issue já foi assumida sob a autorização substituída' USING ERRCODE = 'restrict_violation';
+                    -- O que ficou em qualquer autorização da cadeia de trocas já teve a sua vez. Só recomeça o que esta lista em refazer, e
+                    -- só sem entrega, com a execução antiga encerrada e nenhuma ação dela ainda por rodar.
+                    IF a.substitui IS NOT NULL THEN
+                        WITH RECURSIVE cadeia AS (
+                            SELECT s.id, s.substitui FROM orquestracao.autorizacoes_previas s WHERE s.id = a.substitui
+                            UNION
+                            SELECT s.id, s.substitui FROM orquestracao.autorizacoes_previas s JOIN cadeia c ON s.id = c.substitui)
+                        SELECT count(*) INTO repetidas FROM orquestracao.issues_da_esteira i JOIN cadeia c ON c.id = i.id_autorizacao
+                        JOIN orquestracao.execucoes e ON e.id = i.id_execucao
+                        WHERE i.issue = NEW.issue AND (NOT NEW.issue = ANY (a.refazer) OR i.estado <> 3 OR i.pull_request IS NOT NULL
+                            OR e.estado NOT IN (8, 9) OR EXISTS (SELECT 1 FROM orquestracao.aprovacoes_de_acao p
+                                WHERE p.id_execucao = i.id_execucao AND p.estado IN (1, 5)));
+                        IF repetidas > 0 THEN
+                            RAISE EXCEPTION 'a issue já foi assumida sob uma autorização substituída' USING ERRCODE = 'restrict_violation';
+                        END IF;
                     END IF;
                     SELECT count(*), count(*) FILTER (WHERE estado = 0) INTO assumidas, em_andamento
                     FROM orquestracao.issues_da_esteira WHERE id_autorizacao = a.id;

@@ -131,12 +131,21 @@ public sealed class AutorizacoesPreviasAppService(
                 if ((await aprovacoes.ListarDaExecucaoAsync(issue.IdExecucao, token)).FirstOrDefault(a => a.IdAutorizacaoPrevia == anterior.Id &&
                         a.Estado is EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao) is { } emCurso)
                     throw new InvalidOperationException($"Nada mudou: {emCurso.Acao} da Issue #{issue.Issue} está em execução. Repita em instantes.");
-            foreach (var issue in (await issues.ListarDaAutorizacaoAsync(anterior.Id, token)).Where(i => nova.Refazer.Contains(i.Issue) && EmCurso(i)))
+            // Refazer, em qualquer estado da Issue: a execução abandonada acabou mesmo, e nenhuma ação dela, aprovada por quem for, ainda roda.
+            foreach (var issue in (await issues.ListarDaCadeiaAsync(anterior.Id, token)).Where(i => nova.Refazer.Contains(i.Issue)))
             {
-                if (await execucoes.ObterPorIdAsync(issue.IdExecucao, token) is { } execucao &&
-                    execucao.Estado is not (EstadoDaExecucao.Cancelada or EstadoDaExecucao.Falhou))
+                var execucao = await execucoes.ObterParaAtualizarAsync(issue.IdExecucao, token) ??
+                    throw new InvalidOperationException("Execução não registrada.");
+                if (execucao.Estado is not (EstadoDaExecucao.Cancelada or EstadoDaExecucao.Falhou))
                     throw new InvalidOperationException($"Nada mudou: cancele {execucao.Codigo} antes de refazer a Issue #{issue.Issue}.");
-                issue.EncerrarSemEntrega("será refeita sob a autorização que substituiu esta", agora);
+                foreach (var acao in await aprovacoes.ListarDaExecucaoAsync(execucao.Id, token))
+                {
+                    if (acao.Estado == EstadoDaAprovacaoDeAcao.EmExecucao)
+                        throw new InvalidOperationException($"Nada mudou: {acao.Acao} da Issue #{issue.Issue} está em execução. Repita em instantes.");
+                    if (acao.Estado is EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.Pendente)
+                        acao.Cancelar("A Issue será refeita sob outra autorização; nada foi executado.", agora);
+                }
+                if (EmCurso(issue)) issue.EncerrarSemEntrega("será refeita sob a autorização que substituiu esta", agora);
             }
             // Uma gravação por passo: o banco admite uma autorização em vigor por projeto e confere cada transferência contra as duas.
             anterior.Revogar(anterior.CanalDoDono, anterior.IdDoDono, $"substituída por {nova.Hash[..AprovacaoDeAcaoDto.TamanhoDoHashCurto]}", agora);
@@ -157,9 +166,11 @@ public sealed class AutorizacoesPreviasAppService(
         if (anterior.Alias != nova.Alias || anterior.CanalDoDono != nova.CanalDoDono || anterior.IdDoDono != nova.IdDoDono)
             throw new InvalidOperationException("A autorização a substituir é de outro projeto ou de outra identidade.");
         var assumidas = await issues.ListarDaAutorizacaoAsync(anterior.Id, cancellationToken);
+        var cadeia = nova.Refazer.Count == 0 ? [] : await issues.ListarDaCadeiaAsync(anterior.Id, cancellationToken);
         foreach (var numero in nova.Refazer)
-            if (assumidas.SingleOrDefault(i => i.Issue == numero) is not { PullRequest: null, Estado: not EstadoDaIssueDaEsteira.Entregue })
-                throw new InvalidOperationException($"A Issue #{numero} não é uma Issue sem entrega da autorização a substituir; não há o que refazer.");
+            if (cadeia.Where(i => i.Issue == numero).ToArray() is not { Length: > 0 } dela ||
+                dela.Any(i => i.PullRequest is not null || i.Estado == EstadoDaIssueDaEsteira.Entregue))
+                throw new InvalidOperationException($"A Issue #{numero} não ficou sem entrega nas autorizações substituídas; não há o que refazer.");
         var seguem = new List<IssueDaEsteira>();
         var faltas = new List<string>();
         foreach (var issue in assumidas.Where(i => i.Estado != EstadoDaIssueDaEsteira.Entregue && !nova.Refazer.Contains(i.Issue)))
