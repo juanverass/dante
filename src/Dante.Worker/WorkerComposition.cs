@@ -19,6 +19,9 @@ internal static class WorkerComposition
 {
     public static IServiceCollection AddWorker(this IServiceCollection services, IConfiguration configuration)
     {
+        // Um dono, várias interfaces (#402, AD-106): só da configuração do host, lida aqui; inválida ou com a mesma identidade
+        // de canal em dois donos, impede a partida. Os adaptadores (Telegram, supervisão) resolvem o dono canônico por ela.
+        services.AddSingleton(ConfiguracaoDeIdentidades.Ler(configuration));
         // Sandbox de SO (AD-78/AD-79): só com SandboxDeSo:Habilitado=true explícito. Sem ele, nada muda: o lançador não
         // atende sandbox e a escrita é só a do sandbox da própria CLI (Codex). Antes da fila: a reconciliação dos scopes
         // órfãos do sandbox roda antes de qualquer trabalho ser reivindicado.

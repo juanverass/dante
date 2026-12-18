@@ -9,14 +9,19 @@ public interface IAprovacaoDeAcaoRepository : IRepository<AprovacaoDeAcao>
 {
     Task<IReadOnlyList<AprovacaoDeAcao>> ListarDaExecucaoAsync(Guid idExecucao, CancellationToken cancellationToken = default);
 
-    // Pedidos pendentes ou aprovados e ainda não executados do dono, mais antigos primeiro.
-    Task<IReadOnlyList<AprovacaoDeAcao>> ListarEmAbertoDoDonoAsync(string canal, long idDoDono,
+    // Pedidos pendentes ou aprovados e ainda não executados do dono, mais antigos primeiro. Com identidades ligadas
+    // (#402), os de qualquer uma delas.
+    Task<IReadOnlyList<AprovacaoDeAcao>> ListarEmAbertoDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
         CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<AprovacaoDeAcao>> ListarEmAbertoDoDonoAsync(string canal, long idDoDono,
+        CancellationToken cancellationToken = default) =>
+        ListarEmAbertoDoDonoAsync([new IdentidadeDeCanal(canal, idDoDono)], cancellationToken);
 
     // Os pedidos mais recentes do dono em qualquer estado, mais novos primeiro (#352: consulta do desfecho, inclusive
     // Incerto, pelo id curto).
-    Task<IReadOnlyList<AprovacaoDeAcao>> ListarRecentesDoDonoAsync(string canal, long idDoDono, int limite,
-        CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<AprovacaoDeAcao>> ListarRecentesDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
+        int limite, CancellationToken cancellationToken = default);
 
     // Em aberto com o prazo vencido em `agora` (para expirar).
     Task<IReadOnlyList<AprovacaoDeAcao>> ListarVencidasAsync(DateTimeOffset agora, int limite,

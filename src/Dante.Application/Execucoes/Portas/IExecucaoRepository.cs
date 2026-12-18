@@ -22,7 +22,7 @@ public interface IExecucaoRepository : IRepository<Execucao>
     Task<Execucao?> TravarComAncestraisAsync(Guid id, CancellationToken cancellationToken = default);
 
     // Do proprietário, sem rastreamento, da mais recente para a mais antiga: todas as não terminais e até
-    // limiteDeEncerradas das terminais.
-    Task<IReadOnlyList<Execucao>> ListarDoProprietarioAsync(string canal, long idDoUsuarioNoCanal, int limiteDeEncerradas,
-        CancellationToken cancellationToken = default);
+    // limiteDeEncerradas das terminais. Com identidades ligadas (#402), as de qualquer uma delas.
+    Task<IReadOnlyList<Execucao>> ListarDoProprietarioAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
+        int limiteDeEncerradas, CancellationToken cancellationToken = default);
 }
