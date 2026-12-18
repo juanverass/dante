@@ -33,6 +33,7 @@ internal static class ClienteDaSupervisao
         executar <uuid>
         ci <@repo> <pr> <sha-esperado>
         autorizacao-propor <@repo> <grupos> <paralelismo> <max-issues> <dias> <ações|todas> [issues]
+        autorizacao-substituir <uuid-em-vigor> <grupos> <paralelismo> <max-issues> <dias> <ações|todas> <issues, n:refazer>
         autorizacao-confirmar <uuid> <hash>
         autorizacao-pausar | autorizacao-retomar | autorizacao-revogar <uuid>
         autorizacoes

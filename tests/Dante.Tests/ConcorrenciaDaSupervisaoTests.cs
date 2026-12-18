@@ -53,6 +53,7 @@ public sealed class ConcorrenciaDaSupervisaoTests
             ["acoes"] = (Leitura, 0, 0), ["acao"] = (Leitura, 1, 1), ["aprovar"] = (Alteracao, 2, 2),
             ["recusar"] = (Alteracao, 1, 1), ["executar"] = (Alteracao, 1, 1), ["ci"] = (Leitura, 3, 3),
             ["autorizacoes"] = (Leitura, 0, 0), ["autorizacao-propor"] = (Alteracao, 6, 7),
+            ["autorizacao-substituir"] = (Alteracao, 7, 7),
             ["autorizacao-confirmar"] = (Alteracao, 2, 2), ["autorizacao-pausar"] = (Alteracao, 1, 1),
             ["autorizacao-retomar"] = (Alteracao, 1, 1), ["autorizacao-revogar"] = (Alteracao, 1, 1),
             ["esteira"] = (Leitura, 0, 0), ["esteira-retomar"] = (Alteracao, 1, 1), ["projetos"] = (Leitura, 0, 0),

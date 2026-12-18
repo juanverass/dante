@@ -12,6 +12,9 @@ public sealed class AutorizacoesPreviasAppService(
     IExecucaoRepository execucoes,
     IPoliticasDaEsteira politicas,
     ICadastroDeGruposAppService grupos,
+    IRoteiroDaExecucaoRepository roteiros,
+    IAprovacaoDeAcaoRepository aprovacoes,
+    IFilaDeTrabalho fila,
     IUnitOfWorkDaOrquestracao unidade,
     TimeProvider? relogio = null) : IAutorizacoesPreviasAppService
 {
@@ -46,7 +49,15 @@ public sealed class AutorizacoesPreviasAppService(
         }
         var agora = relogio.GetUtcNow();
         var proposta = new AutorizacaoPrevia(alias, dono.Canal, dono.IdDoUsuario, politica.Hash, autorizados, nova.Acoes ?? [],
-            nova.Issues ?? [], nova.Paralelismo, nova.MaximoDeIssues, agora, agora + nova.Validade);
+            nova.Issues ?? [], nova.Paralelismo, nova.MaximoDeIssues, agora, agora + nova.Validade, nova.Substitui, nova.Refazer);
+        if (nova.Substitui is { } idAnterior)
+        {
+            if (await autorizacoes.ObterPorIdAsync(idAnterior, cancellationToken) is not { } anterior ||
+                !dono.EDono(anterior.CanalDoDono, anterior.IdDoDono))
+                throw new InvalidOperationException("A autorização a substituir não existe.");
+            // O que já faltaria aparece antes de o dono decidir; a confirmação confere tudo de novo, com as linhas travadas.
+            await OQueSegueAsync(proposta, anterior, cancellationToken);
+        }
         await autorizacoes.AdicionarAsync(proposta, cancellationToken);
         await unidade.SalvarAlteracoesAsync(cancellationToken);
         return await DtoAsync(proposta, cancellationToken);
@@ -54,7 +65,8 @@ public sealed class AutorizacoesPreviasAppService(
 
     public Task<AutorizacaoPreviaDto?> ConfirmarAsync(ProprietarioDaExecucao dono, Guid id, string? hash,
         CancellationToken cancellationToken = default) =>
-        MudarAsync(dono, id, a => a.Confirmar(a.CanalDoDono, a.IdDoDono, hash, relogio.GetUtcNow()), cancellationToken);
+        MudarAsync(dono, id, a => a.Confirmar(a.CanalDoDono, a.IdDoDono, hash, relogio.GetUtcNow()), cancellationToken,
+            (a, token) => a.Substitui is null ? null : TrocarAsync(a, hash, token));
 
     public Task<AutorizacaoPreviaDto?> PausarAsync(ProprietarioDaExecucao dono, Guid id, string? motivo,
         CancellationToken cancellationToken = default) =>
@@ -80,17 +92,21 @@ public sealed class AutorizacoesPreviasAppService(
     }
 
     private async Task<AutorizacaoPreviaDto?> MudarAsync(ProprietarioDaExecucao dono, Guid id, Action<AutorizacaoPrevia> mudanca,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Func<AutorizacaoPrevia, CancellationToken, Task?>? emVez = null)
     {
         ArgumentNullException.ThrowIfNull(dono);
         if (await autorizacoes.ObterPorIdAsync(id, cancellationToken) is not { } autorizacao ||
             !dono.EDono(autorizacao.CanalDoDono, autorizacao.IdDoDono)) return null;
         // Identidade ligada (#402): quem decide é o dono gravado na autorização, conferido acima entre as identidades
         // ligadas a ele; o domínio continua exigindo esse dono.
-        mudanca(autorizacao);
         try
         {
-            await unidade.SalvarAlteracoesAsync(cancellationToken);
+            if (emVez?.Invoke(autorizacao, cancellationToken) is { } outra) await outra;
+            else
+            {
+                mudanca(autorizacao);
+                await unidade.SalvarAlteracoesAsync(cancellationToken);
+            }
         }
         catch (ConflitoDeConcorrenciaException)
         {
@@ -100,6 +116,70 @@ public sealed class AutorizacoesPreviasAppService(
         }
         return await DtoAsync(autorizacao, cancellationToken);
     }
+
+    // Troca numa transação (#452, AD-143): a anterior encerra, esta entra em vigor e o que estava em curso passa para ela. A trava na
+    // anterior é a mesma que uma Issue nova e a aprovação de uma ação pedem no banco: ou terminaram antes daqui, ou já veem a troca.
+    private Task TrocarAsync(AutorizacaoPrevia nova, string? hash, CancellationToken cancellationToken) =>
+        fila.ExecutarEmTransacaoAsync(async token =>
+        {
+            var anterior = await autorizacoes.ObterParaAtualizarAsync(nova.Substitui!.Value, token) ??
+                throw new InvalidOperationException("A autorização a substituir não existe.");
+            var agora = relogio.GetUtcNow();
+            var seguem = await OQueSegueAsync(nova, anterior, token);
+            foreach (var issue in seguem)
+                // Aprovada ou em execução pela anterior: trocar agora a cancelaria, ou gastaria uma tentativa à toa.
+                if ((await aprovacoes.ListarDaExecucaoAsync(issue.IdExecucao, token)).FirstOrDefault(a => a.IdAutorizacaoPrevia == anterior.Id &&
+                        a.Estado is EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao) is { } emCurso)
+                    throw new InvalidOperationException($"Nada mudou: {emCurso.Acao} da Issue #{issue.Issue} está em execução. Repita em instantes.");
+            foreach (var issue in (await issues.ListarDaAutorizacaoAsync(anterior.Id, token)).Where(i => nova.Refazer.Contains(i.Issue) && EmCurso(i)))
+            {
+                if (await execucoes.ObterPorIdAsync(issue.IdExecucao, token) is { } execucao &&
+                    execucao.Estado is not (EstadoDaExecucao.Cancelada or EstadoDaExecucao.Falhou))
+                    throw new InvalidOperationException($"Nada mudou: cancele {execucao.Codigo} antes de refazer a Issue #{issue.Issue}.");
+                issue.EncerrarSemEntrega("será refeita sob a autorização que substituiu esta", agora);
+            }
+            // Uma gravação por passo: o banco admite uma autorização em vigor por projeto e confere cada transferência contra as duas.
+            anterior.Revogar(anterior.CanalDoDono, anterior.IdDoDono, $"substituída por {nova.Hash[..AprovacaoDeAcaoDto.TamanhoDoHashCurto]}", agora);
+            await unidade.SalvarAlteracoesAsync(token);
+            nova.Confirmar(nova.CanalDoDono, nova.IdDoDono, hash, agora);
+            await unidade.SalvarAlteracoesAsync(token);
+            foreach (var issue in seguem) issue.Transferir(nova, agora);
+            await unidade.SalvarAlteracoesAsync(token);
+        }, cancellationToken);
+
+    // As Issues da anterior que passam para a nova: tudo o que não foi entregue, menos o que será refeito. Cobertura incompleta do que
+    // está em curso recusa a troca inteira; a encerrada que a nova não cobre só fica onde está.
+    private async Task<IReadOnlyList<IssueDaEsteira>> OQueSegueAsync(AutorizacaoPrevia nova, AutorizacaoPrevia anterior,
+        CancellationToken cancellationToken)
+    {
+        if (anterior.Estado is not (EstadoDaAutorizacaoPrevia.Ativa or EstadoDaAutorizacaoPrevia.Pausada))
+            throw new InvalidOperationException("A autorização a substituir não está mais em vigor; proponha outra.");
+        if (anterior.Alias != nova.Alias || anterior.CanalDoDono != nova.CanalDoDono || anterior.IdDoDono != nova.IdDoDono)
+            throw new InvalidOperationException("A autorização a substituir é de outro projeto ou de outra identidade.");
+        var assumidas = await issues.ListarDaAutorizacaoAsync(anterior.Id, cancellationToken);
+        foreach (var numero in nova.Refazer)
+            if (assumidas.SingleOrDefault(i => i.Issue == numero) is not { PullRequest: null, Estado: not EstadoDaIssueDaEsteira.Entregue })
+                throw new InvalidOperationException($"A Issue #{numero} não é uma Issue sem entrega da autorização a substituir; não há o que refazer.");
+        var seguem = new List<IssueDaEsteira>();
+        var faltas = new List<string>();
+        foreach (var issue in assumidas.Where(i => i.Estado != EstadoDaIssueDaEsteira.Entregue && !nova.Refazer.Contains(i.Issue)))
+        {
+            var roteiro = await roteiros.ObterDaExecucaoAsync(issue.IdExecucao, cancellationToken) ??
+                throw new InvalidOperationException("Roteiro não registrado.");
+            if (nova.FaltaParaReceber(issue, anterior, new GrupoAutorizado(roteiro.NomeDoGrupo, roteiro.HashDaVersaoDoGrupo)) is not { } falta)
+                seguem.Add(issue);
+            else if (EmCurso(issue)) faltas.Add(falta);
+        }
+        if (faltas.Count > 0)
+            throw new InvalidOperationException($"A autorização nova não cobre o que está em curso: {string.Join("; ", faltas)}.");
+        if (seguem.Count > nova.MaximoDeIssues)
+            throw new InvalidOperationException($"{seguem.Count} Issues seguiriam sob a autorização nova, que admite {nova.MaximoDeIssues}.");
+        if (seguem.Count(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento) is var andando && andando > nova.Paralelismo)
+            throw new InvalidOperationException($"{andando} Issues estão em andamento, e a autorização nova admite {nova.Paralelismo} ao mesmo tempo.");
+        return seguem;
+    }
+
+    private static bool EmCurso(IssueDaEsteira issue) => issue.Estado is EstadoDaIssueDaEsteira.EmAndamento or EstadoDaIssueDaEsteira.AguardandoPessoa;
 
     private async Task<AutorizacaoPreviaDto> DtoAsync(AutorizacaoPrevia a, CancellationToken cancellationToken)
     {
@@ -111,6 +191,9 @@ public sealed class AutorizacoesPreviasAppService(
                 issue.PullRequest, issue.AtualizadaEm));
         }
         return new AutorizacaoPreviaDto(a.Id, a.Alias, a.Estado, a.Vigente(relogio.GetUtcNow()), a.Grupos, a.Acoes, a.Issues,
-            a.Paralelismo, a.MaximoDeIssues, a.HashDaPolitica, a.CriadaEm, a.ValidaAte, a.Hash, a.Motivo, assumidas);
+            a.Paralelismo, a.MaximoDeIssues, a.HashDaPolitica, a.CriadaEm, a.ValidaAte, a.Hash, a.Motivo, assumidas)
+        {
+            Substitui = a.Substitui, Refazer = a.Refazer
+        };
     }
 }
