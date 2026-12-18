@@ -54,19 +54,19 @@ public sealed class AutorizacoesPreviasAppService(
 
     public Task<AutorizacaoPreviaDto?> ConfirmarAsync(ProprietarioDaExecucao dono, Guid id, string? hash,
         CancellationToken cancellationToken = default) =>
-        MudarAsync(dono, id, a => a.Confirmar(dono.Canal, dono.IdDoUsuario, hash, relogio.GetUtcNow()), cancellationToken);
+        MudarAsync(dono, id, a => a.Confirmar(a.CanalDoDono, a.IdDoDono, hash, relogio.GetUtcNow()), cancellationToken);
 
     public Task<AutorizacaoPreviaDto?> PausarAsync(ProprietarioDaExecucao dono, Guid id, string? motivo,
         CancellationToken cancellationToken = default) =>
-        MudarAsync(dono, id, a => a.Pausar(dono.Canal, dono.IdDoUsuario, ProtecaoDeSegredos.Redigir(motivo)), cancellationToken);
+        MudarAsync(dono, id, a => a.Pausar(a.CanalDoDono, a.IdDoDono, ProtecaoDeSegredos.Redigir(motivo)), cancellationToken);
 
     public Task<AutorizacaoPreviaDto?> RetomarAsync(ProprietarioDaExecucao dono, Guid id,
         CancellationToken cancellationToken = default) =>
-        MudarAsync(dono, id, a => a.Retomar(dono.Canal, dono.IdDoUsuario, relogio.GetUtcNow()), cancellationToken);
+        MudarAsync(dono, id, a => a.Retomar(a.CanalDoDono, a.IdDoDono, relogio.GetUtcNow()), cancellationToken);
 
     public Task<AutorizacaoPreviaDto?> RevogarAsync(ProprietarioDaExecucao dono, Guid id, string? motivo,
         CancellationToken cancellationToken = default) =>
-        MudarAsync(dono, id, a => a.Revogar(dono.Canal, dono.IdDoUsuario, ProtecaoDeSegredos.Redigir(motivo), relogio.GetUtcNow()),
+        MudarAsync(dono, id, a => a.Revogar(a.CanalDoDono, a.IdDoDono, ProtecaoDeSegredos.Redigir(motivo), relogio.GetUtcNow()),
             cancellationToken);
 
     public async Task<IReadOnlyList<AutorizacaoPreviaDto>> ListarAsync(ProprietarioDaExecucao dono,
@@ -74,7 +74,7 @@ public sealed class AutorizacoesPreviasAppService(
     {
         ArgumentNullException.ThrowIfNull(dono);
         var dtos = new List<AutorizacaoPreviaDto>();
-        foreach (var autorizacao in await autorizacoes.ListarDoDonoAsync(dono.Canal, dono.IdDoUsuario, LimiteDaLista, cancellationToken))
+        foreach (var autorizacao in await autorizacoes.ListarDoDonoAsync(dono.Identidades, LimiteDaLista, cancellationToken))
             dtos.Add(await DtoAsync(autorizacao, cancellationToken));
         return dtos;
     }
@@ -85,6 +85,8 @@ public sealed class AutorizacoesPreviasAppService(
         ArgumentNullException.ThrowIfNull(dono);
         if (await autorizacoes.ObterPorIdAsync(id, cancellationToken) is not { } autorizacao ||
             !dono.EDono(autorizacao.CanalDoDono, autorizacao.IdDoDono)) return null;
+        // Identidade ligada (#402): quem decide é o dono gravado na autorização, conferido acima entre as identidades
+        // ligadas a ele; o domínio continua exigindo esse dono.
         mudanca(autorizacao);
         try
         {

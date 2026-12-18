@@ -21,7 +21,8 @@ internal sealed class ComandosDaSupervisao(
     IServiceScopeFactory escopos,
     ExecutorDeRoteirosDaFila executor,
     JobRegistry jobs,
-    SinalDaFila sinal)
+    SinalDaFila sinal,
+    IdentidadesDoHost? identidades = null)
 {
     internal const string Canal = "cli-local";
 
@@ -31,7 +32,9 @@ internal sealed class ComandosDaSupervisao(
             args.Any(valor => string.IsNullOrWhiteSpace(valor) || valor.Contains('\0')))
             return Recusar("Comando local inválido.", 2);
 
-        var dono = new ProprietarioDaExecucao(Canal, uid);
+        // Ponto único da identidade (#402, AD-106): o UID veio do kernel (SO_PEERCRED) e já foi conferido pelo socket;
+        // aqui vira o dono canônico, com as identidades de outras interfaces ligadas a ele pela configuração do host.
+        var dono = (identidades ?? IdentidadesDoHost.Nenhuma).Resolver(Canal, uid);
         await using var escopo = escopos.CreateAsyncScope();
         var servicos = escopo.ServiceProvider;
         var cauda = args[1..];
@@ -265,8 +268,10 @@ internal sealed class ComandosDaSupervisao(
         if (comando == "claim")
         {
             var trabalhos = await servicos.GetRequiredService<IFilaDeTrabalho>().ListarAtivosAsync([roteiro.IdExecucao], token);
+            // A chave é a de quem criou o roteiro, que pode ser outra interface ligada ao mesmo dono (#402).
+            var criador = new ProprietarioDaExecucao(roteiro.Canal, roteiro.IdDoUsuarioNoCanal);
             if (!trabalhos.Any(t => t.DisponivelEm == DateTimeOffset.MaxValue &&
-                t.ChaveDeDeduplicacao.StartsWith(ChaveDoRoteiroComClaim.Prefixo(dono, alias, issue), StringComparison.Ordinal)))
+                t.ChaveDeDeduplicacao.StartsWith(ChaveDoRoteiroComClaim.Prefixo(criador, alias, issue), StringComparison.Ordinal)))
                 return Recusar("O roteiro não aguarda claim para esta Issue.");
             return Ok(await mutacoes.SolicitarReivindicacaoAsync(dono, roteiro.IdExecucao, alias, issue, token));
         }

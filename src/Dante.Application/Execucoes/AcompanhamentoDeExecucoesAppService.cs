@@ -24,7 +24,7 @@ public sealed class AcompanhamentoDeExecucoesAppService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(proprietario);
-        var lista = await execucoes.ListarDoProprietarioAsync(proprietario.Canal, proprietario.IdDoUsuario,
+        var lista = await execucoes.ListarDoProprietarioAsync(proprietario.Identidades,
             todas ? EncerradasEmTodas : EncerradasRecentes, cancellationToken);
         return await ResumirAsync(lista, cancellationToken);
     }
@@ -95,7 +95,7 @@ public sealed class AcompanhamentoDeExecucoesAppService(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(proprietario);
-        var lista = await execucoes.ListarDoProprietarioAsync(proprietario.Canal, proprietario.IdDoUsuario, 0,
+        var lista = await execucoes.ListarDoProprietarioAsync(proprietario.Identidades, 0,
             cancellationToken);
         return await ResumirAsync(lista, cancellationToken);
     }

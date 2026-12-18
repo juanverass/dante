@@ -13,7 +13,8 @@ namespace Dante.Worker.Telegram;
 // execução, gates da esteira, IDs, SHAs, contenção e redação são da Application. Não há payload livre: cada operação tem
 // argumentos posicionais tipados, e só a revisão e o título da PR levam texto, que viram parâmetros do payload e passam
 // pela proteção de segredos. Só existe com Orquestracao:Habilitada (depende do ledger e do gateway).
-public sealed class TelegramGitHub(IServiceScopeFactory escopos, ILogger<TelegramGitHub> logger)
+public sealed class TelegramGitHub(IServiceScopeFactory escopos, ILogger<TelegramGitHub> logger,
+    IdentidadesDoHost? identidades = null)
 {
     public const string Desabilitado =
         "Operações no GitHub não estão habilitadas neste Worker (dependem do ledger de execuções).";
@@ -22,7 +23,10 @@ public sealed class TelegramGitHub(IServiceScopeFactory escopos, ILogger<Telegra
         "/github pr <E…> <@alias> <issue> <branch> [título] | /github revisao <E…> <@alias> <pr> <texto> | " +
         "/github concluir <E…> <@alias> <issue> <pr>";
 
-    private static ProprietarioDaExecucao Dono(long idDoUsuario) => new(LedgerChannel.Telegram, idDoUsuario);
+    // Ponto único da identidade (#402, AD-106): o usuário já passou pela allowlist; aqui vira o dono canônico, com as
+    // identidades de outras interfaces ligadas a ele pela configuração do host.
+    private ProprietarioDaExecucao Dono(long idDoUsuario) =>
+        (identidades ?? IdentidadesDoHost.Nenhuma).Resolver(LedgerChannel.Telegram, idDoUsuario);
 
     public Task<string> AtenderAsync(long idDoUsuario, string argumentos, CancellationToken cancellationToken)
     {
