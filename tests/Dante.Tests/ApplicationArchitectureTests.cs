@@ -182,8 +182,14 @@ public sealed class ApplicationArchitectureTests
         Assert.DoesNotContain(services, s => s.ServiceType.Assembly == Application || s.ImplementationType?.Assembly == Application);
     }
 
+    // Composição completa: banco e Orquestracao:Habilitada, sem a qual os módulos de persistência (AD-102) não registram
+    // as próprias portas.
     private static IConfiguration ConfiguracaoComBanco() => new ConfigurationBuilder().AddInMemoryCollection(
-        new Dictionary<string, string?> { ["ConnectionStrings:Dante"] = "Host=localhost;Database=nao_conectar" }).Build();
+        new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Dante"] = "Host=localhost;Database=nao_conectar",
+            ["Orquestracao:Habilitada"] = "true"
+        }).Build();
 
     private static string Raiz()
     {

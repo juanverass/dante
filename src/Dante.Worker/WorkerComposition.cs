@@ -31,6 +31,14 @@ internal static class WorkerComposition
         if (OrquestracaoHabilitada(configuration)) services.AddSingleton<TelegramAgentes>();
         // Grupos de agentes (AD-69, #308): mesma condição; sem ela, /grupos e /grupo respondem indisponível.
         if (OrquestracaoHabilitada(configuration)) services.AddSingleton<TelegramGrupos>();
+        // Módulos de persistência independentes (AD-102): mesma condição; cada um tem o próprio ponto de registro.
+        if (OrquestracaoHabilitada(configuration))
+        {
+            Automacao.ComposicaoDeAutomacao.AddModuloDeAutomacao(services, configuration);
+            Conversas.ComposicaoDeConversas.AddModuloDeConversas(services, configuration);
+            Catalogo.ComposicaoDeCatalogo.AddModuloDeCatalogo(services, configuration);
+            Comunicacao.ComposicaoDeComunicacao.AddModuloDeComunicacao(services, configuration);
+        }
         // Acompanhamento e controle de execuções (#305): mesma condição; sem ele, /execucoes, /execucao e /aguardando
         // respondem que não está habilitado, e /cancel segue só com os jobs em memória.
         if (OrquestracaoHabilitada(configuration)) services.AddSingleton<TelegramExecucoes>();

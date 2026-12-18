@@ -37,9 +37,10 @@ public class DanteDbContext(DbContextOptions options, AutorizacaoDoBrain? autori
     {
         base.OnModelCreating(modelBuilder);
         modelBuilder.HasDefaultSchema("brain_data");
-        // O ledger de orquestração (AD-66) tem contexto próprio no mesmo assembly; suas tabelas não entram no Brain.
+        // O ledger de orquestração (AD-66) e os módulos (AD-102) têm contextos próprios no mesmo assembly; suas tabelas
+        // não entram no Brain.
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(DanteDbContext).Assembly,
-            tipo => !Orquestracao.OrquestracaoDbContext.PertenceAoLedger(tipo));
+            tipo => !Orquestracao.OrquestracaoDbContext.PertenceAoLedger(tipo) && !Modulos.ModulosDePersistencia.PertenceAAlgumModulo(tipo));
         FiltrosDoBrain.Aplicar(modelBuilder, this);
     }
 }
