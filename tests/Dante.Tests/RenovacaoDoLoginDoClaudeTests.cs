@@ -6,6 +6,7 @@ namespace Dante.Tests;
 
 // AD-141: renovação preventiva do login do Claude no host pelo fluxo da CLI (`claude auth login` com o refresh token por
 // variável). A CLI é simulada: nenhum login real é trocado.
+[Collection("AmbienteDosAgentes")]
 public sealed class RenovacaoDoLoginDoClaudeTests : IDisposable
 {
     private const string Refresh = "refresh-secreto-de-teste";
@@ -54,6 +55,44 @@ public sealed class RenovacaoDoLoginDoClaudeTests : IDisposable
         File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Assert.Null(await new RenovacaoDoLoginDoClaude().RenovarAsync(cli, Origem, home, default));
         Assert.Contains("\"novo\"", File.ReadAllText(Origem));
+    }
+
+    [Fact]
+    public async Task CredenciaisDoWorkerNaoChegamAoProcessoNemAoRegistro()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        const string marca = "segredo-marcador-do-worker";
+        // Os nomes que o Worker do homelab recebe por EnvironmentFile, e credenciais alternativas do Claude.
+        string[] nomes = ["ConnectionStrings__Dante", "DANTE_GITHUB_APP_PILOTO", "DANTE_CI_PILOTO", "Telegram__BotToken", "PGPASSWORD",
+            "GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+            "SEGREDO_SEM_NOME_CONHECIDO"];
+        var anteriores = nomes.Append("HTTPS_PROXY").ToDictionary(n => n, Environment.GetEnvironmentVariable);
+        var despejo = Path.Combine(home, "ambiente.txt");
+        var cli = Path.Combine(home, "claude-falso");
+        // Imprime o ambiente também nas saídas: nada delas pode voltar na mensagem.
+        File.WriteAllText(cli, $"#!/bin/sh\nenv > '{despejo}'\nenv\nenv >&2\nexit 1\n");
+        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        string? falha;
+        try
+        {
+            foreach (var nome in nomes) Environment.SetEnvironmentVariable(nome, $"{marca}-{nome}");
+            Environment.SetEnvironmentVariable("HTTPS_PROXY", $"http://usuario:{marca}@proxy:3128");
+            falha = await new RenovacaoDoLoginDoClaude().RenovarAsync(cli, Origem, home, default);
+        }
+        finally
+        {
+            foreach (var (nome, valor) in anteriores) Environment.SetEnvironmentVariable(nome, valor);
+        }
+        var recebido = File.ReadAllLines(despejo);
+        Assert.DoesNotContain(recebido, linha => linha.Contains(marca, StringComparison.Ordinal));
+        Assert.Contains("CLAUDE_CODE_OAUTH_REFRESH_TOKEN=" + Refresh, recebido);
+        Assert.Contains("HOME=" + home, recebido);
+        Assert.Contains(recebido, linha => linha.StartsWith("PATH=", StringComparison.Ordinal));
+        Assert.Contains("saída 1", falha);
+        Assert.DoesNotContain(marca, falha);
+        Assert.DoesNotContain(Refresh, falha);
+        // O refresh token é só do subprocesso.
+        Assert.Null(Environment.GetEnvironmentVariable("CLAUDE_CODE_OAUTH_REFRESH_TOKEN"));
     }
 
     [Fact]

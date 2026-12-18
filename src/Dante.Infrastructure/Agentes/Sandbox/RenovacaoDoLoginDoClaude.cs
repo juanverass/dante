@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Dante.Domain.Agentes;
 
 namespace Dante.Infrastructure.Agentes.Sandbox;
 
@@ -9,10 +10,11 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 // CLAUDE_CODE_OAUTH_REFRESH_TOKEN e CLAUDE_CODE_OAUTH_SCOPES troca o refresh token sem navegador e grava o login novo no
 // diretório de configuração do host. Garantias:
 // - o refresh token sai do arquivo do host só para o ambiente deste processo do host, nunca para um sandbox, log ou mensagem;
+// - o processo não herda o ambiente do Worker: recebe a allowlist da política de ambiente dos agentes (#348) e o refresh token;
 // - uma troca de cada vez: semáforo neste processo e lock exclusivo de arquivo entre processos do D.A.N.T.E. (a própria CLI
 //   coordena com as demais instâncias dela); o refresh token só vale uma vez;
 // - a troca revoga o access token anterior (medido com o Claude Code 2.1.352): quem chama garante que nenhuma sessão de
-//   escrita em andamento usa a cópia dele (ControleDeContas só renova sem escrita ativa da conta);
+//   escrita em andamento usa a cópia dele (ControleDeContas só renova sem escrita reservada ou ativa da conta);
 // - sucesso só quando o arquivo do host passa a ter um access token novo com vencimento posterior ao anterior.
 [System.Runtime.Versioning.SupportedOSPlatform("linux")]
 internal sealed class RenovacaoDoLoginDoClaude(TimeSpan? prazo = null,
@@ -64,9 +66,13 @@ internal sealed class RenovacaoDoLoginDoClaude(TimeSpan? prazo = null,
                 };
                 inicio.ArgumentList.Add("auth");
                 inicio.ArgumentList.Add("login");
-                // Credenciais alternativas mudariam a conta usada pela CLI; o diretório de configuração é o da origem.
-                foreach (var nome in new[] { "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR" })
-                    inicio.Environment.Remove(nome);
+                // Ambiente do zero (#348): só a allowlist do host, nunca credenciais do Worker (banco, GitHub App, CI, Telegram).
+                // Credencial alternativa do Claude mudaria a conta usada pela CLI; o diretório de configuração é o da origem.
+                if (!PoliticaDeAmbienteDosAgentes.TryMontar(AgentKind.Claude, inicio.Environment.AsReadOnly(), null, out var ambiente, out _))
+                    return "o ambiente da renovação não pôde ser montado";
+                inicio.Environment.Clear();
+                foreach (var (nome, valor) in ambiente)
+                    if (nome is not ("ANTHROPIC_API_KEY" or "CLAUDE_CONFIG_DIR")) inicio.Environment[nome] = valor;
                 inicio.Environment["HOME"] = homeDoHost;
                 if (!string.Equals(diretorio, Path.Combine(homeDoHost, ".claude"), StringComparison.Ordinal))
                     inicio.Environment["CLAUDE_CONFIG_DIR"] = diretorio;
