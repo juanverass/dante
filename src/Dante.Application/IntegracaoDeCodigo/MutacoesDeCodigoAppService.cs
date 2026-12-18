@@ -134,8 +134,17 @@ public sealed class MutacoesDeCodigoAppService(
             !CatalogoDeAcoes.DoProvedorDeCodigo.Contains(acao) ||
             !long.TryParse(PayloadDaAcao.Parametro(aprovacao.Payload, "repositorio_id"), NumberStyles.None,
                 CultureInfo.InvariantCulture, out var idDoRepositorio)) return false;
-        return await mutacoes.EfeitoConfirmadoAsync(
-            ComandosDaAprovacao.Montar(aprovacao, repositorios.Resolver(alias).Confirmado(idDoRepositorio)), cancellationToken);
+        RepositorioDeCodigo repositorio;
+        try
+        {
+            repositorio = repositorios.Resolver(alias).Confirmado(idDoRepositorio);
+        }
+        catch (FalhaNoProvedorDeCodigoException)
+        {
+            // Cadastro ou conexão que saiu do host: também não há como ler.
+            return null;
+        }
+        return await mutacoes.EfeitoConfirmadoAsync(ComandosDaAprovacao.Montar(aprovacao, repositorio), cancellationToken);
     }
 
     public async Task<string?> ImpedimentoDaIssueAsync(string alias, int issue, CancellationToken cancellationToken = default)

@@ -59,7 +59,8 @@ em `status:in-progress`. As encerradas por outro motivo só voltam por outra aut
 `status:in-progress` ou feche a Issue.
 
 Push aceito que o GitHub demora a mostrar é conferido por até 10 min; a esteira segue quando a branch aparece no commit aprovado, sem
-outro push.
+outro push. Passado esse prazo, mesmo com o GitHub fora do ar, ela libera a vaga e chama você; depois que ele voltar,
+`esteira-retomar <E…>` confere de novo.
 
 ## O que ainda é seu
 

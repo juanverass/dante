@@ -27,13 +27,62 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.RevisarAsync("aprovado", "ok");
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
 
-        string Publicacoes(EstadoDaAprovacaoDeAcao estado) => "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE " +
-            $"acao = '{CatalogoDeAcoes.PublicarBranch.Nome}' AND estado = {(int)estado}";
         Assert.Equal(1L, await Escalar(banco, Publicacoes(EstadoDaAprovacaoDeAcao.Incerto)));
         Assert.Equal(0L, await Escalar(banco, Publicacoes(EstadoDaAprovacaoDeAcao.Executada)));
         Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.pedidos_de_aprovacao"));
         e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
+    }
+
+    // O provedor que não responde não prolonga a conferência: no prazo exato, a Issue libera a vaga e chama o dono.
+    [PostgreSqlTheory]
+    [InlineData("erro do GitHub")]
+    [InlineData("rede")]
+    [InlineData("conexão retirada do host")]
+    public async Task PublicacaoIncertaComProvedorIndisponivelEsperaSoAteOPrazoEChamaODono(string causa)
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        var (autorizacao, incertaEm) = await PublicacaoIlegivelAsync(banco, e, causa == "rede" ? null : HttpStatusCode.ServiceUnavailable);
+        if (causa == "conexão retirada do host") Assert.True(e.A.Registro.Remove("@first"));
+
+        e.Ledger.Fixar(incertaEm + PrazoDaConferencia - TimeSpan.FromMilliseconds(1));
+        for (var i = 0; i < 3; i++) await e.VoltaAsync();
+        var esperando = (await e.IssuesAsync(autorizacao)).Single();
+        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, esperando.Estado);
+        Assert.Contains("conferindo no provedor", esperando.Motivo);
+
+        e.Ledger.Fixar(incertaEm + PrazoDaConferencia);
+        await e.VoltaAsync();
+        var parada = (await e.IssuesAsync(autorizacao)).Single(i => i.Issue == 7);
+        Assert.Equal(EstadoDaIssueDaEsteira.AguardandoPessoa, parada.Estado);
+        Assert.Contains("efeito incerto", parada.Motivo);
+        await ConferirUmaPublicacaoIncertaAsync(banco);
+        Assert.Empty(e.GitHub.Prs);
+        if (causa == "conexão retirada do host") return;
+
+        // A vaga ficou livre, e a conferência que o dono pede depois que o GitHub volta segue até a PR, sem outro push.
+        e.Ledger.Soltar();
+        e.Issue(8, "Na vaga");
+        await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Any(i => i.Issue == 8));
+        e.GitHub.Normalizar();
+        await e.ServicoAsync(s => s.RetomarAsync(DonoDaEsteira, e.Implementados.First()));
+        await e.AteAsync(() => e.GitHub.Prs.Count == 1);
+        await ConferirUmaPublicacaoIncertaAsync(banco);
+    }
+
+    [PostgreSqlFact]
+    public async Task PublicacaoIncertaLidaNoFimDoPrazoSegueAteAPrSemChamarODono()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        var (autorizacao, incertaEm) = await PublicacaoIlegivelAsync(banco, e, HttpStatusCode.ServiceUnavailable);
+        e.Ledger.Fixar(incertaEm + PrazoDaConferencia - TimeSpan.FromMilliseconds(1));
+        await e.VoltaAsync();
+        e.GitHub.Normalizar();
+        await e.AteAsync(() => e.GitHub.Prs.Count == 1);
+        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, (await e.IssuesAsync(autorizacao)).Single().Estado);
+        await ConferirUmaPublicacaoIncertaAsync(banco);
     }
 
     // O caso das E9, E14, E16 e E17: encerradas por um build sem recuperação, com a autorização ainda em vigor.
@@ -118,6 +167,34 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.ServicoAsync(s => s.RetomarAsync(DonoDaEsteira, Path.GetFileName(pasta)));
         await e.AteAsync(() => e.Implementando().Length == 1);
         Assert.Equal(pasta, e.Implementando().Single().StartOptions!.WorkingDirectory);
+    }
+
+    private static readonly TimeSpan PrazoDaConferencia = TimeSpan.FromMinutes(10);
+
+    // Push aceito, e nenhuma leitura da branch responde depois dele.
+    private static async Task<(Guid Autorizacao, DateTimeOffset IncertaEm)> PublicacaoIlegivelAsync(Banco banco, EsteiraDeTeste e,
+        HttpStatusCode? status)
+    {
+        e.Issue(7, "Única");
+        var autorizacao = await e.AutorizarAsync();
+        await e.EscreverAsync("turn:Tarefa do grupo", "a\n");
+        // A leitura antes do push ainda responde.
+        e.GitHub.Falhar("GET", $"{GitHubSimulado.Repo}/git/ref/heads/dante/", status, vezes: int.MaxValue, pular: 1);
+        await e.RevisarAsync("aprovado", "ok");
+        await e.AteAsync(async () => await Escalar(banco, Publicacoes(EstadoDaAprovacaoDeAcao.Incerto)) == 1);
+        var incertaEm = await Escalar(banco, "SELECT (extract(epoch FROM encerrada_em) * 1000000)::bigint FROM " +
+            $"orquestracao.aprovacoes_de_acao WHERE acao = '{CatalogoDeAcoes.PublicarBranch.Nome}'");
+        return (autorizacao, DateTimeOffset.UnixEpoch.AddMicroseconds(incertaEm));
+    }
+
+    private static string Publicacoes(EstadoDaAprovacaoDeAcao? estado = null) => "SELECT count(*) FROM orquestracao.aprovacoes_de_acao " +
+        $"WHERE acao = '{CatalogoDeAcoes.PublicarBranch.Nome}'" + (estado is { } e ? $" AND estado = {(int)e}" : "");
+
+    // Um pedido só, que continua incerto: nada foi repetido nem reescrito.
+    private static async Task ConferirUmaPublicacaoIncertaAsync(Banco banco)
+    {
+        Assert.Equal(1L, await Escalar(banco, Publicacoes()));
+        Assert.Equal(1L, await Escalar(banco, Publicacoes(EstadoDaAprovacaoDeAcao.Incerto)));
     }
 
     // Trabalho pela metade e a sessão morta no prazo, sem limite de retomada: a esteira encerra a Issue.

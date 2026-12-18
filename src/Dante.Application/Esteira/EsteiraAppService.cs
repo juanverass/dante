@@ -258,12 +258,10 @@ public sealed class EsteiraAppService(
             if (acao.Estado != EstadoDaAprovacaoDeAcao.Incerto || acao.Acao != CatalogoDeAcoes.PublicarBranch.Nome) return null;
             if (acoes.Any(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada))
                 return ConferenciaDoEfeito.Confirmado;
-            return await mutacoes.EfeitoConfirmadoAsync(acao, cancellationToken) switch
-            {
-                true => ConferenciaDoEfeito.Confirmado,
-                false when fila.Agora - (acao.EncerradaEm ?? acao.CriadaEm) >= JanelaDeConferencia => ConferenciaDoEfeito.NaoConfirmado,
-                _ => ConferenciaDoEfeito.Pendente
-            };
+            // O prazo vale também para o provedor que não responde (nulo): sem ele, a Issue ocuparia a vaga sem chamar ninguém.
+            if (await mutacoes.EfeitoConfirmadoAsync(acao, cancellationToken) == true) return ConferenciaDoEfeito.Confirmado;
+            return fila.Agora - (acao.EncerradaEm ?? acao.CriadaEm) >= JanelaDeConferencia
+                ? ConferenciaDoEfeito.NaoConfirmado : ConferenciaDoEfeito.Pendente;
         }
     }
 

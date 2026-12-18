@@ -70,6 +70,12 @@ internal sealed class GitHubSimulado : HttpMessageHandler
         int pular = 0) =>
         falhas.Add(new Falha(metodo, prefixo, depoisDeAplicar, status, vezes, pular));
 
+    // O provedor voltou: nenhuma falha pendente.
+    public void Normalizar()
+    {
+        lock (trava) falhas.Clear();
+    }
+
     // performed_via_github_app (#371): null, como o GitHub declara quando nenhuma App agiu; com viaApp, a App que agiu
     // em nome do ator (o conector da #370).
     internal static JsonObject Evento(long id, string evento, string label, long ator, string tipo = "User", bool viaApp = false) => new()
