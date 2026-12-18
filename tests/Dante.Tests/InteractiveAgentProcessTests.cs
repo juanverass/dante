@@ -181,6 +181,18 @@ public sealed class InteractiveAgentProcessTests
         await Assert.ThrowsAsync<AgentProcessInputClosedException>(() => process.WriteLineAsync("late"));
     }
 
+    // A corrida do teste acima, sem corrida (#458): depois de uma escrita no pipe quebrado, fechar a entrada não é falha.
+    [LinuxFact]
+    public async Task DescarteDepoisDeEscritaEmPipeQuebradoNaoLanca()
+    {
+        var process = await StartAsync("fechar-entrada");
+        Assert.Equal("ready", await NextStdoutAsync(process));
+        await Assert.ThrowsAsync<AgentProcessInputClosedException>(() => process.WriteLineAsync("perdida"));
+
+        await process.DisposeAsync();
+        Assert.Equal(InteractiveAgentProcessState.Exited, process.State);
+    }
+
     [Fact]
     public async Task StopRacingWithWritesLeavesNoRunningProcess()
     {
