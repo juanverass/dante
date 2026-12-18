@@ -73,6 +73,21 @@ public sealed class ClaudeSessionDriver(
                 throw new AgentProtocolException(
                     "Escrita confinada via Claude exige perfil acima de plan, modo repositório e nenhum servidor de ferramentas.");
         }
+        // #401 (AD-105): the isolated read session runs the whole CLI in the OS sandbox, without repository, and the granted
+        // tool servers reach it only through the per-session bridge, each one interpreted by its own confined process outside
+        // the Worker. Without the sandbox, or with a server that cannot run that way, it is refused before any process
+        // exists: never opened unconfined.
+        if (options.LeituraIsolada)
+        {
+            if (!launcher.SuportaSandboxDeSo(AgentKind.Claude))
+                throw new AgentProtocolException(
+                    "Leitura isolada via Claude exige o sandbox de SO disponível no host; nada foi iniciado.");
+            if (options.EscritaConfinada || options.LeituraConfinada || options.AdditionalDirectories is { Count: > 0 })
+                throw new AgentProtocolException("Leitura isolada não abre repositório nem combina com escrita ou revisão confinada.");
+            if ((options.ToolServers ?? []).Any(server => server.Confinado is null))
+                throw new AgentProtocolException(
+                    "Um servidor de ferramentas concedido não tem processo confinado para a ponte do sandbox; nada foi iniciado.");
+        }
         // #308: the same holds for the confined review of a Roteiro: no OS read-only sandbox here.
         if (options.LeituraConfinada)
             throw new AgentProtocolException(
@@ -86,7 +101,14 @@ public sealed class ClaudeSessionDriver(
             options.EnvironmentVariables,
             options.EscritaConfinada
                 ? new PedidoDeSandboxDeSo(ModoDoSandbox.Escrita, options.AdditionalDirectories ?? [])
-                : null);
+                : options.LeituraIsolada
+                    ? new PedidoDeSandboxDeSo(ModoDoSandbox.LeituraIsolada)
+                    {
+                        // Mesma ordem dos servidores no --mcp-config: o índice liga cada um ao seu socket.
+                        Ferramentas = (options.ToolServers ?? []).Select(server =>
+                            new CanalDeFerramentaDoSandbox(server.Name, server.Confinado!)).ToArray()
+                    }
+                    : null);
         var agent = await launcher.StartAsync(request, cancellationToken: cancellationToken);
         lock (gate)
         {
@@ -405,9 +427,10 @@ public sealed class ClaudeSessionDriver(
         }
         arguments.AddRange(["--append-system-prompt",
             ContratoDaConversaParaAgentes.ParaSessao(options.ToolServers, options.ContextInstructions)]);
-        if (options.IsGeneral)
+        if (options.IsGeneral || options.LeituraIsolada)
         {
-            // Same restrictions as the one-shot General Mode, plus AskUserQuestion so the agent can ask the user.
+            // Same restrictions as the one-shot General Mode, plus AskUserQuestion so the agent can ask the user. The
+            // isolated read session (#401) has no repository either: same tools, inside the OS sandbox.
             arguments.AddRange(["--restricted", "--strict-mcp-config", "--tools", "Read,Write,Edit,AskUserQuestion"]);
         }
 
@@ -420,7 +443,7 @@ public sealed class ClaudeSessionDriver(
         // can_use_tool. The config holds no secret (it is visible on the command line).
         if (options.ToolServers is { Count: > 0 } servers)
         {
-            arguments.AddRange(["--mcp-config", McpConfig(servers)]);
+            arguments.AddRange(["--mcp-config", McpConfig(options.LeituraIsolada ? NoSandbox(servers) : servers)]);
             var readOnly = servers.SelectMany(server => server.ReadOnlyTools.Concat(server.PreAuthorizedTools ?? [])
                 .Select(tool => $"mcp__{server.Name}__{tool}")).ToArray();
             if (readOnly.Length > 0) arguments.AddRange(["--allowedTools", string.Join(',', readOnly)]);
@@ -431,6 +454,16 @@ public sealed class ClaudeSessionDriver(
         if (options.ModelSelection?.Effort is { } effort) arguments.AddRange(["--effort", effort]);
         return arguments;
     }
+
+    // Isolated read (#401): the CLI inside the sandbox starts the fixed relay to the session socket of each server, in list
+    // order, with an empty environment. The host command, its arguments (pipe name) and its environment (session token)
+    // never reach the sandbox.
+    private static IReadOnlyList<AgentToolServer> NoSandbox(IReadOnlyList<AgentToolServer> servers) => servers
+        .Select((server, indice) =>
+        {
+            var (comando, argumentos) = PonteDeFerramentas.Comando(indice);
+            return server with { Command = comando, Arguments = argumentos, Environment = new Dictionary<string, string>() };
+        }).ToArray();
 
     private static string McpConfig(IReadOnlyList<AgentToolServer> servers) => new JsonObject
     {

@@ -49,13 +49,22 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
     public Task<IReadOnlyList<AgentToolServer>> ForAsync(long ownerUserId, AgentKind agent,
         CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AgentToolServer>>([]);
 
-    public Task<IReadOnlyList<AgentToolServer>> ForSessionAsync(string sessionId, SessionStartRequest request,
+    public async Task<IReadOnlyList<AgentToolServer>> ForSessionAsync(string sessionId, SessionStartRequest request,
         CancellationToken ct = default)
     {
         // Só a sessão reservada (com observador) que o orquestrador abriu com um escopo: a revisão confinada, ou a
         // origem/subordinada de uma delegação em plan.
-        if (descartado || request.Observer is null || Perfil(request) is not { } perfil)
-            return Task.FromResult<IReadOnlyList<AgentToolServer>>([]);
+        if (descartado || request.Observer is null || Perfil(request) is not { } perfil) return [];
+        // Leitura isolada (#401, AD-105): a coordenação só é oferecida com o gateway, o caso de uso do perfil e o ledger
+        // respondendo. Sem eles, nada é oferecido e o SessionRegistry recusa a sessão antes da CLI, em vez de a falha
+        // aparecer só na primeira chamada. As demais sessões (inclusive a revisão confinada do Codex) não mudam.
+        if (request.RegisteredAgent!.LeituraIsolada && !await DisponivelAsync(request.RegisteredAgent.Coordenacao, perfil, ct))
+            return [];
+        return Abrir(sessionId, request, perfil);
+    }
+
+    private IReadOnlyList<AgentToolServer> Abrir(string sessionId, SessionStartRequest request, PerfilDeCoordenacao perfil)
+    {
         var nome = ServidorMcpDeCoordenacao.PrefixoDoPipe + Guid.NewGuid().ToString("N");
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var pipe = new NamedPipeServerStream(nome, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
@@ -66,7 +75,7 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
         {
             pipe.Dispose();
             canal.Cancelamento.Dispose();
-            return Task.FromResult<IReadOnlyList<AgentToolServer>>([]);
+            return [];
         }
         _ = AtenderAsync(sessionId, canal);
         var executavel = Environment.ProcessPath ?? throw new InvalidOperationException();
@@ -76,13 +85,57 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
         // A revisão mantém os argumentos da #308; os perfis da #309 vêm antes do pipe (o pipe é sempre o último).
         string[] doPerfil = perfil == PerfilDeCoordenacao.Revisao ? []
             : [ServidorMcpDeCoordenacao.ArgumentoDoPerfil, ServidorMcpDeCoordenacao.NomeDoPerfil(perfil)];
-        return Task.FromResult<IReadOnlyList<AgentToolServer>>(
+        return
         [
             new(ServidorMcpDeCoordenacao.Nome, executavel,
                 [.. prefixo, ServidorMcpDeCoordenacao.Argumento, .. doPerfil, "--pipe", nome],
                 new Dictionary<string, string> { [ServidorMcpDeCoordenacao.VariavelDoToken] = token },
                 ServidorMcpDeCoordenacao.DeLeitura(perfil), ServidorMcpDeCoordenacao.PreAutorizadas(perfil))
-        ]);
+            {
+                // Leitura isolada (#401, AD-105): o mesmo processo stdio, num sandbox próprio, com o pipe, o token e o perfil
+                // deste canal. O token vai só ao ambiente desse processo, nunca ao sandbox do agente.
+                Confinado = ServidorConfinadoDoWorker.Para(comando,
+                    [ServidorMcpDeCoordenacao.Argumento, .. doPerfil, "--pipe", nome], [nome],
+                    new Dictionary<string, string> { [ServidorMcpDeCoordenacao.VariavelDoToken] = token })
+            }
+        ];
+    }
+
+    // Disponibilidade da coordenação para a leitura isolada (#401, AD-105): o gateway, o caso de uso que o perfil usa e uma
+    // leitura real do ledger pela execução do escopo, com prazo curto. Qualquer falha (sem banco, serviço não registrado,
+    // conexão recusada, prazo) é indisponibilidade; nada é criado.
+    private async Task<bool> DisponivelAsync(EscopoDeCoordenacao? coordenacao, PerfilDeCoordenacao perfil, CancellationToken ct)
+    {
+        var controle = coordenacao switch
+        {
+            CoordenacaoDaOrigem origem => origem.Controle,
+            CoordenacaoDaDelegacao delegacao => delegacao.Entrega.Controle,
+            CoordenacaoDoCoordenador coordenador => coordenador.Entrega.Controle,
+            _ => null
+        };
+        if (controle is null) return false;
+        try
+        {
+            using var prazo = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            prazo.CancelAfter(TimeSpan.FromSeconds(5));
+            await using var escopo = escopos.CreateAsyncScope();
+            var servicos = escopo.ServiceProvider;
+            object? doPerfil = perfil is PerfilDeCoordenacao.Planejamento or PerfilDeCoordenacao.Sintese
+                ? servicos.GetService<ICoordenacoesAppService>() : servicos.GetService<IDelegacoesAppService>();
+            if (servicos.GetService<IGatewayDeFerramentas>() is null || doPerfil is null ||
+                servicos.GetService<IFilaDeExecucoesAppService>() is not { } fila)
+            {
+                logger.LogWarning("dante_coordenacao indisponível para a sessão isolada: serviços da orquestração ausentes.");
+                return false;
+            }
+            await fila.CancelamentoSolicitadoAsync(controle.Alvo.IdExecucao, prazo.Token);
+            return true;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogWarning("dante_coordenacao indisponível para a sessão isolada ({ErrorType}).", exception.GetType().Name);
+            return false;
+        }
     }
 
     // O perfil que a sessão pode receber, ou nulo. Delegação só em plan e nunca numa sessão confinada de outro tipo; a

@@ -106,19 +106,28 @@ public sealed class SessionRegistry(
         ReleaseAttachments(entry);
         try
         {
+            var granted = Granted(request, toolServers is null ? null
+                : await toolServers.ForSessionAsync(entry.Session.Id, request, cancellationToken));
+            // Isolated read (#401, AD-105): a granted tool that did not come (no database, authorized scope or credential)
+            // refuses the session before the CLI starts; ordinary sessions keep starting without it.
+            if (request.RegisteredAgent is { LeituraIsolada: true } isolated &&
+                IndisponivelNaLeituraIsolada(request, isolated, granted) is { } unavailable)
+                throw new AgentProtocolException(
+                    $"A ferramenta {unavailable} concedida a esta sessão isolada está indisponível (banco, escopo autorizado " +
+                    "ou credencial); nada foi iniciado.");
             var started = await entry.Driver.StartAsync(new AgentSessionStartOptions(
                 request.Context.WorkingDirectory,
                 request.Context.Mode == JobExecutionMode.General,
                 request.EnvironmentVariables,
                 request.Profile,
                 request.ModelSelection,
-                Granted(request, toolServers is null ? null
-                    : await toolServers.ForSessionAsync(entry.Session.Id, request, cancellationToken)),
+                granted,
                 request.Context.RepositoriosVinculados.Select(linked => linked.Caminho).ToArray(),
                 Instructions(request),
                 request.RegisteredAgent?.EscritaConfinada == true,
                 request.RegisteredAgent?.CheckoutsDaEscrita,
-                request.RegisteredAgent?.LeituraConfinada == true),
+                request.RegisteredAgent?.LeituraConfinada == true,
+                request.RegisteredAgent?.LeituraIsolada == true),
                 cancellationToken);
             entry.ReportedModel = started.Model;
             entry.Session.MarkStarted(started);
@@ -1231,6 +1240,15 @@ public sealed class SessionRegistry(
             if (request.Agent != AgentKind.Codex)
                 return "A revisão de um roteiro roda numa sessão Codex com sandbox somente leitura; use um agente Codex.";
         }
+        // Leitura isolada (#401, AD-105): sem repositório nem vínculo, nunca junto com escrita ou revisão confinada. O driver
+        // ainda confere o sandbox de SO efetivo e recusa sem ele.
+        if (registered.LeituraIsolada)
+        {
+            if (registered.EscritaConfinada || registered.LeituraConfinada)
+                return "Sessão de leitura isolada não combina com escrita ou revisão confinada.";
+            if (request.Context.Mode != JobExecutionMode.General || request.Context.RepositoriosVinculados.Count > 0)
+                return "Sessão de leitura isolada roda sem repositório.";
+        }
         // Modelo e esforço são os da versão congelada: o registro aponta para ela, então o processo também.
         var selection = request.ModelSelection ?? AgentModelSelection.CliDefault;
         if (!string.Equals(selection.Model, configuration.Modelo, StringComparison.OrdinalIgnoreCase) ||
@@ -1250,7 +1268,7 @@ public sealed class SessionRegistry(
 
     // A registered agent receives only the D.A.N.T.E. tool servers its version grants; an unknown server is never
     // granted. Built-ins keep everything, as before.
-    private static IReadOnlyList<AgentToolServer>? Granted(SessionStartRequest request,
+    internal static IReadOnlyList<AgentToolServer>? Granted(SessionStartRequest request,
         IReadOnlyList<AgentToolServer>? servers)
     {
         if (servers is null || request.RegisteredAgent is not { } registered) return servers;
@@ -1268,6 +1286,22 @@ public sealed class SessionRegistry(
                                              FerramentasDeCoordenacao.Perfil(request) == registered.Coordenacao.Perfil,
             _ => false
         }).ToArray();
+    }
+
+    // The first D.A.N.T.E. tool the isolated read session requests and did not receive. Requested: Brain and Planilhas when
+    // the frozen version grants them; dante_coordenacao when the orchestrator opened the session with a coordination
+    // scope. Not granted is not requested: it simply does not exist in the session.
+    internal static string? IndisponivelNaLeituraIsolada(SessionStartRequest request, AgenteDaSessao registered,
+        IReadOnlyList<AgentToolServer>? granted)
+    {
+        var received = (granted ?? []).Select(server => server.Name).ToHashSet(StringComparer.Ordinal);
+        if (registered.Configuracao.PermiteFerramenta(FerramentaDoDante.Brain) && !received.Contains(ServidorMcpDoBrain.Nome))
+            return ServidorMcpDoBrain.Nome;
+        if (registered.Configuracao.PermiteFerramenta(FerramentaDoDante.Planilhas) && !received.Contains(ServidorMcpDePlanilhas.Nome))
+            return ServidorMcpDePlanilhas.Nome;
+        if (registered.Coordenacao is not null && !received.Contains(ServidorMcpDeCoordenacao.Nome))
+            return ServidorMcpDeCoordenacao.Nome;
+        return null;
     }
 
     // Multi-repository contract first (AD-58), then the registered agent's role (AD-68); both after the conversation

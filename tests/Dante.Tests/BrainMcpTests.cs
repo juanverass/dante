@@ -382,6 +382,37 @@ public sealed class BrainMcpTests
         finally { if (!processo.HasExited) processo.Kill(true); }
     }
 
+    // #401 (AD-105): na leitura isolada, o MCP é interpretado por um processo servidor separado do Worker (aqui sem
+    // bubblewrap, com o mesmo descritor e ambiente vazio), ligado à ponte da sessão e ao mesmo pipe exclusivo dela.
+    [PostgreSqlFact]
+    public async Task ProcessoConfinadoEncaminhaAoWorkerPeloMesmoPipeDaSessao()
+    {
+        await using var banco = await Banco.CriarAsync(); using var app = CriarApp(banco.ConnectionString); var brain = app.GetRequiredService<TelegramBrain>();
+        await SelecionarAsync(brain); using var ferramentas = Provedor(app);
+        var servidor = Assert.Single(await ferramentas.ForSessionAsync("ISOLADA", new(42, AgentKind.Claude, JobExecutionContext.General(AppContext.BaseDirectory), BrainConversation: Mensagem("pedido").ParaFerramentas())));
+        var confinado = servidor.Confinado!;
+        Assert.Equal(servidor.Arguments[^1], confinado.Argumentos[^1]);
+        Assert.Empty(confinado.Ambiente.Keys.Where(nome => nome != "DOTNET_ROOT"));
+        var diretorio = Directory.CreateTempSubdirectory("dbi-").FullName;
+        try
+        {
+            await using var ponte = Dante.Infrastructure.Agentes.Sandbox.PonteDeFerramentas.Iniciar(diretorio,
+                [new Dante.Infrastructure.Agentes.Sandbox.CanalDeFerramentaDoSandbox(servidor.Name, confinado)], TestesDeServidorConfinado.SemBubblewrap);
+            using var cliente = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+            await cliente.ConnectAsync(new System.Net.Sockets.UnixDomainSocketEndPoint(Path.Combine(diretorio, "0.sock")));
+            await using var fluxo = new System.Net.Sockets.NetworkStream(cliente, ownsSocket: false);
+            using var leitor = new StreamReader(fluxo); await using var escritor = new StreamWriter(fluxo) { AutoFlush = true };
+            await escritor.WriteLineAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brain_obter_escopo","arguments":{}}}""");
+            var resultado = JsonNode.Parse((await leitor.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)))!)!;
+            Assert.Contains("Desenvolvimento", resultado["result"]!["content"]![0]!["text"]!.GetValue<string>());
+            var pid = Assert.Single(ponte.ProcessosDosServidores);
+            ferramentas.EndSession("ISOLADA");
+            await ponte.DisposeAsync();
+            Assert.False(Directory.Exists($"/proc/{pid}") && !File.ReadAllText($"/proc/{pid}/stat").Split(')')[^1].TrimStart().StartsWith('Z'));
+        }
+        finally { Directory.Delete(diretorio, recursive: true); }
+    }
+
     [Fact]
     public void ProvenienciaMcpQualificaSessaoCurtaComAInstanciaDoWorker()
     {

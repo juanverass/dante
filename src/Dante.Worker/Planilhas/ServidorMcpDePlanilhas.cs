@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -16,6 +17,15 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
 {
     public const string Argumento = "--mcp-planilhas";
     public const string Nome = "dante_planilhas";
+    // Canal por sessão da leitura isolada (#401, AD-105): o processo stdio encaminha só tools/call ao Worker por este pipe.
+    public const string PrefixoDoPipe = "dante-planilhas-";
+    public const int MaximoDaChamada = 256_000;
+    public const int MaximoDaRespostaDoPipe = 1_000_000;
+    private readonly Func<string?, JsonObject, CancellationToken, Task<JsonObject>>? encaminhar;
+
+    // Servidor do processo no modo --pipe: sem DI, banco, credencial nem rede; cada tools/call vai ao Worker.
+    internal ServidorMcpDePlanilhas(Func<string?, JsonObject, CancellationToken, Task<JsonObject>> encaminhar)
+        : this(null!, new OrigemDaSolicitacao("mcp", null, null)) => this.encaminhar = encaminhar;
     private const string Protocolo = "2025-06-18";
     private const int MaximoDaResposta = 60_000;
 
@@ -38,6 +48,7 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
     // JSON-RPC no stdout (logs ficam fora dele).
     public static async Task<int> ExecutarProcessoAsync(string[] args)
     {
+        if (Opcao(args, "--pipe") is { } nomeDoPipe) return await ExecutarPeloPipeAsync(nomeDoPipe);
         var configuration = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
             .AddJsonFile("appsettings.json", optional: true).AddEnvironmentVariables().Build();
         await using var provider = new ServiceCollection().AddLogging().AddApplication().AddInfrastructure(configuration)
@@ -47,6 +58,34 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
         await using var saida = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
         await new ServidorMcpDePlanilhas(provider.GetRequiredService<IServiceScopeFactory>(), origem)
             .ExecutarAsync(entrada, saida, CancellationToken.None);
+        return 0;
+    }
+
+    // Leitura isolada (#401, AD-105): o processo roda num sandbox sem o ambiente do Worker, sem home, banco, credencial
+    // nem rede. Interpreta o MCP aqui e manda ao Worker, pelo pipe exclusivo da sessão, só {nome, argumentos} de cada
+    // tools/call; o Worker executa com a origem que ele mesmo fixou para o canal.
+    private static async Task<int> ExecutarPeloPipeAsync(string nome)
+    {
+        if (!nome.StartsWith(PrefixoDoPipe, StringComparison.Ordinal)) return 1;
+        await using var pipe = new NamedPipeClientStream(".", nome, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using (var prazo = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            try { await pipe.ConnectAsync(prazo.Token); }
+            catch (Exception exception) when (exception is OperationCanceledException or IOException or TimeoutException
+                                                  or UnauthorizedAccessException) { return 1; }
+        }
+        using var leitor = new StreamReader(pipe, Encoding.UTF8, false, 4096, true);
+        await using var escritor = new StreamWriter(pipe, new UTF8Encoding(false), 4096, true) { AutoFlush = true };
+        using var entrada = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        await using var saida = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        await new ServidorMcpDePlanilhas(async (ferramenta, argumentos, ct) =>
+        {
+            var chamada = new JsonObject { ["nome"] = ferramenta, ["argumentos"] = argumentos.DeepClone() }.ToJsonString();
+            if (chamada.Length > MaximoDaChamada) return Conteudo("Pedido acima do limite.", erro: true);
+            await escritor.WriteLineAsync(chamada.AsMemory(), ct);
+            var resposta = await Brain.ServidorMcpDoBrain.LerLinhaAsync(leitor, MaximoDaRespostaDoPipe, ct) ?? throw new IOException();
+            return JsonNode.Parse(resposta) as JsonObject ?? throw new IOException();
+        }).ExecutarAsync(entrada, saida, CancellationToken.None);
         return 0;
     }
 
@@ -92,13 +131,14 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
             }),
             "ping" => Resultado(id, []),
             "tools/list" => Resultado(id, new JsonObject { ["tools"] = Ferramentas() }),
-            "tools/call" => Resultado(id, await ChamarAsync(Texto(parametros, "name"), parametros["arguments"] as JsonObject ?? [],
-                cancellationToken)),
+            "tools/call" => Resultado(id, encaminhar is not null
+                ? await encaminhar(Texto(parametros, "name"), parametros["arguments"] as JsonObject ?? [], cancellationToken)
+                : await ChamarAsync(Texto(parametros, "name"), parametros["arguments"] as JsonObject ?? [], cancellationToken)),
             _ => Erro(id, -32601, $"Método {metodo} não suportado.")
         };
     }
 
-    private async Task<JsonObject> ChamarAsync(string? ferramenta, JsonObject argumentos, CancellationToken cancellationToken)
+    internal async Task<JsonObject> ChamarAsync(string? ferramenta, JsonObject argumentos, CancellationToken cancellationToken)
     {
         await using var scope = scopes.CreateAsyncScope();
         var planilhas = scope.ServiceProvider.GetRequiredService<PlanilhasAppService>();
@@ -325,7 +365,7 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
         return indice >= 0 && indice + 1 < args.Length ? args[indice + 1] : null;
     }
 
-    private static JsonObject Conteudo(string texto, bool erro) => new()
+    internal static JsonObject Conteudo(string texto, bool erro) => new()
     {
         ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = texto }),
         ["isError"] = erro

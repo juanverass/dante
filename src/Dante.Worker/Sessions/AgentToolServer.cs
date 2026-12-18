@@ -10,7 +10,14 @@ public sealed record AgentToolServer(
     IReadOnlyList<string> Arguments,
     IReadOnlyDictionary<string, string> Environment,
     IReadOnlyList<string> ReadOnlyTools,
-    IReadOnlyList<string>? PreAuthorizedTools = null);
+    IReadOnlyList<string>? PreAuthorizedTools = null)
+{
+    // O mesmo servidor para a sessão em leitura isolada (#401, AD-105): o processo que interpreta o MCP, separado do Worker,
+    // que o sandbox de SO roda num bubblewrap próprio e liga ao repassador do sandbox do agente pelo socket exclusivo da
+    // sessão. Command e Environment não entram no sandbox do agente. Servidor sem esta descrição recusa a sessão isolada
+    // que o recebeu: nunca roda fora do sandbox.
+    public Dante.Infrastructure.Agentes.Sandbox.ServidorDeFerramentaDoSandbox? Confinado { get; init; }
+}
 
 // Decide, no início de cada sessão, quais servidores de ferramentas ela recebe.
 public interface IAgentToolServers

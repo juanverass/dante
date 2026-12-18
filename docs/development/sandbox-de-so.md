@@ -119,4 +119,6 @@ Ativar é decisão humana, registrada na Issue de ativação (não neste reposit
 dotnet test --filter FullyQualifiedName~EscritaPorCapacidadeTests                                   # sempre
 DANTE_TEST_POSTGRES=… dotnet test --filter FullyQualifiedName~TarefaPelaFilaEndToEndTests             # PostgreSQL
 DANTE_TEST_OS_SANDBOX=1 dotnet test --filter FullyQualifiedName~EscritaPorCapacidadeSandboxRealTests  # bwrap real
+dotnet test --filter FullyQualifiedName~FerramentasNoSandboxTests                                    # leitura isolada (AD-105)
+DANTE_TEST_OS_SANDBOX=1 dotnet test --filter FullyQualifiedName~FerramentasNoSandboxRealTests        # leitura isolada, bwrap real
 ```
