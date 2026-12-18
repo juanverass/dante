@@ -9,12 +9,13 @@ internal sealed class ComandosDaSupervisao(
     IServiceScopeFactory escopos,
     ExecutorDeRoteirosDaFila executor,
     JobRegistry jobs,
-    SinalDaFila sinal)
+    SinalDaFila sinal,
+    IdentidadesDoHost? identidades = null)
 {
     internal const string Canal = CatalogoDaSupervisao.Canal;
 
     // Montado na construção: nome repetido falha ao resolver o serviço, antes de o socket escutar.
-    private readonly CatalogoDaSupervisao catalogo = new(Modulos(executor, jobs, sinal), escopos);
+    private readonly CatalogoDaSupervisao catalogo = new(Modulos(executor, jobs, sinal), escopos, identidades: identidades);
 
     internal static IModuloDaSupervisao[] Modulos(ExecutorDeRoteirosDaFila executor, JobRegistry jobs, SinalDaFila sinal) =>
     [

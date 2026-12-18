@@ -36,10 +36,10 @@ public sealed class ExecucaoRepository(OrquestracaoDbContext context) : Reposito
         return await ObterParaAtualizarAsync(id, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<Execucao>> ListarDoProprietarioAsync(string canal, long idDoUsuarioNoCanal,
+    public async Task<IReadOnlyList<Execucao>> ListarDoProprietarioAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
         int limiteDeEncerradas, CancellationToken cancellationToken = default)
     {
-        var doDono = DbSet.AsNoTracking().Where(x => x.Canal == canal && x.IdDoUsuarioNoCanal == idDoUsuarioNoCanal);
+        var doDono = DbSet.AsNoTracking().Where(FiltroDeIdentidades.De<Execucao>(identidades, x => x.Canal, x => x.IdDoUsuarioNoCanal));
         var ativas = await doDono.Where(x => !Terminais.Contains(x.Estado))
             .OrderByDescending(x => x.CriadaEm).ThenByDescending(x => x.Numero).ToListAsync(cancellationToken);
         var encerradas = limiteDeEncerradas <= 0 ? [] : await doDono.Where(x => Terminais.Contains(x.Estado))

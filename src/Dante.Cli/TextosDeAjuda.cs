@@ -19,6 +19,7 @@ public static class TextosDeAjuda
           tui                       Painel interativo do Worker local: projetos, grupos, agentes, execuções e aprovações.
           cadastro                  Cadastro administrativo local de agentes e grupos (só no host).
           remoto credencial gerar   Gera a credencial deste cliente para o modo remoto (só o hash é exibido).
+          web                       Acesso web do dono (só no host): código de entrada e sessões.
 
         Opções globais:
           -h, --help      Mostra esta ajuda.
@@ -36,7 +37,8 @@ public static class TextosDeAjuda
           130  interrompido (Ctrl+C)
 
         stdout recebe só dados; erros vão para o stderr. Credenciais nunca entram por argumento.
-        Use "dante esteira plano --help", "dante cadastro --help" e "dante remoto --help" para os detalhes.
+        Use "dante esteira plano --help", "dante cadastro --help", "dante remoto --help" e "dante web --help" para os
+        detalhes.
 
         """;
 
@@ -149,6 +151,24 @@ public static class TextosDeAjuda
 
         Cada gravação registra intenção e resultado em ~/.local/state/dante/cadastro-local.jsonl (600), com a origem
         cli-local. Modelo ou esforço no JSON do agente fazem o catálogo do driver ser consultado (processo efêmero).
+
+        """;
+
+    public const string Web =
+        """
+        dante web - acesso web do dono (AD-136)
+
+        Só no host, sobre o estado local da seção AcessoWeb (desligada por padrão: exige AcessoWeb__Habilitado=true e
+        AcessoWeb__Diretorio). Não fala com a WebApi pela rede e não aceita --modo.
+
+        Uso:
+          dante web codigo gerar              Gera o código de entrada de uso único (sai no stdout). Vale poucos minutos
+                                              e aceita poucas tentativas; gerar outro invalida o anterior.
+          dante web sessoes listar            Lista as sessões ativas (Id, criação, renovação, expiração e limite).
+          dante web sessoes revogar <id>      Revoga uma sessão; a próxima requisição dela é recusada.
+          dante web sessoes revogar --todas   Revoga todas as sessões.
+
+        No host só ficam os hashes do código e das sessões; nenhuma senha é guardada.
 
         """;
 }

@@ -12,8 +12,8 @@ public sealed class AutorizacaoPreviaRepository(OrquestracaoDbContext context)
     public async Task<IReadOnlyList<AutorizacaoPrevia>> ListarAtivasAsync(CancellationToken cancellationToken = default) =>
         await DbSet.Where(x => x.Estado == EstadoDaAutorizacaoPrevia.Ativa).OrderBy(x => x.Alias).ToListAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<AutorizacaoPrevia>> ListarDoDonoAsync(string canal, long idDoDono, int limite,
-        CancellationToken cancellationToken = default) =>
-        await DbSet.Where(x => x.CanalDoDono == canal && x.IdDoDono == idDoDono).OrderByDescending(x => x.CriadaEm).Take(limite)
+    public async Task<IReadOnlyList<AutorizacaoPrevia>> ListarDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
+        int limite, CancellationToken cancellationToken = default) =>
+        await DbSet.Where(FiltroDeIdentidades.De<AutorizacaoPrevia>(identidades, x => x.CanalDoDono, x => x.IdDoDono)).OrderByDescending(x => x.CriadaEm).Take(limite)
             .ToListAsync(cancellationToken);
 }

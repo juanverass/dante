@@ -13,6 +13,8 @@ public enum TipoDePassoDaEsteira
     AprovarArtefato,
     CorrigirArtefato,
     ConferirCi,
+    // Causa que a esteira resolve sozinha, dentro do limite do host (#450, AD-142): a mesma execução continua.
+    Recuperar,
     Entregar,
     // Só uma pessoa resolve; a esteira para esta Issue e libera a vaga do projeto.
     ChamarPessoa,
@@ -39,6 +41,10 @@ public sealed record FatosDaEsteira
     public bool PodeCorrigir { get; init; }
     // Nulo: ainda não conferido para o head da PR.
     public bool? CiAprovado { get; init; }
+    // O passo voltou à fila esperando a renovação da credencial do provider no host (AD-141): nenhum agente trabalha.
+    public bool AguardandoCredencial { get; init; }
+    // O que ainda pode ser recuperado numa execução parada; nulo quando nada pode.
+    public RecuperacaoPossivelDto? Recuperacao { get; init; }
 }
 
 // O próximo passo de uma Issue sob a autorização prévia (#369, AD-99). Função pura sobre o ledger, sem estado próprio: a ordem é a
@@ -54,6 +60,9 @@ public static class DecisaoDaEsteira
     public static PassoDaEsteira Decidir(FatosDaEsteira fatos)
     {
         ArgumentNullException.ThrowIfNull(fatos);
+        if (fatos is { Recuperacao: { } recuperacao, Execucao: EstadoDaExecucao.Falhou or EstadoDaExecucao.Bloqueada or EstadoDaExecucao.Interrompida } &&
+            fatos.Concedidas.Contains(AutorizacaoPrevia.DecidirArtefato))
+            return new(TipoDePassoDaEsteira.Recuperar, Juntar(recuperacao.Descricao, fatos.MotivoDaExecucao));
         switch (fatos.Execucao)
         {
             case EstadoDaExecucao.Falhou or EstadoDaExecucao.Cancelada:
@@ -67,7 +76,8 @@ public static class DecisaoDaEsteira
                 new(TipoDePassoDaEsteira.LiberarRoteiro, "claim executado", Aprovacao: fatos.Acoes[CatalogoDeAcoes.ReivindicarIssue.Nome].Id);
         }
         if (fatos.Execucao != EstadoDaExecucao.Concluida)
-            return fatos.ArtefatoPendente ? Artefato(fatos) : Aguardar("agentes trabalhando");
+            return fatos.ArtefatoPendente ? Artefato(fatos)
+                : Aguardar(fatos.AguardandoCredencial ? ControleDeContas.AguardandoRenovacao : "agentes trabalhando");
         foreach (var acao in AposAprovacao)
             if (Pendencia(fatos, acao) is { } pendencia) return pendencia;
         if (fatos.CiAprovado is null) return new(TipoDePassoDaEsteira.ConferirCi, "PR aberta");

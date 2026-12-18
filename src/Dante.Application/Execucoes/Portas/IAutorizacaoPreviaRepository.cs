@@ -9,7 +9,7 @@ public interface IAutorizacaoPreviaRepository : IRepository<AutorizacaoPrevia>
     // Todas as ativas, para a esteira; a vigência (prazo) é conferida por quem usa.
     Task<IReadOnlyList<AutorizacaoPrevia>> ListarAtivasAsync(CancellationToken cancellationToken = default);
 
-    // Do dono, mais novas primeiro.
-    Task<IReadOnlyList<AutorizacaoPrevia>> ListarDoDonoAsync(string canal, long idDoDono, int limite,
+    // Do dono (de qualquer identidade ligada a ele, #402), mais novas primeiro.
+    Task<IReadOnlyList<AutorizacaoPrevia>> ListarDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades, int limite,
         CancellationToken cancellationToken = default);
 }

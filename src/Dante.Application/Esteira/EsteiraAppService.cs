@@ -152,6 +152,14 @@ public sealed class EsteiraAppService(
                     issue.Entregar(fila.Agora);
                     await unidade.SalvarAlteracoesAsync(cancellationToken);
                     return new(passo.Tipo, passo.Motivo, true);
+                case TipoDePassoDaEsteira.Recuperar:
+                    if (await roteiros.RecuperarAsync(execucao.Id, cancellationToken) is not { } impedimento)
+                        return new(passo.Tipo, passo.Motivo, true);
+                    var parada = $"{execucao.Motivo ?? execucao.Erro} Não foi recuperada: {impedimento}.";
+                    if (execucao.Estado != EstadoDaExecucao.Falhou) return await PararAsync(issue, parada, cancellationToken);
+                    issue.EncerrarSemEntrega(parada, fila.Agora);
+                    await unidade.SalvarAlteracoesAsync(cancellationToken);
+                    return new(TipoDePassoDaEsteira.Encerrar, parada, true);
                 case TipoDePassoDaEsteira.LiberarRoteiro:
                     return await liberacao.LiberarAsync(dono, execucao.Codigo, passo.Aprovacao!.Value, cancellationToken) is { } recusa
                         ? await PararAsync(issue, recusa, cancellationToken) : new(passo.Tipo, passo.Motivo, true);
@@ -173,25 +181,33 @@ public sealed class EsteiraAppService(
             return await PararAsync(issue, recusa.Message, cancellationToken);
         }
 
-        async Task<FatosDaEsteira> FatosAsync() => new()
+        async Task<FatosDaEsteira> FatosAsync()
         {
-            Execucao = execucao.Estado,
-            MotivoDaExecucao = execucao.Motivo ?? execucao.Erro,
-            AguardandoClaim = (await fila.ListarAtivosAsync([execucao.Id], cancellationToken)).Any(t => t.DisponivelEm == DateTimeOffset.MaxValue),
-            Acoes = acoes.GroupBy(a => a.Acao).ToDictionary(g => g.Key, g =>
+            var ativos = await fila.ListarAtivosAsync([execucao.Id], cancellationToken);
+            return new()
             {
-                var ultima = g.OrderBy(a => a.CriadaEm).Last();
-                return new SituacaoDaAcao(ultima.Id, ultima.Estado, ultima.Motivo, g.Count(a => a.Estado is
-                    EstadoDaAprovacaoDeAcao.Falhou or EstadoDaAprovacaoDeAcao.Cancelada or EstadoDaAprovacaoDeAcao.Expirada));
-            }),
-            Concedidas = autorizacao.Acoes.ToHashSet(StringComparer.Ordinal),
-            ArtefatoPendente = pendente is not null,
-            Validacao = pendente is null ? null
-                : (await roteiros.ObterValidacaoAsync(execucao.Id, pendente.HashDoArtefato, cancellationToken))?.Situacao,
-            PodeCorrigir = pendente is not null && roteiro.Passos.Any(p => p.Tipo == TipoDePassoDoRoteiro.Corrigir) &&
-                pendente.Rodada < roteiro.RodadasDeRevisaoMaximas,
-            CiAprovado = ciAprovado
-        };
+                Execucao = execucao.Estado,
+                MotivoDaExecucao = execucao.Motivo ?? execucao.Erro,
+                AguardandoClaim = ativos.Any(t => t.DisponivelEm == DateTimeOffset.MaxValue),
+                AguardandoCredencial = ativos.Any(t => t.Estado == EstadoDoTrabalho.Pendente &&
+                    t.UltimoErro?.StartsWith(ControleDeContas.AguardandoRenovacao, StringComparison.Ordinal) == true),
+                Acoes = acoes.GroupBy(a => a.Acao).ToDictionary(g => g.Key, g =>
+                {
+                    var ultima = g.OrderBy(a => a.CriadaEm).Last();
+                    return new SituacaoDaAcao(ultima.Id, ultima.Estado, ultima.Motivo, g.Count(a => a.Estado is
+                        EstadoDaAprovacaoDeAcao.Falhou or EstadoDaAprovacaoDeAcao.Cancelada or EstadoDaAprovacaoDeAcao.Expirada));
+                }),
+                Concedidas = autorizacao.Acoes.ToHashSet(StringComparer.Ordinal),
+                ArtefatoPendente = pendente is not null,
+                Validacao = pendente is null ? null
+                    : (await roteiros.ObterValidacaoAsync(execucao.Id, pendente.HashDoArtefato, cancellationToken))?.Situacao,
+                PodeCorrigir = pendente is not null && roteiro.Passos.Any(p => p.Tipo == TipoDePassoDoRoteiro.Corrigir) &&
+                    pendente.Rodada < roteiro.RodadasDeRevisaoMaximas,
+                CiAprovado = ciAprovado,
+                Recuperacao = autorizacao.Cobre(AutorizacaoPrevia.DecidirArtefato, issue.Alias, fila.Agora)
+                    ? await roteiros.ObterRecuperacaoAsync(execucao.Id, cancellationToken) : null
+            };
+        }
     }
 
     public async Task<IssueDaEsteiraDto?> RetomarAsync(ProprietarioDaExecucao dono, string codigo,

@@ -1,5 +1,5 @@
-using Dante.Application.Execucoes;
 using Dante.Application.Supervisao;
+using Dante.Worker.Execucoes;
 using static Dante.Worker.Supervisao.ArgumentosDaSupervisao;
 
 namespace Dante.Worker.Supervisao;
@@ -13,12 +13,13 @@ internal sealed class CatalogoDaSupervisao
 
     private readonly IReadOnlyDictionary<string, ComandoDaSupervisao> comandos;
     private readonly IServiceScopeFactory escopos;
+    private readonly IdentidadesDoHost identidades;
     private readonly SemaphoreSlim leituras;
     private readonly Lock travaDaFila = new();
     private Task ultimaAlteracao = Task.CompletedTask;
 
     internal CatalogoDaSupervisao(IEnumerable<IModuloDaSupervisao> modulos, IServiceScopeFactory escopos,
-        int limiteDeLeituras = LimiteDeLeiturasPadrao)
+        int limiteDeLeituras = LimiteDeLeiturasPadrao, IdentidadesDoHost? identidades = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limiteDeLeituras, 1);
         var registrados = new Dictionary<string, ComandoDaSupervisao>(StringComparer.Ordinal);
@@ -34,6 +35,7 @@ internal sealed class CatalogoDaSupervisao
         }
         comandos = registrados;
         this.escopos = escopos;
+        this.identidades = identidades ?? IdentidadesDoHost.Nenhuma;
         leituras = new SemaphoreSlim(limiteDeLeituras, limiteDeLeituras);
     }
 
@@ -59,9 +61,11 @@ internal sealed class CatalogoDaSupervisao
     private async Task<RespostaDaSupervisao> ExecutarAsync(ComandoDaSupervisao comando, uint uid, string[] cauda,
         CancellationToken token)
     {
+        // Ponto único da identidade (#402, AD-106): o UID veio do kernel (SO_PEERCRED) e já foi conferido pelo socket;
+        // aqui vira o dono canônico, com as identidades de outras interfaces ligadas a ele pela configuração do host.
+        var dono = identidades.Resolver(Canal, uid);
         await using var escopo = escopos.CreateAsyncScope();
-        return await comando.Executar(new(comando.Nome, cauda, uid, new ProprietarioDaExecucao(Canal, uid),
-            escopo.ServiceProvider), token);
+        return await comando.Executar(new(comando.Nome, cauda, uid, dono, escopo.ServiceProvider), token);
     }
 
     private async Task<RespostaDaSupervisao> LerAsync(Func<Task<RespostaDaSupervisao>> leitura, CancellationToken token)

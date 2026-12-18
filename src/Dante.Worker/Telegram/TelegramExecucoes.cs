@@ -14,7 +14,7 @@ namespace Dante.Worker.Telegram;
 // vive aqui: proprietário, autorização, redaction, classificação da espera e cancelamento são da Application. Só existe
 // com banco e Orquestracao:Habilitada; sem ele, os comandos respondem que o acompanhamento não está habilitado.
 public sealed class TelegramExecucoes(IServiceScopeFactory escopos, ILogger<TelegramExecucoes> logger,
-    TimeProvider? relogio = null)
+    TimeProvider? relogio = null, IdentidadesDoHost? identidades = null)
 {
     public const string Desabilitado =
         "Acompanhamento de execuções não está habilitado neste Worker (depende do ledger e da fila durável).";
@@ -29,7 +29,10 @@ public sealed class TelegramExecucoes(IServiceScopeFactory escopos, ILogger<Tele
 
     private readonly TimeProvider relogio = relogio ?? TimeProvider.System;
 
-    private static ProprietarioDaExecucao Dono(long idDoUsuario) => new(LedgerChannel.Telegram, idDoUsuario);
+    // Ponto único da identidade (#402, AD-106): o usuário já passou pela allowlist; aqui vira o dono canônico, com as
+    // identidades de outras interfaces ligadas a ele pela configuração do host.
+    private ProprietarioDaExecucao Dono(long idDoUsuario) =>
+        (identidades ?? IdentidadesDoHost.Nenhuma).Resolver(LedgerChannel.Telegram, idDoUsuario);
 
     public Task<string> ListarAsync(long idDoUsuario, string argumentos, CancellationToken cancellationToken)
     {

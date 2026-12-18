@@ -12,7 +12,7 @@ namespace Dante.Worker.Telegram;
 // depois de um reinício, e um botão antigo continua valendo só se a Application ainda aceitar a decisão. Sem botões
 // (transporte sem teclado inline), os comandos textuais equivalentes. Só existe com Orquestracao:Habilitada.
 public sealed class TelegramAprovacoesDeAcao(IServiceScopeFactory escopos, ITelegramBotApi telegram,
-    ILogger<TelegramAprovacoesDeAcao> logger)
+    ILogger<TelegramAprovacoesDeAcao> logger, IdentidadesDoHost? identidades = null)
 {
     public const string Desabilitado =
         "Aprovações de ação não estão habilitadas neste Worker (dependem do ledger de execuções).";
@@ -23,7 +23,10 @@ public sealed class TelegramAprovacoesDeAcao(IServiceScopeFactory escopos, ITele
     // Quantos pedidos recentes do dono a consulta de estado considera ao resolver um id curto.
     internal const int PedidosConsultaveis = 50;
 
-    private static ProprietarioDaExecucao Dono(long idDoUsuario) => new(LedgerChannel.Telegram, idDoUsuario);
+    // Ponto único da identidade (#402, AD-106): o usuário já passou pela allowlist; aqui vira o dono canônico, com as
+    // identidades de outras interfaces ligadas a ele pela configuração do host.
+    private ProprietarioDaExecucao Dono(long idDoUsuario) =>
+        (identidades ?? IdentidadesDoHost.Nenhuma).Resolver(LedgerChannel.Telegram, idDoUsuario);
 
     // /acoes: cada pedido em aberto numa mensagem própria, com os botões quando pendente.
     // /acoes aprovar|recusar <id> …: o equivalente textual dos botões.
@@ -67,7 +70,7 @@ public sealed class TelegramAprovacoesDeAcao(IServiceScopeFactory escopos, ITele
     // Depois de uma aprovação, o consumidor confiável a executa (#311, PR 3; #352): a entrega do artefato ou a mutação
     // de código aprovada. Só a aprovação que esta mesma decisão gravou; decisão repetida (JaDecidida) não executa nada.
     // A Application confere de novo a aprovação, o prazo e o payload, e o CAS do gateway garante uma execução.
-    private static async Task<string> DecisaoEExecucaoAsync(IServiceProvider servicos, long idDoUsuario,
+    private async Task<string> DecisaoEExecucaoAsync(IServiceProvider servicos, long idDoUsuario,
         DecisaoDeAcaoDto decisao, CancellationToken cancellationToken)
     {
         var texto = Decisao(decisao);
@@ -263,7 +266,7 @@ public sealed class TelegramAprovacoesDeAcao(IServiceScopeFactory escopos, ITele
     internal static string IdCurto(Guid id) => id.ToString("N", CultureInfo.InvariantCulture)[..TamanhoDoIdCurto];
 
     // O id curto só localiza o pedido entre os em aberto do próprio usuário; quem confere o dono é a Application.
-    private static async Task<Guid?> ResolverIdAsync(IAprovacoesDeAcaoAppService aprovacoes, long idDoUsuario, string texto,
+    private async Task<Guid?> ResolverIdAsync(IAprovacoesDeAcaoAppService aprovacoes, long idDoUsuario, string texto,
         CancellationToken cancellationToken)
     {
         if (Guid.TryParse(texto, out var completo)) return completo;

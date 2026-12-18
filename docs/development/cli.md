@@ -380,6 +380,21 @@ imutável nem prova criptográfica de identidade**. Se a intenção não puder s
 domínio ao criar e ao ativar o grupo ("implementador e revisor precisam ser agentes distintos"). A CLI não tem regra
 própria: a recusa sai com o código 7, sem nada gravado e com o resultado `recusado` na auditoria.
 
+## `dante web` (#405)
+
+Administra, **só no host**, a entrada do dono na interface web ([AD-136](../context/decisoes/AD-136.md)). Lê a mesma
+configuração do modo local (`appsettings.json` ao lado do executável e ambiente), exige `AcessoWeb__Habilitado=true` e
+`AcessoWeb__Diretorio` (o mesmo da WebApi) e recusa `DANTE_MODO` diferente de `local`. Não fala com a WebApi pela rede.
+
+```bash
+dante web codigo gerar              # código de uso único no stdout (ex.: K7QM-2HXR); gerar outro invalida o anterior
+dante web sessoes listar            # Id, criação, renovação, expiração e limite de cada sessão ativa
+dante web sessoes revogar <id>      # a próxima requisição dessa sessão é recusada, mesmo depois de reiniciar
+dante web sessoes revogar --todas
+```
+
+Falha de configuração ou estado inseguro/corrompido sai com o código 4, sem gravar nada.
+
 ## Próximos comandos
 
 A migração dos comandos de consulta do Telegram para a CLI (`/uso`, `/execucao`, `/acoes`, `/grupo`, `/github`) fica

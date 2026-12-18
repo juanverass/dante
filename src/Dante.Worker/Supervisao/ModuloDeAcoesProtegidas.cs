@@ -45,8 +45,10 @@ internal sealed class ModuloDeAcoesProtegidas : IModuloDaSupervisao
         if (comando == "claim")
         {
             var trabalhos = await servicos.GetRequiredService<IFilaDeTrabalho>().ListarAtivosAsync([roteiro.IdExecucao], token);
+            // A chave é a de quem criou o roteiro, que pode ser outra interface ligada ao mesmo dono (#402).
+            var criador = new ProprietarioDaExecucao(roteiro.Canal, roteiro.IdDoUsuarioNoCanal);
             if (!trabalhos.Any(t => t.DisponivelEm == DateTimeOffset.MaxValue &&
-                t.ChaveDeDeduplicacao.StartsWith(ChaveDoRoteiroComClaim.Prefixo(dono, alias, issue), StringComparison.Ordinal)))
+                t.ChaveDeDeduplicacao.StartsWith(ChaveDoRoteiroComClaim.Prefixo(criador, alias, issue), StringComparison.Ordinal)))
                 return Recusar("O roteiro não aguarda claim para esta Issue.");
             return Ok(await mutacoes.SolicitarReivindicacaoAsync(dono, roteiro.IdExecucao, alias, issue, token));
         }

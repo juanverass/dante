@@ -99,6 +99,167 @@ public sealed class ControleDeContasTests
     }
 
     [Fact]
+    public async Task CredencialCurtaEhRenovadaNoHostAntesDeDespacharASessao()
+    {
+        // AD-141: 40 min de validade não cobrem a sessão; o host renova antes, sem esperar a janela da CLI.
+        var credencial = new Credencial { VenceEm = Inicio.AddMinutes(40), AoRenovar = c => { c.VenceEm = null; return true; } };
+        var contas = Contas(credencial: credencial);
+        using (await contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default)) { }
+        Assert.Equal(1, credencial.Renovacoes);
+        Assert.Equal(0, cotas.Leituras);
+        // Credencial válida não renova de novo.
+        using (await contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default)) { }
+        Assert.Equal(1, credencial.Renovacoes);
+    }
+
+    [Fact]
+    public async Task RenovacoesConcorrentesDaMesmaContaSaoSerializadasEUmaSoTrocaORefreshToken()
+    {
+        var liberar = new TaskCompletionSource();
+        var credencial = new Credencial { VenceEm = Inicio.AddMinutes(10) };
+        var emCurso = 0;
+        var maximo = 0;
+        credencial.AoRenovarAsync = async c =>
+        {
+            maximo = Math.Max(maximo, Interlocked.Increment(ref emCurso));
+            await liberar.Task;
+            c.VenceEm = null;
+            Interlocked.Decrement(ref emCurso);
+            return true;
+        };
+        var contas = Contas(claude: 4, credencial: credencial);
+        var pedidos = Enumerable.Range(0, 4).Select(_ => contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default)).ToArray();
+        await Task.Delay(50);
+        liberar.SetResult();
+        foreach (var vaga in await Task.WhenAll(pedidos)) vaga.Dispose();
+        Assert.Equal((1, 1), (credencial.Renovacoes, maximo));
+    }
+
+    [Fact]
+    public async Task RenovacaoEsperaAsEscritasAtivasPorqueATrocaRevogaOTokenDelas()
+    {
+        var credencial = new Credencial { AoRenovar = c => { c.VenceEm = null; return true; } };
+        var contas = Contas(claude: 3, credencial: credencial);
+        var ativa = await contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default);
+        // A revisão não leva a credencial do host e não segura a renovação.
+        using var revisao = await contas.OcuparAsync(AgentKind.Claude, escrita: false, conferirCota: false, default);
+        credencial.VenceEm = Inicio.AddMinutes(20);
+        var espera = await Recusa(contas, AgentKind.Claude);
+        Assert.StartsWith(ControleDeContas.AguardandoRenovacao, espera.Message);
+        Assert.Contains("1 sessão(ões) de escrita", espera.Message);
+        Assert.Equal(Inicio + ControleDeContas.EsperaPorSessoesAtivas, espera.DisponivelEm);
+        Assert.Equal(0, credencial.Renovacoes);
+        // Escrita recusada não conta como ativa; terminada a ativa, a próxima renova e começa.
+        ativa.Dispose();
+        using (await contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default)) { }
+        Assert.Equal(1, credencial.Renovacoes);
+    }
+
+    [Fact]
+    public async Task ConferenciaEReservaDaEscritaSaoAtomicasDianteDaRenovacao()
+    {
+        // O intervalo exato do TOCTOU: a primeira aquisição conferiu uma credencial que ainda serve e para antes de devolver a
+        // resposta. A credencial cruza o limiar, e a segunda chega querendo renovar.
+        using var conferiu = new SemaphoreSlim(0);
+        using var seguir = new ManualResetEventSlim();
+        var conferencias = 0;
+        var credencial = new Credencial { AoRenovar = c => { c.VenceEm = null; return true; } };
+        credencial.AposConferir = () =>
+        {
+            if (Interlocked.Increment(ref conferencias) != 1) return;
+            conferiu.Release();
+            Assert.True(seguir.Wait(TimeSpan.FromSeconds(30)));
+        };
+        var contas = Contas(claude: 2, credencial: credencial);
+        var primeira = Task.Run(() => contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default));
+        Assert.True(await conferiu.WaitAsync(TimeSpan.FromSeconds(30)));
+        credencial.VenceEm = Inicio.AddMinutes(20);
+        // Sem cota a ler, a chamada roda até o semáforo da conta antes de devolver a tarefa.
+        var segunda = contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default);
+        Assert.False(segunda.IsCompleted);
+        Assert.Equal((1, 0), (Volatile.Read(ref conferencias), credencial.Renovacoes));
+        seguir.Set();
+        var escrita = await primeira;
+        // A escrita reservada primeiro segura a renovação até o descarte.
+        Assert.Contains("1 sessão(ões) de escrita", (await Assert.ThrowsAsync<ContaIndisponivelException>(() => segunda)).Message);
+        Assert.Equal(0, credencial.Renovacoes);
+        escrita.Dispose();
+        using (await contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default)) { }
+        Assert.Equal(1, credencial.Renovacoes);
+    }
+
+    [Fact]
+    public async Task NenhumaEscritaComecaDuranteARenovacaoMesmoComACredencialJaServindo()
+    {
+        var renovando = new TaskCompletionSource();
+        var terminar = new TaskCompletionSource();
+        var credencial = new Credencial { VenceEm = Inicio.AddMinutes(20) };
+        credencial.AoRenovarAsync = async c =>
+        {
+            // O arquivo já tem o login novo, mas a troca ainda não terminou.
+            c.VenceEm = null;
+            renovando.SetResult();
+            await terminar.Task;
+            return true;
+        };
+        var contas = Contas(claude: 3, credencial: credencial);
+        var primeira = contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default);
+        await renovando.Task;
+        var segunda = contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default);
+        // Quem desiste da espera devolve a vaga e não fica contado como escrita.
+        using var desistencia = new CancellationTokenSource();
+        var cancelada = contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, desistencia.Token);
+        await desistencia.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelada);
+        Assert.False(primeira.IsCompleted);
+        Assert.False(segunda.IsCompleted);
+        terminar.SetResult();
+        (await primeira).Dispose();
+        (await segunda).Dispose();
+        Assert.All(contas.Situacao(), c => Assert.Equal(0, c.SessoesAtivas));
+        // Sem reserva esquecida: a próxima credencial curta volta a renovar.
+        credencial.AoRenovarAsync = c => { c.VenceEm = null; return Task.FromResult(true); };
+        credencial.VenceEm = Inicio.AddMinutes(20);
+        using (await contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default)) { }
+        Assert.Equal(2, credencial.Renovacoes);
+    }
+
+    [Fact]
+    public async Task RenovacaoCanceladaOuComErroNaoDeixaReservaNemTravaAConta()
+    {
+        var credencial = new Credencial { VenceEm = Inicio.AddMinutes(20) };
+        var contas = Contas(credencial: credencial);
+        foreach (Exception erro in new Exception[] { new OperationCanceledException(), new InvalidOperationException("falha") })
+        {
+            credencial.AoRenovarAsync = _ => Task.FromException<bool>(erro);
+            Assert.Same(erro, await Record.ExceptionAsync(() => contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default)));
+            Assert.All(contas.Situacao(), c => Assert.Equal(0, c.SessoesAtivas));
+        }
+        credencial.AoRenovarAsync = c => { c.VenceEm = null; return Task.FromResult(true); };
+        using (await contas.OcuparAsync(AgentKind.Claude, true, conferirCota: false, default)) { }
+        Assert.Equal(3, credencial.Renovacoes);
+    }
+
+    [Fact]
+    public async Task RenovacaoQueFalhaEsperaComMotivoDeCredencialSemRepetirATroca()
+    {
+        var credencial = new Credencial { VenceEm = Inicio.AddMinutes(30), AoRenovar = _ => false };
+        var contas = Contas(credencial: credencial);
+        var recusa = await Recusa(contas, AgentKind.Claude);
+        Assert.StartsWith(ControleDeContas.AguardandoRenovacao, recusa.Message);
+        Assert.Equal(Inicio + ControleDeContas.EsperaAposFalhaDaRenovacao, recusa.DisponivelEm);
+        Assert.All(contas.Situacao(), c => Assert.Equal(0, c.SessoesAtivas));
+        // Dentro da espera, ninguém troca o refresh token de novo; depois dela, tenta outra vez.
+        relogio.Avancar(TimeSpan.FromMinutes(5));
+        await Recusa(contas, AgentKind.Claude);
+        Assert.Equal(1, credencial.Renovacoes);
+        relogio.Avancar(ControleDeContas.EsperaAposFalhaDaRenovacao);
+        credencial.AoRenovar = c => { c.VenceEm = null; return true; };
+        using (await contas.OcuparAsync(AgentKind.Claude, true, true, default)) { }
+        Assert.Equal(2, credencial.Renovacoes);
+    }
+
+    [Fact]
     public void CredencialDoSandboxInformaOVencimentoSemOToken()
     {
         if (!OperatingSystem.IsLinux()) return;
@@ -152,9 +313,30 @@ public sealed class ControleDeContasTests
 
     private sealed class Credencial : ICredencialDoAgente
     {
+        private int renovacoes;
         public DateTimeOffset? VenceEm { get; set; }
-        public CredencialInsuficiente? Conferir(AgentKind agente) =>
-            agente == AgentKind.Claude && VenceEm is { } em ? new("O access token vence em breve.", em) : null;
+        // Nulos: o host não renova (padrão da interface).
+        public Func<Credencial, bool>? AoRenovar { get; set; }
+        public Func<Credencial, Task<bool>>? AoRenovarAsync { get; set; }
+        public int Renovacoes => renovacoes;
+
+        // Roda depois de ler a credencial e antes de devolver a resposta.
+        public Action? AposConferir { get; set; }
+
+        public CredencialInsuficiente? Conferir(AgentKind agente)
+        {
+            var resposta = agente == AgentKind.Claude && VenceEm is { } em
+                ? new CredencialInsuficiente("O access token vence em breve.", em) : null;
+            AposConferir?.Invoke();
+            return resposta;
+        }
+
+        public async Task<bool?> RenovarAsync(AgentKind agente, CancellationToken cancellationToken)
+        {
+            if (AoRenovar is null && AoRenovarAsync is null) return null;
+            Interlocked.Increment(ref renovacoes);
+            return AoRenovarAsync is not null ? await AoRenovarAsync(this) : AoRenovar!(this);
+        }
     }
 
     private sealed class SemExecutavel : Dante.Infrastructure.Agentes.IAgentExecutableResolver

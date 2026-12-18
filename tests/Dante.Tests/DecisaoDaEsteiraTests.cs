@@ -30,6 +30,15 @@ public sealed class DecisaoDaEsteiraTests
             acoes: Feitas([Claim, .. Ordem, CatalogoDeAcoes.EncaminharParaRevisao.Nome]), ci: true)));
     }
 
+    [Fact]
+    public void PassoDevolvidoPelaCredencialNaoApareceComoAgentesTrabalhando()
+    {
+        var fatos = Fatos(EstadoDaExecucao.EmExecucao, acoes: Feitas(Claim));
+        Assert.Equal("agentes trabalhando", DecisaoDaEsteira.Decidir(fatos).Motivo);
+        var passo = DecisaoDaEsteira.Decidir(fatos with { AguardandoCredencial = true });
+        Assert.Equal((TipoDePassoDaEsteira.Aguardar, "Aguardando renovação de credencial"), (passo.Tipo, passo.Motivo));
+    }
+
     [Theory]
     [InlineData(SituacaoDaValidacao.Aprovada, true, TipoDePassoDaEsteira.AprovarArtefato)]
     [InlineData(SituacaoDaValidacao.Reprovada, true, TipoDePassoDaEsteira.CorrigirArtefato)]
@@ -80,6 +89,39 @@ public sealed class DecisaoDaEsteiraTests
     [InlineData(EstadoDaExecucao.AguardandoEntrada, TipoDePassoDaEsteira.ChamarPessoa)]
     public void ExecucaoParadaNuncaGeraEfeito(EstadoDaExecucao estado, TipoDePassoDaEsteira esperado) =>
         Assert.Equal((esperado, null), Passo(Fatos(estado, acoes: Feitas(Claim)) with { MotivoDaExecucao = "x" }));
+
+    // #450 (AD-142): só o que parou por causa recuperável, e só com a decisão do artefato concedida.
+    [Theory]
+    [InlineData(EstadoDaExecucao.Falhou, TipoDePassoDaEsteira.Encerrar)]
+    [InlineData(EstadoDaExecucao.Bloqueada, TipoDePassoDaEsteira.ChamarPessoa)]
+    [InlineData(EstadoDaExecucao.Interrompida, TipoDePassoDaEsteira.ChamarPessoa)]
+    public void ParadaRecuperavelContinuaSoComAConcessao(EstadoDaExecucao estado, TipoDePassoDaEsteira semConcessao)
+    {
+        var fatos = Fatos(estado, acoes: Feitas(Claim)) with
+        {
+            MotivoDaExecucao = "x", Recuperacao = new(TipoDeRecuperacao.RetomadaDaEscrita, 1, 2)
+        };
+        var passo = DecisaoDaEsteira.Decidir(fatos);
+        Assert.Equal((TipoDePassoDaEsteira.Recuperar, "retomada da escrita 1 de 2: x"), (passo.Tipo, passo.Motivo));
+        Assert.Equal(semConcessao, DecisaoDaEsteira.Decidir(fatos with
+        {
+            Concedidas = AutorizacaoPrevia.AcoesAutorizaveis.Except([AutorizacaoPrevia.DecidirArtefato]).ToHashSet()
+        }).Tipo);
+    }
+
+    [Fact]
+    public void CanceladaPeloDonoNuncaEhRecuperada() => Assert.Equal(TipoDePassoDaEsteira.Encerrar, DecisaoDaEsteira.Decidir(
+        Fatos(EstadoDaExecucao.Cancelada, acoes: Feitas(Claim)) with { Recuperacao = new(TipoDeRecuperacao.RodadaAdicional, 1, 1) }).Tipo);
+
+    [Theory]
+    [InlineData("O processo do Claude encerrou inesperadamente (código 143).", true)]
+    [InlineData("O access token do Claude vence em 12 min, menos que os 50 min que a sessão exige.", true)]
+    [InlineData("Turno interrompido.", true)]
+    [InlineData("Claude AI usage limit reached|1764597600", false)]
+    [InlineData("A escrita do Claude não está autorizada neste host.", false)]
+    [InlineData("Turno falhou.", false)]
+    [InlineData(null, false)]
+    public void SoFimDeSessaoConhecidoEhRecuperavel(string? erro, bool esperado) => Assert.Equal(esperado, FimDeSessaoRecuperavel.Parece(erro));
 
     private static (TipoDePassoDaEsteira, string?) Passo(FatosDaEsteira fatos) =>
         DecisaoDaEsteira.Decidir(fatos) is var passo ? (passo.Tipo, passo.Acao?.Nome) : default;
