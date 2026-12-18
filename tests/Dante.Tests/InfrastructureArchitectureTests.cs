@@ -13,7 +13,7 @@ public sealed class InfrastructureArchitectureTests
     // em Data/<Modulo>/Migrations. Nenhuma migration fica sem contexto.
     [Theory]
     [InlineData(typeof(DanteDbContext), 14, "Dante.Infrastructure.Data.Migrations", "Data/Migrations")]
-    [InlineData(typeof(Dante.Infrastructure.Data.Orquestracao.OrquestracaoDbContext), 15,
+    [InlineData(typeof(Dante.Infrastructure.Data.Orquestracao.OrquestracaoDbContext), 16,
         "Dante.Infrastructure.Data.Orquestracao.Migrations", "Data/Orquestracao/Migrations")]
     [InlineData(typeof(Dante.Infrastructure.Data.Automacao.AutomacaoDbContext), 1, "Dante.Infrastructure.Data.Automacao.Migrations", "Data/Automacao/Migrations")]
     [InlineData(typeof(Dante.Infrastructure.Data.Conversas.ConversasDbContext), 1, "Dante.Infrastructure.Data.Conversas.Migrations", "Data/Conversas/Migrations")]

@@ -1,7 +1,7 @@
 # Execução contínua: configurar e ativar
 
 O Worker escolhe Issues autorizadas, o Claude Code implementa e corrige, o host compila e testa, o Codex revisa, e a Issue termina numa
-PR com CI aprovado e `status:review`. **O merge é sempre seu.** Decisões: AD-96 a AD-100, AD-141 e AD-142.
+PR com CI aprovado e `status:review`. **O merge é sempre seu.** Decisões: AD-96 a AD-100, AD-141, AD-142 e AD-144.
 
 **Estado:** implementado e testado, não ativado no homelab.
 
@@ -42,7 +42,7 @@ menos ocupado.
 Parar na hora: `autorizacao-pausar`, ou `p` no painel. Agentes em curso terminam o passo deles, e nada novo é pedido nem executado.
 Desligar: `Orquestracao__Esteira__Habilitada=false` e reiniciar; o fluxo supervisionado continua disponível.
 
-## Recuperação automática (AD-142)
+## Recuperação automática (AD-142 e AD-144)
 
 Desligada por padrão. Com os limites no host, a esteira continua sozinha, na mesma worktree, o que parou por:
 
@@ -52,7 +52,14 @@ Desligada por padrão. Com os limites no host, a esteira continua sozinha, na me
 | Sessão de escrita encerrada antes do fim (prazo, reinício, credencial curta) | `Orquestracao__Esteira__RetomadasDeEscrita` (0 a 5) |
 
 Veredito "bloqueado", conteúdo alterado depois da revisão, erro desconhecido e limite atingido continuam chamando você. Execução parada
-antes de ligar os limites: `esteira-retomar <E…>`. Issue que a esteira já encerrou só volta por outra autorização.
+antes de ligar os limites: `esteira-retomar <E…>`.
+
+Issue que a esteira já encerrou por fim de sessão volta sozinha, na mesma worktree, quando há vaga: autorização em vigor, Issue aberta e
+em `status:in-progress`. As encerradas por outro motivo só voltam por outra autorização. Para uma encerrada não voltar, tire
+`status:in-progress` ou feche a Issue.
+
+Push aceito que o GitHub demora a mostrar é conferido por até 10 min; a esteira segue quando a branch aparece no commit aprovado, sem
+outro push.
 
 ## O que ainda é seu
 

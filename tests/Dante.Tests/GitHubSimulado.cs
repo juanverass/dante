@@ -25,6 +25,8 @@ internal sealed class GitHubSimulado : HttpMessageHandler
 
     public Dictionary<int, IssueSimulada> Issues { get; } = new();
     public List<PrSimulado> Prs { get; } = new();
+    // Quantas listas de PR ainda saem vazias, como no atraso de leitura depois da criação.
+    public int AtrasarPrs { get; set; }
     public Dictionary<string, string> Refs { get; } = new(StringComparer.Ordinal) { ["main"] = Base };
     // Com um remoto Git local, as refs vêm dele (o push real das publicações).
     public string? RemotoGit { get; set; }
@@ -201,6 +203,7 @@ internal sealed class GitHubSimulado : HttpMessageHandler
             case ("GET", ["pulls"]):
             {
                 var head = Uri.UnescapeDataString(consulta.Split('&').First(p => p.StartsWith("head=", StringComparison.Ordinal))[5..]);
+                if (AtrasarPrs > 0 && AtrasarPrs-- > 0) return Json(HttpStatusCode.OK, new JsonArray());
                 return Json(HttpStatusCode.OK, new JsonArray(Prs.Where(p => $"dono:{p.Branch}" == head).Select(p => (JsonNode)PrJson(p)).ToArray()));
             }
             case ("GET", ["pulls", var n]):

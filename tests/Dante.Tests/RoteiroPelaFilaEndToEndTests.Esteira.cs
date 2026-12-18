@@ -333,7 +333,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             services.AddSingleton<IBaseDoRepositorio>(p => new BaseDoRepositorioGitHub(conexoes, p.GetRequiredService<IRepositoriosDeCodigo>(),
                 tokens, p.GetRequiredService<PublicacaoDeBranchesGit>()));
             services.AddScoped<IMutacoesDeCodigo>(p => new MutacoesDeCodigoGitHub(conexoes, Cadastro(p), api, http, tokens,
-                p.GetRequiredService<PublicacaoDeBranchesGit>(), p.GetService<IConferenciaDeMutacaoAutorizada>()));
+                p.GetRequiredService<PublicacaoDeBranchesGit>(), p.GetService<IConferenciaDeMutacaoAutorizada>(),
+                esperar: (_, _) => Task.CompletedTask));
             services.Replace(ServiceDescriptor.Transient(_ => Limites));
             services.Replace(ServiceDescriptor.Singleton<IUsageQuotaReader>(Cotas));
             services.Replace(ServiceDescriptor.Singleton<IValidacaoDoArtefato>(Validacao));

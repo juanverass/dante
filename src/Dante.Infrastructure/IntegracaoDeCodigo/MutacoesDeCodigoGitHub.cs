@@ -28,10 +28,14 @@ internal sealed class MutacoesDeCodigoGitHub(
     TokensDeInstalacaoDoGitHubApp tokens,
     PublicacaoDeBranchesGit publicacao,
     IConferenciaDeMutacaoAutorizada? conferencia,
-    TimeSpan? tempoLimiteDaEscrita = null) : IMutacoesDeCodigo
+    TimeSpan? tempoLimiteDaEscrita = null,
+    Func<TimeSpan, CancellationToken, Task>? esperar = null) : IMutacoesDeCodigo
 {
     internal const int PaginasDeComentarios = 10;
     private const int TamanhoMaximoDoJson = 4 * 1024 * 1024;
+    // A API do GitHub pode demorar alguns segundos para mostrar o que acabou de aceitar (#454, AD-144): só a leitura se repete.
+    internal static readonly TimeSpan[] EsperasDaReleitura = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(6)];
+    private readonly Func<TimeSpan, CancellationToken, Task> esperar = esperar ?? Task.Delay;
     private readonly TimeSpan tempoLimiteDaEscrita = tempoLimiteDaEscrita ?? TimeSpan.FromSeconds(20);
 
     // As permissões exatas de cada operação (metadata: read é a mínima de toda instalação).
@@ -91,12 +95,7 @@ internal sealed class MutacoesDeCodigoGitHub(
         ArgumentNullException.ThrowIfNull(comando);
         try
         {
-            // Só leitura: o token de leitura da AD-80, nunca um de escrita.
-            var conexao = conexoes.ExigirAutorizada(comando.Repositorio);
-            ConferirCadastro(comando.Repositorio);
-            var token = await tokens.ObterAsync(conexao, () => conexoes.LerChavePrivada(conexao), comando.Repositorio,
-                cancellationToken);
-            var acesso = new Acesso(conexao, comando.Repositorio, token, Caminho(comando.Repositorio));
+            var acesso = await AcessoDeLeituraAsync(comando.Repositorio, cancellationToken);
             return comando switch
             {
                 ReivindicacaoDeIssue claim => await DescreverTrocaAsync(acesso, Troca(claim), cancellationToken),
@@ -119,6 +118,43 @@ internal sealed class MutacoesDeCodigoGitHub(
         {
             return null;
         }
+    }
+
+    public async Task<bool?> EfeitoConfirmadoAsync(ComandoDeMutacaoDeCodigo comando, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(comando);
+        if (comando is not PublicacaoDeBranch push) return false;
+        try
+        {
+            var acesso = await AcessoDeLeituraAsync(comando.Repositorio, cancellationToken);
+            return await ShaRemotoAsync(acesso, push.Branch, cancellationToken) == push.Commit;
+        }
+        catch (Exception ex) when (ex is FalhaNoProvedorDeCodigoException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    // Só leitura: o token de leitura da AD-80, nunca um de escrita.
+    private async Task<Acesso> AcessoDeLeituraAsync(RepositorioDeCodigo repositorio, CancellationToken cancellationToken)
+    {
+        var conexao = conexoes.ExigirAutorizada(repositorio);
+        ConferirCadastro(repositorio);
+        var token = await tokens.ObterAsync(conexao, () => conexoes.LerChavePrivada(conexao), repositorio, cancellationToken);
+        return new Acesso(conexao, repositorio, token, Caminho(repositorio));
+    }
+
+    // Releitura depois de uma escrita que o GitHub aceitou: enquanto o efeito não aparece, lê de novo, com espera e limite.
+    private async Task<T?> RelerAsync<T>(Func<Task<T?>> ler, bool aceita, CancellationToken cancellationToken) where T : class
+    {
+        var lido = await ler();
+        foreach (var espera in aceita ? EsperasDaReleitura : [])
+        {
+            if (lido is not null) break;
+            await esperar(espera, cancellationToken);
+            lido = await ler();
+        }
+        return lido;
     }
 
     // ---- troca de status: claim (#350) e encaminhamento para revisão (#352) ----
@@ -325,7 +361,8 @@ internal sealed class MutacoesDeCodigoGitHub(
         string? depois;
         try
         {
-            depois = await ShaRemotoAsync(acesso, push.Branch, cancellationToken);
+            depois = await RelerAsync(() => ShaRemotoAsync(acesso, push.Branch, cancellationToken),
+                resultado.Situacao == SituacaoDoPush.Enviado, cancellationToken);
         }
         catch (FalhaNoProvedorDeCodigoException)
         {
@@ -391,7 +428,7 @@ internal sealed class MutacoesDeCodigoGitHub(
         PullRequestDeCodigoDto? criada;
         try
         {
-            criada = await PullRequestDaBranchAsync(acesso, pr, cancellationToken);
+            criada = await RelerAsync(() => PullRequestDaBranchAsync(acesso, pr, cancellationToken), criacao.Sucesso, cancellationToken);
         }
         catch (FalhaNoProvedorDeCodigoException)
         {
