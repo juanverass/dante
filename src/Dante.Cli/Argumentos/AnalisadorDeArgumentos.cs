@@ -32,6 +32,14 @@ public abstract record ComandoDaCli
 
     public sealed record CadastroListar(bool Arquivados, string Banco, bool Json) : ComandoDaCli;
 
+    // Acesso web do dono (#405): só no host, pelo estado local da seção AcessoWeb. O código sai no stdout; nenhum
+    // segredo entra por argumento. Revogar recebe o Id público da sessão, ou --todas.
+    public sealed record WebCodigoGerar : ComandoDaCli;
+
+    public sealed record WebSessoesListar : ComandoDaCli;
+
+    public sealed record WebSessoesRevogar(string? Id) : ComandoDaCli;
+
     // Uso inválido. A mensagem cita só nomes de opção e posições, nunca o valor recebido: um segredo colado por engano
     // num argumento não volta para o terminal nem para logs de shell.
     public sealed record Invalido(string Mensagem, string? Topico = null) : ComandoDaCli;
@@ -47,6 +55,7 @@ public static class AnalisadorDeArgumentos
     public const string TopicoEsteiraPlano = "esteira plano";
     public const string TopicoRemoto = "remoto";
     public const string TopicoCadastro = "cadastro";
+    public const string TopicoWeb = "web";
 
     // Opções de credencial recusadas com mensagem própria: credencial vem só da configuração local do host.
     private static readonly string[] OpcoesDeCredencial =
@@ -70,10 +79,11 @@ public static class AnalisadorDeArgumentos
 
         if (args[0] == "remoto") return AnalisarRemoto(args.Skip(1).ToArray());
         if (args[0] == "cadastro") return AnalisarCadastro(args.Skip(1).ToArray());
+        if (args[0] == "web") return AnalisarWeb(args.Skip(1).ToArray());
         if (args[0] != "esteira")
             return new ComandoDaCli.Invalido(args[0].StartsWith('-')
                 ? $"opção global desconhecida: {NomeDaOpcao(args[0])}."
-                : "comando desconhecido. Comandos disponíveis: esteira plano, cadastro, remoto credencial gerar.");
+                : "comando desconhecido. Comandos disponíveis: esteira plano, cadastro, remoto credencial gerar, web.");
         if (args.Count == 1 || args[1] is "--help" or "-h") return new ComandoDaCli.Ajuda(TopicoEsteiraPlano);
         if (args[1] != "plano")
             return new ComandoDaCli.Invalido("subcomando de esteira desconhecido. Disponível: plano.", TopicoEsteiraPlano);
@@ -300,6 +310,35 @@ public static class AnalisadorDeArgumentos
                 return new ComandoDaCli.CadastroGrupoAtivar(nome!, versao, valores["--hash"], valores["--autor"], banco, json);
         }
     }
+
+    // dante web (#405): codigo gerar, sessoes listar, sessoes revogar <id> | --todas. Gramática fechada, sem outras opções.
+    private static ComandoDaCli AnalisarWeb(IReadOnlyList<string> args)
+    {
+        if (args.Count == 0 || args.Any(a => a is "--help" or "-h")) return new ComandoDaCli.Ajuda(TopicoWeb);
+        switch (args)
+        {
+            case ["codigo", "gerar"]:
+                return new ComandoDaCli.WebCodigoGerar();
+            case ["sessoes", "listar"]:
+                return new ComandoDaCli.WebSessoesListar();
+            case ["sessoes", "revogar", "--todas"]:
+                return new ComandoDaCli.WebSessoesRevogar(null);
+            case ["sessoes", "revogar", var id] when IdDaSessao.IsMatch(id):
+                return new ComandoDaCli.WebSessoesRevogar(id);
+            case ["sessoes", "revogar", ..]:
+                return new ComandoDaCli.Invalido("sessoes revogar exige o Id da sessão (16 hexadecimais, como mostra " +
+                    "sessoes listar) ou --todas.", TopicoWeb);
+            case ["codigo" or "sessoes", ..] when args.Count > 2 || args.Count == 1:
+                return new ComandoDaCli.Invalido("argumentos inesperados; nada entra por argumento além do Id da sessão.",
+                    TopicoWeb);
+            default:
+                return new ComandoDaCli.Invalido("subcomando de web desconhecido. Disponíveis: codigo gerar, sessoes " +
+                    "listar, sessoes revogar.", TopicoWeb);
+        }
+    }
+
+    private static readonly Regex IdDaSessao = new("^[0-9a-f]{16}$", RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
 
     private static ComandoDaCli.Invalido InvalidoNoCadastro(string mensagem) => new(mensagem, TopicoCadastro);
 

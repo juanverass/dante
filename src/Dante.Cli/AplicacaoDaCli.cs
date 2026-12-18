@@ -15,7 +15,8 @@ namespace Dante.Cli;
 // Cadastro (#373): só local. Não aceita --modo e recusa DANTE_MODO diferente de local, sem cair para o local em silêncio.
 public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> fontes, TextWriter saida, TextWriter erros,
     Func<string, string?>? ambiente = null, Func<ICofreDaCredencialRemota>? cofre = null,
-    Func<TextWriter, TextWriter, Cadastro.CadastroLocal>? cadastro = null)
+    Func<TextWriter, TextWriter, Cadastro.CadastroLocal>? cadastro = null,
+    Func<Dante.Infrastructure.AcessoWeb.CofreDoAcessoWeb>? acessoWeb = null)
 {
     // Uma fonte só, qualquer que seja o modo (testes do formato e da composição local).
     public AplicacaoDaCli(IFonteDoPlanoDaEsteira fonte, TextWriter saida, TextWriter erros)
@@ -36,6 +37,7 @@ public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> f
                     null => TextosDeAjuda.Geral,
                     AnalisadorDeArgumentos.TopicoRemoto => TextosDeAjuda.Remoto,
                     AnalisadorDeArgumentos.TopicoCadastro => TextosDeAjuda.Cadastro,
+                    AnalisadorDeArgumentos.TopicoWeb => TextosDeAjuda.Web,
                     _ => TextosDeAjuda.EsteiraPlano
                 });
                 return CodigosDeSaida.Sucesso;
@@ -53,6 +55,8 @@ public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> f
             case ComandoDaCli.CadastroAgenteCriar or ComandoDaCli.CadastroGrupoCriar or ComandoDaCli.CadastroGrupoAtivar
                 or ComandoDaCli.CadastroListar:
                 return await CadastroAsync(comando, cancellationToken);
+            case ComandoDaCli.WebCodigoGerar or ComandoDaCli.WebSessoesListar or ComandoDaCli.WebSessoesRevogar:
+                return Web(comando);
             default:
                 erros.WriteLine("erro: comando não suportado.");
                 return CodigosDeSaida.UsoInvalido;
@@ -132,6 +136,67 @@ public sealed class AplicacaoDaCli(Func<ModoDeConexao, IFonteDoPlanoDaEsteira> f
             return CodigosDeSaida.ConfiguracaoInvalida;
         }
         return await local.ExecutarAsync(comando, cancellationToken);
+    }
+
+    // Acesso web do dono (#405, AD-136): só local, sobre o estado do host. Habilitação, diretório e permissões são
+    // conferidos pelo próprio cofre; qualquer falha recusa com texto fixo, sem caminho nem valor de configuração.
+    private int Web(ComandoDaCli comando)
+    {
+        if (variaveis(ConfiguracaoDoModoRemoto.VariavelDoModo) is { Length: > 0 } modo && modo != "local")
+        {
+            erros.WriteLine($"erro: o acesso web só é administrado no host; {ConfiguracaoDoModoRemoto.VariavelDoModo} " +
+                "pede outro modo. Nada foi lido.");
+            erros.WriteLine($"Use: dante {AnalisadorDeArgumentos.TopicoWeb} --help");
+            return CodigosDeSaida.UsoInvalido;
+        }
+        try
+        {
+            var cofre = (acessoWeb ?? AcessoWeb.AcessoWebLocal.DoHost)();
+            switch (comando)
+            {
+                case ComandoDaCli.WebCodigoGerar:
+                    saida.WriteLine(cofre.EmitirCodigo());
+                    erros.WriteLine($"Código de uso único, válido por {cofre.Parametros.ValidadeDoCodigo.TotalMinutes:0} " +
+                        $"minuto(s) e {cofre.Parametros.TentativasPorCodigo} tentativa(s). Gerar outro invalida este.");
+                    return CodigosDeSaida.Sucesso;
+                case ComandoDaCli.WebSessoesListar:
+                    var sessoes = cofre.Listar();
+                    foreach (var sessao in sessoes)
+                        saida.WriteLine($"{sessao.Id}  criada {Data(sessao.CriadaEm)}  renovada {Data(sessao.RenovadaEm)}  " +
+                            $"expira {Data(sessao.ExpiraEm)}  limite {Data(sessao.Limite)}");
+                    if (sessoes.Count == 0) erros.WriteLine("Nenhuma sessão ativa.");
+                    return CodigosDeSaida.Sucesso;
+                case ComandoDaCli.WebSessoesRevogar { Id: null }:
+                    erros.WriteLine($"{cofre.RevogarTodas()} sessão(ões) revogada(s).");
+                    return CodigosDeSaida.Sucesso;
+                case ComandoDaCli.WebSessoesRevogar { Id: { } id }:
+                    erros.WriteLine(cofre.Revogar(id)
+                        ? "Sessão revogada."
+                        : "Nenhuma sessão ativa com esse Id (já revogada ou expirada); nada mudou.");
+                    return CodigosDeSaida.Sucesso;
+                default:
+                    erros.WriteLine("erro: comando não suportado.");
+                    return CodigosDeSaida.UsoInvalido;
+            }
+        }
+        catch (ConfiguracaoLocalInvalidaException invalida)
+        {
+            erros.WriteLine($"erro: configuração local do host inválida ({invalida.Parte}). Nada foi lido nem gravado.");
+            return CodigosDeSaida.ConfiguracaoInvalida;
+        }
+        catch (Dante.Infrastructure.AcessoWeb.AcessoWebInvalidoException invalido)
+        {
+            erros.WriteLine($"erro: {invalido.Message} Nada foi lido nem gravado.");
+            return CodigosDeSaida.ConfiguracaoInvalida;
+        }
+        catch (Dante.Infrastructure.AcessoWeb.AcessoWebIndisponivelException indisponivel)
+        {
+            erros.WriteLine($"erro: {indisponivel.Message} Nada foi gravado.");
+            return CodigosDeSaida.ConfiguracaoInvalida;
+        }
+
+        static string Data(DateTimeOffset data) =>
+            data.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     // O token nasce aqui, vai direto para o cofre e só o hash sai no stdout, para o operador declarar no host.

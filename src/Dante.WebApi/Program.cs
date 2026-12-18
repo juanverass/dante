@@ -2,6 +2,7 @@ using Dante.Infrastructure.Banco;
 using Dante.Infrastructure.Brain;
 using Dante.Application;
 using Dante.Infrastructure;
+using Dante.WebApi.AcessoWeb;
 using Dante.WebApi.CliRemota;
 
 namespace Dante.WebApi;
@@ -15,6 +16,8 @@ public partial class Program
         builder.Services.AddApplication().AddInfrastructure(builder.Configuration).AddWebApi();
         // Endpoint remoto da CLI (#362, AD-87): desabilitado por padrão; sem CliRemota:Habilitada=true, nada é composto.
         if (!administrativo) builder.Services.AddCliRemota(builder.Configuration);
+        // Acesso web do dono (#405, AD-136): desabilitado por padrão; sem AcessoWeb:Habilitado=true, nada é composto.
+        if (!administrativo) builder.Services.AddAcessoWeb(builder.Configuration);
         var app = builder.Build();
         if (args.FirstOrDefault() == "--brain")
         {
@@ -28,6 +31,7 @@ public partial class Program
         }
         app.UsarPipelineHttp();
         app.UsarCliRemota();
+        app.UsarAcessoWeb();
         app.Run();
     }
 }
