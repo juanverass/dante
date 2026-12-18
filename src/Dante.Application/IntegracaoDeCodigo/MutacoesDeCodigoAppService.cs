@@ -127,6 +127,40 @@ public sealed class MutacoesDeCodigoAppService(
         return await gateway.ExecutarAsync(aprovacao.Id, execucao, cancellationToken);
     }
 
+    public async Task<bool?> EfeitoConfirmadoAsync(AprovacaoDeAcao aprovacao, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(aprovacao);
+        if (aprovacao.Alvo is not { } alias || CatalogoDeAcoes.Obter(aprovacao.Acao) is not { } acao ||
+            !CatalogoDeAcoes.DoProvedorDeCodigo.Contains(acao) ||
+            !long.TryParse(PayloadDaAcao.Parametro(aprovacao.Payload, "repositorio_id"), NumberStyles.None,
+                CultureInfo.InvariantCulture, out var idDoRepositorio)) return false;
+        RepositorioDeCodigo repositorio;
+        try
+        {
+            repositorio = repositorios.Resolver(alias).Confirmado(idDoRepositorio);
+        }
+        catch (FalhaNoProvedorDeCodigoException)
+        {
+            // Cadastro ou conexão que saiu do host: também não há como ler.
+            return null;
+        }
+        return await mutacoes.EfeitoConfirmadoAsync(ComandosDaAprovacao.Montar(aprovacao, repositorio), cancellationToken);
+    }
+
+    public async Task<string?> ImpedimentoDaIssueAsync(string alias, int issue, CancellationToken cancellationToken = default)
+    {
+        var (repositorio, _) = await RepositorioAsync(alias, cancellationToken);
+        try
+        {
+            await IssueReivindicadaAsync(repositorio, issue, cancellationToken);
+            return null;
+        }
+        catch (InvalidOperationException recusa)
+        {
+            return recusa.Message;
+        }
+    }
+
     // ---- fatos de cada ação ----
 
     // A Issue tem de ser agora a candidata da esteira (todos os gates da AD-80, relidos), e o payload leva a identidade

@@ -1648,6 +1648,8 @@ depois da PR não é corrigido sozinho.
 
 Recuperação (#450, AD-142): com `Orquestracao:Esteira:{RodadasAdicionais, RetomadasDeEscrita}`, a esteira continua na mesma worktree uma
 execução bloqueada no limite de rodadas ou uma escrita encerrada antes do fim, com limite por execução. Ausentes, nada é recuperado.
+Publicação que ficou incerta é conferida no provedor e segue se a branch está no commit aprovado, e Issue encerrada por fim de sessão
+volta ao andamento quando há vaga (#454, AD-144).
 
 ### Painel de terminal (#369, AD-100)
 

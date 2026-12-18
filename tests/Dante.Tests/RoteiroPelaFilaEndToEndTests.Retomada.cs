@@ -96,7 +96,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         File.WriteAllText(Path.Combine(pasta, "parcial.txt"), "metade\n");
         primeira.Crash(new AgentProtocolException(MortaNoPrazo));
 
-        await e.AteAsync(() => e.Implementando().Length == 1 && e.Implementando().Single() != primeira);
+        // Uma leitura só: a primeira sai da lista a qualquer momento.
+        await e.AteAsync(() => e.Implementando() is [var outra] && outra != primeira);
         var segunda = e.Implementando().Single();
         Assert.Equal(pasta, segunda.StartOptions!.WorkingDirectory);
         Assert.Contains("Retomada: a sessão anterior", segunda.Calls.Single(c => c.StartsWith("turn:")));

@@ -290,7 +290,15 @@ public sealed class InteractiveAgentProcess : IAsyncDisposable
             // Libera também os recursos da contenção quando a confirmação tiver falhado.
             contido?.Contencao.Dispose();
             await concluirSaida;
-            entrada.Dispose(); saidaPadrao.Dispose(); erroPadrao.Dispose();
+            try
+            {
+                entrada.Dispose();
+            }
+            catch (IOException)
+            {
+                // O processo saiu com uma escrita em curso: o pipe já estava quebrado, e os recursos abaixo ainda precisam sair.
+            }
+            saidaPadrao.Dispose(); erroPadrao.Dispose();
             process.Dispose();
             pumpCancellation.Dispose();
             pararObservacao.Dispose();

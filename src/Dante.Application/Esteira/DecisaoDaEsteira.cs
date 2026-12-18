@@ -25,7 +25,22 @@ public enum TipoDePassoDaEsteira
 public sealed record PassoDaEsteira(TipoDePassoDaEsteira Tipo, string Motivo, DefinicaoDeAcao? Acao = null, Guid? Aprovacao = null);
 
 // Última situação de uma ação da execução, e quantos pedidos dela já terminaram sem efeito.
-public sealed record SituacaoDaAcao(Guid Id, EstadoDaAprovacaoDeAcao Estado, string? Motivo, int SemEfeito);
+public sealed record SituacaoDaAcao(Guid Id, EstadoDaAprovacaoDeAcao Estado, string? Motivo, int SemEfeito)
+{
+    // Só de um Incerto que se confere por leitura (#454, AD-144); nulo nos demais.
+    public ConferenciaDoEfeito? Conferencia { get; init; }
+}
+
+// O que o provedor mostra agora sobre um efeito incerto.
+public enum ConferenciaDoEfeito
+{
+    // Exatamente o estado aprovado: o efeito aconteceu.
+    Confirmado,
+    // Ainda não aparece (ou não deu para ler), e a janela de conferência não acabou.
+    Pendente,
+    // Não apareceu na janela.
+    NaoConfirmado
+}
 
 // Fatos de uma Issue em andamento, todos do ledger e lidos agora: depois de um reinício, a decisão é a mesma.
 public sealed record FatosDaEsteira
@@ -113,6 +128,10 @@ public static class DecisaoDaEsteira
             EstadoDaAprovacaoDeAcao.Pendente => concedida ? new(TipoDePassoDaEsteira.Agir, acao.Descricao, acao, situacao.Id)
                 : Aguardar($"{acao.Nome} espera a sua aprovação"),
             EstadoDaAprovacaoDeAcao.EmExecucao => Aguardar($"{acao.Nome} em execução"),
+            // O registro incerto não muda nem é refeito: o provedor é que mostra a ação cumprida.
+            EstadoDaAprovacaoDeAcao.Incerto when situacao.Conferencia == ConferenciaDoEfeito.Confirmado => null,
+            EstadoDaAprovacaoDeAcao.Incerto when situacao.Conferencia == ConferenciaDoEfeito.Pendente =>
+                Aguardar($"conferindo no provedor o efeito de {acao.Nome}"),
             EstadoDaAprovacaoDeAcao.Incerto => Pessoa(Juntar($"{acao.Nome} com efeito incerto; nada é repetido", situacao.Motivo)),
             EstadoDaAprovacaoDeAcao.Recusada => Pessoa($"você recusou {acao.Nome}"),
             _ => situacao.SemEfeito < MaximoSemEfeito ? new(TipoDePassoDaEsteira.Agir, acao.Descricao, acao)

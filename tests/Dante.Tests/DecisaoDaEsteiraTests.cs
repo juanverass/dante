@@ -81,6 +81,21 @@ public sealed class DecisaoDaEsteiraTests
         }
     }
 
+    // #454 (AD-144): o efeito confirmado no provedor segue; o que ainda não aparece espera; o resto é do dono.
+    [Theory]
+    [InlineData(ConferenciaDoEfeito.Confirmado, TipoDePassoDaEsteira.Agir)]
+    [InlineData(ConferenciaDoEfeito.Pendente, TipoDePassoDaEsteira.Aguardar)]
+    [InlineData(ConferenciaDoEfeito.NaoConfirmado, TipoDePassoDaEsteira.ChamarPessoa)]
+    [InlineData(null, TipoDePassoDaEsteira.ChamarPessoa)]
+    public void IncertoSegueSoComOEfeitoConfirmado(ConferenciaDoEfeito? conferencia, TipoDePassoDaEsteira esperado)
+    {
+        var acoes = Feitas(Claim, Ordem[0]);
+        acoes[Ordem[1]] = new SituacaoDaAcao(Guid.NewGuid(), EstadoDaAprovacaoDeAcao.Incerto, "motivo", 0) { Conferencia = conferencia };
+        var passo = DecisaoDaEsteira.Decidir(Fatos(EstadoDaExecucao.Concluida, acoes: acoes));
+        // Cumprida, a próxima ação é a PR; a publicação nunca é refeita.
+        Assert.Equal((esperado, esperado == TipoDePassoDaEsteira.Agir ? Ordem[2] : null), (passo.Tipo, passo.Acao?.Nome));
+    }
+
     [Theory]
     [InlineData(EstadoDaExecucao.Falhou, TipoDePassoDaEsteira.Encerrar)]
     [InlineData(EstadoDaExecucao.Cancelada, TipoDePassoDaEsteira.Encerrar)]

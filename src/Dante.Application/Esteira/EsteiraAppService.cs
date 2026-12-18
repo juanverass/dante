@@ -37,6 +37,10 @@ public sealed class EsteiraAppService(
     private static readonly TimeSpan EsperaPeloInicioDoCi = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan EsperaMaximaDoCi = TimeSpan.FromHours(3);
     private static readonly TimeSpan ReconsultaDoCi = TimeSpan.FromMinutes(1);
+    // Quanto um efeito incerto é conferido no provedor antes de virar decisão do dono.
+    private static readonly TimeSpan JanelaDeConferencia = TimeSpan.FromMinutes(10);
+    // Marca no motivo a Issue que já tentou continuar e não pôde: só o dono a reabre.
+    private const string NaoRecuperada = "Não foi recuperada";
     private const int LimiteDaDescricao = RoteiroDaExecucao.TamanhoMaximoDoObjetivo - 1500;
 
     public async Task<EscolhaDaEsteiraDto> EscolherAsync(Guid idAutorizacao, CancellationToken cancellationToken = default)
@@ -104,6 +108,36 @@ public sealed class EsteiraAppService(
         return new(recusas.Count == 0 ? "nenhuma Issue elegível" : string.Join("; ", recusas.Take(3)));
     }
 
+    public async Task<string?> ReabrirRecuperavelAsync(Guid idAutorizacao, CancellationToken cancellationToken = default)
+    {
+        if (await autorizacoes.ObterPorIdAsync(idAutorizacao, cancellationToken) is not { } autorizacao || !autorizacao.Vigente(fila.Agora))
+            return null;
+        var assumidas = await issues.ListarDaAutorizacaoAsync(autorizacao.Id, cancellationToken);
+        if (assumidas.Count(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento) >= autorizacao.Paralelismo) return null;
+        foreach (var issue in assumidas.Where(i => i.Estado == EstadoDaIssueDaEsteira.Encerrada &&
+                     i.Motivo?.Contains(NaoRecuperada, StringComparison.Ordinal) != true))
+        {
+            if (await ImpedimentoDaReaberturaAsync(issue, autorizacao, assumidas, cancellationToken) is not null) continue;
+            issue.Reabrir(fila.Agora);
+            await unidade.SalvarAlteracoesAsync(cancellationToken);
+            return $"Issue #{issue.Issue} reaberta: a sessão acabou antes do fim e o trabalho está na worktree";
+        }
+        return null;
+    }
+
+    // A falha foi da sessão, não do trabalho, e o que a Issue precisa para continuar ainda vale agora.
+    private async Task<string?> ImpedimentoDaReaberturaAsync(IssueDaEsteira issue, AutorizacaoPrevia autorizacao,
+        IReadOnlyList<IssueDaEsteira> assumidas, CancellationToken cancellationToken)
+    {
+        if (assumidas.Count(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento) >= autorizacao.Paralelismo)
+            return $"a autorização já tem {autorizacao.Paralelismo} Issue(s) em andamento";
+        if (!autorizacao.Cobre(AutorizacaoPrevia.DecidirArtefato, issue.Alias, fila.Agora) || issue.PullRequest is not null ||
+            (await execucoes.ObterPorIdAsync(issue.IdExecucao, cancellationToken))?.Estado != EstadoDaExecucao.Falhou ||
+            await roteiros.ObterRecuperacaoAsync(issue.IdExecucao, cancellationToken) is null)
+            return "a execução não pode ser recuperada";
+        return await mutacoes.ImpedimentoDaIssueAsync(issue.Alias, issue.Issue, cancellationToken);
+    }
+
     public async Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default)
     {
         if (await issues.ObterPorIdAsync(idIssueDaEsteira, cancellationToken) is not { Estado: EstadoDaIssueDaEsteira.EmAndamento } issue)
@@ -126,6 +160,7 @@ public sealed class EsteiraAppService(
 
         var pendente = roteiro.PedidoPendente;
         var ciAprovado = (bool?)null;
+        var conferindo = false;
         var passo = DecisaoDaEsteira.Decidir(await FatosAsync());
         if (passo.Tipo == TipoDePassoDaEsteira.ConferirCi)
         {
@@ -141,7 +176,8 @@ public sealed class EsteiraAppService(
             switch (passo.Tipo)
             {
                 case TipoDePassoDaEsteira.Aguardar:
-                    return await AnotarAsync(issue, passo.Motivo, cancellationToken);
+                    var anotado = await AnotarAsync(issue, passo.Motivo, cancellationToken);
+                    return conferindo ? anotado with { RepetirApos = ReconsultaDoCi } : anotado;
                 case TipoDePassoDaEsteira.ChamarPessoa:
                     return await PararAsync(issue, passo.Motivo, cancellationToken);
                 case TipoDePassoDaEsteira.Encerrar:
@@ -155,7 +191,7 @@ public sealed class EsteiraAppService(
                 case TipoDePassoDaEsteira.Recuperar:
                     if (await roteiros.RecuperarAsync(execucao.Id, cancellationToken) is not { } impedimento)
                         return new(passo.Tipo, passo.Motivo, true);
-                    var parada = $"{execucao.Motivo ?? execucao.Erro} Não foi recuperada: {impedimento}.";
+                    var parada = $"{execucao.Motivo ?? execucao.Erro} {NaoRecuperada}: {impedimento}.";
                     if (execucao.Estado != EstadoDaExecucao.Falhou) return await PararAsync(issue, parada, cancellationToken);
                     issue.EncerrarSemEntrega(parada, fila.Agora);
                     await unidade.SalvarAlteracoesAsync(cancellationToken);
@@ -184,6 +220,17 @@ public sealed class EsteiraAppService(
         async Task<FatosDaEsteira> FatosAsync()
         {
             var ativos = await fila.ListarAtivosAsync([execucao.Id], cancellationToken);
+            var situacoes = new Dictionary<string, SituacaoDaAcao>();
+            foreach (var g in acoes.GroupBy(a => a.Acao))
+            {
+                var ultima = g.OrderBy(a => a.CriadaEm).Last();
+                situacoes[g.Key] = new SituacaoDaAcao(ultima.Id, ultima.Estado, ultima.Motivo, g.Count(a => a.Estado is
+                    EstadoDaAprovacaoDeAcao.Falhou or EstadoDaAprovacaoDeAcao.Cancelada or EstadoDaAprovacaoDeAcao.Expirada))
+                {
+                    Conferencia = await ConferenciaAsync(ultima)
+                };
+            }
+            conferindo = situacoes.Values.Any(s => s.Conferencia == ConferenciaDoEfeito.Pendente);
             return new()
             {
                 Execucao = execucao.Estado,
@@ -191,12 +238,7 @@ public sealed class EsteiraAppService(
                 AguardandoClaim = ativos.Any(t => t.DisponivelEm == DateTimeOffset.MaxValue),
                 AguardandoCredencial = ativos.Any(t => t.Estado == EstadoDoTrabalho.Pendente &&
                     t.UltimoErro?.StartsWith(ControleDeContas.AguardandoRenovacao, StringComparison.Ordinal) == true),
-                Acoes = acoes.GroupBy(a => a.Acao).ToDictionary(g => g.Key, g =>
-                {
-                    var ultima = g.OrderBy(a => a.CriadaEm).Last();
-                    return new SituacaoDaAcao(ultima.Id, ultima.Estado, ultima.Motivo, g.Count(a => a.Estado is
-                        EstadoDaAprovacaoDeAcao.Falhou or EstadoDaAprovacaoDeAcao.Cancelada or EstadoDaAprovacaoDeAcao.Expirada));
-                }),
+                Acoes = situacoes,
                 Concedidas = autorizacao.Acoes.ToHashSet(StringComparer.Ordinal),
                 ArtefatoPendente = pendente is not null,
                 Validacao = pendente is null ? null
@@ -208,6 +250,19 @@ public sealed class EsteiraAppService(
                     ? await roteiros.ObterRecuperacaoAsync(execucao.Id, cancellationToken) : null
             };
         }
+
+        // Só a publicação: o provedor diz se a branch está exatamente no commit aprovado, e a PR já aberta pela execução prova o
+        // mesmo. O resto do que é incerto é do dono.
+        async Task<ConferenciaDoEfeito?> ConferenciaAsync(AprovacaoDeAcao acao)
+        {
+            if (acao.Estado != EstadoDaAprovacaoDeAcao.Incerto || acao.Acao != CatalogoDeAcoes.PublicarBranch.Nome) return null;
+            if (acoes.Any(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada))
+                return ConferenciaDoEfeito.Confirmado;
+            // O prazo vale também para o provedor que não responde (nulo): sem ele, a Issue ocuparia a vaga sem chamar ninguém.
+            if (await mutacoes.EfeitoConfirmadoAsync(acao, cancellationToken) == true) return ConferenciaDoEfeito.Confirmado;
+            return fila.Agora - (acao.EncerradaEm ?? acao.CriadaEm) >= JanelaDeConferencia
+                ? ConferenciaDoEfeito.NaoConfirmado : ConferenciaDoEfeito.Pendente;
+        }
     }
 
     public async Task<IssueDaEsteiraDto?> RetomarAsync(ProprietarioDaExecucao dono, string codigo,
@@ -218,7 +273,14 @@ public sealed class EsteiraAppService(
             await issues.ObterDaExecucaoAsync(roteiro.IdExecucao, cancellationToken) is not { } issue) return null;
         if (await autorizacoes.ObterPorIdAsync(issue.IdAutorizacao, cancellationToken) is not { } autorizacao || !autorizacao.Vigente(fila.Agora))
             throw new InvalidOperationException("A autorização prévia desta Issue não está em vigor.");
-        issue.Retomar(fila.Agora);
+        if (issue.Estado == EstadoDaIssueDaEsteira.Encerrada)
+        {
+            var assumidas = await issues.ListarDaAutorizacaoAsync(autorizacao.Id, cancellationToken);
+            if (await ImpedimentoDaReaberturaAsync(issue, autorizacao, assumidas, cancellationToken) is { } impedimento)
+                throw new InvalidOperationException($"A Issue #{issue.Issue} não pode ser reaberta: {impedimento}");
+            issue.Reabrir(fila.Agora);
+        }
+        else issue.Retomar(fila.Agora);
         await unidade.SalvarAlteracoesAsync(cancellationToken);
         return new IssueDaEsteiraDto(issue.Issue, roteiro.Codigo, roteiro.Estado, issue.Estado, issue.Motivo, issue.PullRequest,
             issue.AtualizadaEm);

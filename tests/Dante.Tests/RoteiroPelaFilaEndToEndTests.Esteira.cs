@@ -197,6 +197,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         // Relógio da esteira adiantado a cada volta: as esperas dela não atrasam o teste.
         private RelogioManual Relogio { get; } = new(DateTimeOffset.UtcNow);
 
+        // Relógio do ledger: o do sistema até o teste fixar um instante.
+        public RelogioDoLedger Ledger { get; } = new();
+
         public async Task VoltaAsync()
         {
             Relogio.Avancar(TimeSpan.FromMinutes(5));
@@ -333,7 +336,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             services.AddSingleton<IBaseDoRepositorio>(p => new BaseDoRepositorioGitHub(conexoes, p.GetRequiredService<IRepositoriosDeCodigo>(),
                 tokens, p.GetRequiredService<PublicacaoDeBranchesGit>()));
             services.AddScoped<IMutacoesDeCodigo>(p => new MutacoesDeCodigoGitHub(conexoes, Cadastro(p), api, http, tokens,
-                p.GetRequiredService<PublicacaoDeBranchesGit>(), p.GetService<IConferenciaDeMutacaoAutorizada>()));
+                p.GetRequiredService<PublicacaoDeBranchesGit>(), p.GetService<IConferenciaDeMutacaoAutorizada>(),
+                esperar: (_, _) => Task.CompletedTask));
+            services.Replace(ServiceDescriptor.Singleton<TimeProvider>(Ledger));
             services.Replace(ServiceDescriptor.Transient(_ => Limites));
             services.Replace(ServiceDescriptor.Singleton<IUsageQuotaReader>(Cotas));
             services.Replace(ServiceDescriptor.Singleton<IValidacaoDoArtefato>(Validacao));
@@ -347,6 +352,17 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             await A.DisposeAsync();
             Directory.Delete(pasta, true);
         }
+    }
+
+    private sealed class RelogioDoLedger : TimeProvider
+    {
+        private long fixado;
+
+        public override DateTimeOffset GetUtcNow() =>
+            Interlocked.Read(ref fixado) is var ticks and > 0 ? new(ticks, TimeSpan.Zero) : base.GetUtcNow();
+
+        public void Fixar(DateTimeOffset instante) => Interlocked.Exchange(ref fixado, instante.UtcTicks);
+        public void Soltar() => Interlocked.Exchange(ref fixado, 0);
     }
 
     private sealed class ValidacaoDeclarada : IValidacaoDoArtefato

@@ -11,6 +11,17 @@ public sealed class InteractiveAgentProcessTests
         AppContext.BaseDirectory, "Dante.Tests.runtimeconfig.json");
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
+    // Processo que sai entre abrir e ler o /proc é processo encerrado; vivo, a mesma exceção é falha de acesso (#454).
+    [Fact]
+    public void SaidaDuranteALeituraDaIdentidadeNaoEhFalhaDeObservacao()
+    {
+        foreach (var falha in new Exception[] { new System.ComponentModel.Win32Exception("sumiu"), new InvalidOperationException("saiu") })
+        {
+            Assert.Null(ProcessTree.InicioOuEncerrado(() => throw falha, () => true));
+            Assert.Same(falha, Record.Exception(() => ProcessTree.InicioOuEncerrado(() => throw falha, () => false)));
+        }
+    }
+
     [Fact]
     public async Task OutputArrivesBeforeTheProcessExitsAndInputReachesTheSameProcess()
     {
@@ -168,6 +179,18 @@ public sealed class InteractiveAgentProcessTests
         await process.Completion.WaitAsync(Timeout);
 
         await Assert.ThrowsAsync<AgentProcessInputClosedException>(() => process.WriteLineAsync("late"));
+    }
+
+    // A corrida do teste acima, sem corrida (#458): depois de uma escrita no pipe quebrado, fechar a entrada não é falha.
+    [LinuxFact]
+    public async Task DescarteDepoisDeEscritaEmPipeQuebradoNaoLanca()
+    {
+        var process = await StartAsync("fechar-entrada");
+        Assert.Equal("ready", await NextStdoutAsync(process));
+        await Assert.ThrowsAsync<AgentProcessInputClosedException>(() => process.WriteLineAsync("perdida"));
+
+        await process.DisposeAsync();
+        Assert.Equal(InteractiveAgentProcessState.Exited, process.State);
     }
 
     [Fact]

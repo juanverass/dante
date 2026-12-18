@@ -10,7 +10,7 @@ public enum EstadoDaIssueDaEsteira
     Entregue,
     // A esteira parou e espera uma pessoa; o motivo diz por quê. Volta a EmAndamento por decisão do dono.
     AguardandoPessoa,
-    // Encerrada sem entrega (execução falhou, foi recusada ou cancelada).
+    // Encerrada sem entrega (execução falhou, foi recusada ou cancelada). Só volta se a falha foi da sessão, não do trabalho (AD-144).
     Encerrada
 }
 
@@ -77,6 +77,15 @@ public sealed class IssueDaEsteira : EntidadeBase
     public void Retomar(DateTimeOffset quando)
     {
         if (Estado != EstadoDaIssueDaEsteira.AguardandoPessoa)
+            throw new TransicaoInvalidaException("Issue da esteira", Estado.ToString(), EstadoDaIssueDaEsteira.EmAndamento.ToString());
+        (Estado, Motivo, AtualizadaEm) = (EstadoDaIssueDaEsteira.EmAndamento, null, quando);
+    }
+
+    // A sessão acabou antes do fim e o trabalho ficou guardado (#454, AD-144): a mesma execução continua. Quem chama confere que ela é
+    // recuperável; o banco confere a falha, a autorização e a vaga.
+    public void Reabrir(DateTimeOffset quando)
+    {
+        if (Estado != EstadoDaIssueDaEsteira.Encerrada || PullRequest is not null)
             throw new TransicaoInvalidaException("Issue da esteira", Estado.ToString(), EstadoDaIssueDaEsteira.EmAndamento.ToString());
         (Estado, Motivo, AtualizadaEm) = (EstadoDaIssueDaEsteira.EmAndamento, null, quando);
     }

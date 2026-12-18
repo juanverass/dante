@@ -31,6 +31,7 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
 
     private readonly string diretorio = Directory.CreateTempSubdirectory("dante-mutacoes-").FullName;
     private readonly GitHubSimulado github = new();
+    private readonly List<TimeSpan> esperas = [];
     private readonly AutorizacaoDeMutacao autorizacao = new(Guid.NewGuid(), new string('c', 64));
 
     public void Dispose()
@@ -304,6 +305,23 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         Assert.Single(github.Escritas);
     }
 
+    // #454 (AD-144): criada, mas a lista do GitHub ainda não a mostra. Só a leitura se repete.
+    [Fact]
+    public async Task PullRequestQueDemoraAAparecerEhRelidaSemCriarOutra()
+    {
+        github.Refs["dante/codex/e1"] = Head;
+        github.AtrasarPrs = 1 + MutacoesDeCodigoGitHub.EsperasDaReleitura.Length;
+        Assert.IsType<DesfechoDaMutacaoDeCodigo.Aplicada>(await Adapter().ExecutarAsync(Pr()));
+        Assert.Equal(MutacoesDeCodigoGitHub.EsperasDaReleitura, esperas);
+        Assert.Single(github.Escritas);
+
+        // Além do limite, fica incerta, sem criar outra.
+        github.Refs["dante/codex/e2"] = Head;
+        github.AtrasarPrs = 2 + MutacoesDeCodigoGitHub.EsperasDaReleitura.Length;
+        Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr("dante/codex/e2")));
+        Assert.Equal(2, github.Escritas.Count());
+    }
+
     // ---- comentário de revisão ----
 
     [Fact]
@@ -544,6 +562,30 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => Publicacao(git).InspecionarAsync(Repo, "dante/inexistente", git.Base));
     }
 
+    // O caso da E12 do piloto: push aceito e branch "ausente" na leitura seguinte (#454, AD-144).
+    [Fact]
+    public async Task BranchQueDemoraAAparecerEhRelidaSemOutroPush()
+    {
+        var git = new RepositoriosGit(diretorio);
+        github.RemotoGit = git.Remoto;
+        var commit = git.Commitar("dante/codex/e1", ("a.txt", "x\n"));
+        var rota = $"{GitHubSimulado.Repo}/git/ref/heads/dante/codex/e1";
+        github.Falhar("GET", rota, HttpStatusCode.NotFound, vezes: 2, pular: 1);
+        Assert.False(await Adapter(git: git).EfeitoConfirmadoAsync(Push(git, commit)));
+        github.Falhar("GET", rota, HttpStatusCode.NotFound, vezes: 1);
+        Assert.IsType<DesfechoDaMutacaoDeCodigo.Aplicada>(await Adapter(git: git).ExecutarAsync(Push(git, commit)));
+        Assert.Equal(MutacoesDeCodigoGitHub.EsperasDaReleitura[..2], esperas);
+        // A conferência usa o token de leitura: só o push teve um de escrita.
+        Assert.True(await Adapter(git: git).EfeitoConfirmadoAsync(Push(git, commit)));
+        Assert.Single(github.Emissoes, e => e["permissions"]!["contents"]!.GetValue<string>() == "write");
+        // Outro commit, o que não se confirma por leitura e a leitura que falha nunca contam como efeito.
+        Assert.False(await Adapter(git: git).EfeitoConfirmadoAsync(Push(git, git.Base)));
+        Issue(7, "status:in-progress");
+        Assert.False(await Adapter(git: git).EfeitoConfirmadoAsync(Claim()));
+        github.Falhar("GET", rota, HttpStatusCode.Forbidden);
+        Assert.Null(await Adapter(git: git).EfeitoConfirmadoAsync(Push(git, commit)));
+    }
+
     [Fact]
     public async Task ConfiguracaoEHooksDoRepositorioDeTrabalhoNaoAlcancamOPush()
     {
@@ -699,7 +741,11 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         new(Conexoes(escrita), Cadastro(git?.Checkout), Api(), new HttpClient(github),
             tokensCompartilhados ??= new TokensDeInstalacaoDoGitHubApp(new HttpClient(github), TimeProvider.System),
             git is null ? new PublicacaoDeBranchesGit(Cadastro()) : Publicacao(git),
-            semConferencia ? null : conferencia ?? new ConferenciaFalsa(null));
+            semConferencia ? null : conferencia ?? new ConferenciaFalsa(null), esperar: (espera, _) =>
+            {
+                esperas.Add(espera);
+                return Task.CompletedTask;
+            });
 
     private MutacoesDeCodigoGitHub Adapter(IConferenciaDeMutacaoAutorizada? conferencia) =>
         conferencia is null ? Adapter(semConferencia: true) : Adapter(conferencia, false);
