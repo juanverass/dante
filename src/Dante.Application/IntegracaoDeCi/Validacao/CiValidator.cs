@@ -38,6 +38,19 @@ internal static class CiValidator
             : throw new ArgumentException("Credencial de CI deve ser uma referência secret://host/NOME, nunca o valor.",
                 nameof(referencia));
 
+    // Só o nome do arquivo do workflow, como o parâmetro da ação de disparo do CI (#473): sem diretório, sem "..", .yml ou .yaml.
+    internal static string ExigirArquivoDeWorkflow(string? workflow) =>
+        workflow is { Length: <= 100 } && Regex.IsMatch(workflow, "^[A-Za-z0-9][A-Za-z0-9._-]*\\.ya?ml\\z", RegexOptions.None, TimeSpan.FromMilliseconds(100))
+            ? workflow
+            : throw new ArgumentException("Workflow de CI inválido. Informe só o nome do arquivo .yml ou .yaml.", nameof(workflow));
+
+    // Começo da branch da PR que pode ter CI disparado (#417): sempre uma branch do D.A.N.T.E. (dante/…), em segmentos simples separados por "/".
+    internal static string ExigirPrefixoDeBranch(string? prefixo) =>
+        prefixo is { Length: <= 100 } && Regex.IsMatch(prefixo, "^dante/(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*/)*(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)?\\z",
+            RegexOptions.None, TimeSpan.FromMilliseconds(100))
+            ? prefixo
+            : throw new ArgumentException("Branch de disparo inválida. Use um começo de branch dante/…, como dante/.", nameof(prefixo));
+
     // Enum vindo de fora (adapter, desserialização, cast) só vale se for um valor declarado: um valor desconhecido nunca
     // é aproximado para outro estado (revisão do PR #327).
     internal static T ExigirDefinido<T>(T valor, string parametro) where T : struct, Enum =>

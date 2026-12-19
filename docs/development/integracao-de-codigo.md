@@ -47,7 +47,7 @@ IntegracaoDeCodigo__Conexoes__<id>__AppId        = <ID numérico da App>
 IntegracaoDeCodigo__Conexoes__<id>__Instalacao   = <ID numérico da instalação>
 IntegracaoDeCodigo__Conexoes__<id>__ChavePrivada = secret://host/DANTE_GITHUB_APP_<NOME>
 IntegracaoDeCodigo__Conexoes__<id>__Repositorios = @alias1,@alias2
-IntegracaoDeCodigo__Conexoes__<id>__Escrita      = (opcional, #350) reivindicar_issue,publicar_branch,abrir_pull_request,comentar_revisao,encaminhar_para_revisao,atualizar_branch
+IntegracaoDeCodigo__Conexoes__<id>__Escrita      = (opcional, #350) reivindicar_issue,publicar_branch,abrir_pull_request,comentar_revisao,encaminhar_para_revisao,disparar_ci,atualizar_branch
 IntegracaoDeCodigo__DiretorioDasPoliticas        = /caminho/absoluto/fora/de/repositorios   (padrão ~/.dante/esteira)
 ```
 
@@ -209,6 +209,7 @@ nenhum agente pede, aprova ou executa: as ações não são ferramentas de sess�
 | `github.comentar_revisao` | `SolicitarComentarioDeRevisaoAsync(…, pr, texto)` | PR aberta, do próprio repositório, mesmo ID e **mesmo head** | um comentário na PR | `pull_requests: write` |
 | `github.encaminhar_para_revisao` (#352) | `SolicitarEncaminhamentoParaRevisaoAsync(…, issue, pr)` | Issue aberta e em `status:in-progress`; PR aberta, mesmo ID e **mesmo head**; a abertura que criou essa PR (#416: não `Já aplicada`, mesmo número) `Executada` no ledger da mesma execução, para a mesma Issue e a mesma branch | `status:in-progress` → `status:review` e um comentário do D.A.N.T.E. | `issues: write`, `pull_requests: read` |
 | `github.atualizar_branch` (#416) | `SolicitarAtualizacaoAsync(…, issue, pr, "dante/…")` | PR criada pelo D.A.N.T.E. (prova no ledger), aberta, mesmo ID, da mesma branch para a padrão; branch remota e head da PR **no head esperado**; commit da entrega revisada; inspeção do avanço de novo | push do commit novo na branch da PR, condicionado ao head esperado, só em avanço direto, sem `--force` | `contents: write`, `pull_requests: read` |
+| `github.disparar_ci` (#417) | `SolicitarDisparoDeCiAsync(…, pr)` | disparo declarado no host para o alias (workflow e começo da branch); PR criada pelo D.A.N.T.E. (prova no ledger, com a base), aberta, do próprio repositório, mesmo ID, **mesma branch e mesmo head**, e esse head é o último commit publicado na cadeia (publicação e avanços), cumprido (`Executada`, ou `Incerta` com o efeito comprovado); nenhum outro disparo desta execução para o mesmo head; uma lista de execuções do workflow no head comprovadamente vazia, a PR relida no mesmo head e a ref da branch no mesmo head como última leitura antes do disparo | `workflow_dispatch` do workflow declarado na branch da PR | `actions: write`, `contents: read`, `pull_requests: read` |
 
 Todas pedem também `metadata: read`. A execução da aprovada é `ExecutarAprovadaAsync(dono, id)`, chamada pelo
 consumidor confiável (#352).
@@ -258,7 +259,7 @@ vem do ledger da execução, não do GitHub: o commit da publicação executada,
 A Issue está aberta, em `status:in-progress` ou `status:review`.
 
 - **a PR é a que o D.A.N.T.E. criou**: a abertura executada na mesma execução registrou a criação desta PR (o resultado
-  `PR #n aberta de …`, que o adapter só grava com evidência do provedor: a resposta da criação com o número e o ID da PR
+  `PR #n criada por esta aprovação …`, que o adapter só grava com evidência do provedor: a resposta da criação com o número e o ID da PR
   relida ou, sem ela, a PR criada por esta App com o marcador da aprovação; o marcador sozinho não basta, e prova ilegível
   depois da escrita fica `Incerto`), sobre um commit da cadeia publicada. PR que já existia (`Já aplicada`), PR substituta aberta à mão com o mesmo head ou abertura sobre outro commit
   recusam;

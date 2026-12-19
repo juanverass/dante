@@ -70,22 +70,35 @@ public sealed record CadeiaDePublicacao(string Base, string Head, IReadOnlyList<
     }
 }
 
-// A prova de que o D.A.N.T.E. criou a PR (#416, AD-131): o resultado gravado pela abertura executada quando ela mesma criou a
-// PR (Aplicada), com o número da PR. "Já aplicada" (a PR já existia antes) não prova: pode ser de qualquer pessoa. O
-// adapter só devolve Aplicada com evidência do provedor (a resposta da criação com o número e o ID da PR, ou a PR criada por
-// esta App com o marcador desta aprovação); o marcador no corpo, editável por qualquer um, não basta sozinho.
+// A prova de que o D.A.N.T.E. criou a PR (#416, AD-131; #417, AD-132): o resultado gravado pela abertura executada quando ela mesma
+// criou a PR (Aplicada), com o número, a branch e a base. "Já aplicada" (a PR já existia antes) não prova: pode ser de qualquer pessoa.
+// O adapter só devolve Aplicada com evidência do provedor (a resposta da criação com o número e o ID da PR, ou a PR criada por esta
+// App com o marcador desta aprovação); o marcador no corpo, editável por qualquer um, não basta sozinho.
 public static class ProvaDaAbertura
 {
+    // Distinto do que a abertura gravava antes de exigir essa evidência ("PR #n aberta de … para …, sem merge."): o registro antigo
+    // continua legível (começa por "PR #n"), mas não libera o avanço da branch nem o disparo do CI.
     public static string Criada(int numero, string branch, string branchDaBase) =>
-        $"PR #{numero.ToString(System.Globalization.CultureInfo.InvariantCulture)} aberta de {branch} para {branchDaBase}, sem merge.";
+        $"PR #{CodigoValidator.ExigirNumero(numero, nameof(numero))} criada por esta aprovação (criação comprovada pelo GitHub), " +
+        $"de {branch} para {branchDaBase}, sem merge.";
 
-    public static bool Comprova(AprovacaoDeAcao abertura, int numero, string branch)
+    // branchDaBase: exigida quando informada; a abertura já a leva no payload.
+    public static bool Comprova(AprovacaoDeAcao abertura, int numero, string branch, string? branchDaBase = null)
     {
         ArgumentNullException.ThrowIfNull(abertura);
         return abertura.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && abertura.Estado == EstadoDaAprovacaoDeAcao.Executada &&
                PayloadDaAcao.Parametro(abertura.Payload, "branch") == branch &&
-               abertura.Resultado is { } resultado &&
-               resultado.StartsWith($"PR #{numero.ToString(System.Globalization.CultureInfo.InvariantCulture)} aberta de {branch} para ",
-                   StringComparison.Ordinal);
+               PayloadDaAcao.Parametro(abertura.Payload, "base_branch") is { } baseDaAbertura &&
+               (branchDaBase is null || branchDaBase == baseDaAbertura) &&
+               string.Equals(abertura.Resultado, Criada(numero, branch, baseDaAbertura), StringComparison.Ordinal);
     }
+
+    // Só para encaminhar a Issue: aceita também o registro anterior da abertura, para a execução que abriu a PR num build anterior
+    // terminar sem chamar o dono. Mudar o status não escreve na branch nem roda nada.
+    public static bool ComprovaParaEncaminhar(AprovacaoDeAcao abertura, int numero, string branch) =>
+        Comprova(abertura, numero, branch) ||
+        abertura.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && abertura.Estado == EstadoDaAprovacaoDeAcao.Executada &&
+        PayloadDaAcao.Parametro(abertura.Payload, "branch") == branch &&
+        abertura.Resultado == $"PR #{numero.ToString(System.Globalization.CultureInfo.InvariantCulture)} aberta de {branch} para " +
+            $"{PayloadDaAcao.Parametro(abertura.Payload, "base_branch")}, sem merge.";
 }

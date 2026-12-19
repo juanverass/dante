@@ -12,6 +12,7 @@ public enum OperacaoDeEscritaDeCodigo
     AbrirPullRequest,
     ComentarRevisao,
     EncaminharParaRevisao,
+    DispararCi,
     AtualizarBranch
 }
 
@@ -252,6 +253,38 @@ public sealed record EncaminhamentoParaRevisao : ComandoDeMutacaoDeCodigo
         ["pull_request_id"] = Texto(IdDoPullRequest),
         ["remover"] = Remover,
         ["repositorio_id"] = IdDoRepositorio
+    };
+}
+
+// Disparo do CI manual (#417, AD-132): o workflow declarado no host, na branch da PR (número + ID) do próprio D.A.N.T.E., só enquanto o
+// head é o do pedido. O adapter relê a PR e as execuções do workflow nesse head antes de disparar: com uma execução lá, nada é disparado.
+public sealed record DisparoDeCiDoPullRequest : ComandoDeMutacaoDeCodigo
+{
+    public DisparoDeCiDoPullRequest(RepositorioDeCodigo repositorio, AutorizacaoDeMutacao autorizacao, int pullRequest,
+        long idDoPullRequest, string branch, string head, string workflow)
+        : base(OperacaoDeEscritaDeCodigo.DispararCi, repositorio, autorizacao)
+    {
+        PullRequest = CodigoValidator.ExigirNumero(pullRequest, nameof(pullRequest));
+        IdDoPullRequest = CodigoValidator.ExigirPositivo(idDoPullRequest, nameof(idDoPullRequest));
+        Branch = CodigoValidator.ExigirBranchDoDante(branch);
+        Head = CodigoValidator.ExigirSha(head);
+        Workflow = IntegracaoDeCi.CiValidator.ExigirArquivoDeWorkflow(workflow);
+    }
+
+    public int PullRequest { get; }
+    public long IdDoPullRequest { get; }
+    public string Branch { get; }
+    public string Head { get; }
+    public string Workflow { get; }
+
+    public override IReadOnlyDictionary<string, string> Parametros() => new Dictionary<string, string>
+    {
+        ["branch"] = Branch,
+        ["head"] = Head,
+        ["pull_request"] = Texto(PullRequest),
+        ["pull_request_id"] = Texto(IdDoPullRequest),
+        ["repositorio_id"] = IdDoRepositorio,
+        ["workflow"] = Workflow
     };
 }
 

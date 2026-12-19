@@ -11,8 +11,8 @@ using static Dante.Tests.FilaDuravelPostgreSqlTests;
 
 namespace Dante.Tests;
 
-// #473 (AD-151): as ações que a esteira precisa para cuidar da PR já aberta existem como contrato. O avanço da branch ganhou
-// executor na #416 (AD-131); o disparo do CI continua sem.
+// #473 (AD-151): as ações que a esteira precisa para cuidar da PR já aberta nasceram como contrato. O avanço da branch ganhou executor
+// na #416 (AD-131), e o disparo do CI, na #417 (AD-132).
 public sealed class ContratosDaPrTests
 {
     private const string Canal = "telegram";
@@ -113,17 +113,9 @@ public sealed class ContratosDaPrTests
             pedido.Aprovar(Canal, Dono, pedido.Hash, DateTimeOffset.UtcNow);
             await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
             var resultado = await s.GetRequiredService<IConsumidorDeAcoesAprovadas>().ExecutarAsync(new(Canal, Dono), pedido.Id);
-            if (CatalogoDeAcoes.SemConsumidor.Contains(acao))
-            {
-                Assert.Equal(ResultadoDaExecucaoDeAcao.SemExecutor, resultado!.Resultado);
-                Assert.Contains("não tem executor", Dante.Worker.Telegram.TelegramAprovacoesDeAcao.Execucao(resultado));
-                Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE " +
-                    $"id = '{pedido.Id}' AND estado = {(int)EstadoDaAprovacaoDeAcao.Aprovada} AND iniciada_em IS NULL"));
-                continue;
-            }
-            // #416 (AD-131): o avanço da branch ganhou executor. Sem o repositório cadastrado, a remontagem não reproduz o
-            // payload: o gateway cancela (Revogada) com o motivo da remontagem impossível, e nada começa (fail-closed).
-            Assert.Same(CatalogoDeAcoes.AtualizarBranch, acao);
+            // As duas ganharam executor (#416, AD-131; #417, AD-132). Sem o repositório cadastrado nem o disparo declarado, a remontagem
+            // não reproduz o payload: o gateway cancela (Revogada) com o motivo da remontagem impossível, e nada começa (fail-closed).
+            Assert.DoesNotContain(acao, CatalogoDeAcoes.SemConsumidor);
             Assert.Equal(ResultadoDaExecucaoDeAcao.Revogada, resultado!.Resultado);
             Assert.Equal((EstadoDaAprovacaoDeAcao.Cancelada, AprovacoesDeAcaoAppService.MotivoDoPayloadIrreproduzivel),
                 (resultado.Aprovacao!.Estado, resultado.Aprovacao.Motivo));

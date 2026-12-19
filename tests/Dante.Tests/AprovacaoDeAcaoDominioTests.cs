@@ -57,7 +57,7 @@ public sealed class AprovacaoDeAcaoDominioTests
             a => Assert.False(a.ExigeAprovacao(modoExigeAprovacao: true)));
         // #350: as mutações do provedor de código entram protegidas, todas EfeitoExterno e Sempre, sem autorização prévia.
         // A ordem de Protegidas é a do check do banco (mudá-la pede migration): a sequência exata, com o disparo do CI antes
-        // do avanço da branch. A #416 só moveu o avanço para DoProvedorDeCodigo; a ordem protegida não muda.
+        // do avanço da branch. A #416 e a #417 só os moveram para DoProvedorDeCodigo; a ordem protegida não muda.
         Assert.Equal([
             CatalogoDeAcoes.EntregarArtefatoDoRoteiro, CatalogoDeAcoes.ReivindicarIssue, CatalogoDeAcoes.PublicarBranch,
             CatalogoDeAcoes.AbrirPullRequest, CatalogoDeAcoes.ComentarRevisao, CatalogoDeAcoes.EncaminharParaRevisao,
@@ -65,9 +65,10 @@ public sealed class AprovacaoDeAcaoDominioTests
         ], CatalogoDeAcoes.Protegidas);
         Assert.Equal([
             CatalogoDeAcoes.ReivindicarIssue, CatalogoDeAcoes.PublicarBranch, CatalogoDeAcoes.AbrirPullRequest,
-            CatalogoDeAcoes.ComentarRevisao, CatalogoDeAcoes.EncaminharParaRevisao, CatalogoDeAcoes.AtualizarBranch
+            CatalogoDeAcoes.ComentarRevisao, CatalogoDeAcoes.EncaminharParaRevisao, CatalogoDeAcoes.DispararCi,
+            CatalogoDeAcoes.AtualizarBranch
         ], CatalogoDeAcoes.DoProvedorDeCodigo);
-        Assert.Equal([CatalogoDeAcoes.DispararCi], CatalogoDeAcoes.SemConsumidor);
+        Assert.Empty(CatalogoDeAcoes.SemConsumidor);
         Assert.Empty(CatalogoDeAcoes.DoProvedorDeCodigo.Intersect(CatalogoDeAcoes.SemConsumidor));
         Assert.DoesNotContain(CatalogoDeAcoes.Todas, a => a.Nome.Contains("merge") || a.Nome.Contains("mesclar"));
         Assert.All(CatalogoDeAcoes.DoProvedorDeCodigo.Concat(CatalogoDeAcoes.SemConsumidor), a => Assert.Equal(

@@ -21,7 +21,7 @@ namespace Dante.Tests;
 // depois de escrita sem resposta (sem repetição às cegas), 401/403/404/409/422/429/5xx, idempotência pelo estado relido e
 // pelo marcador da própria App, divergência de SHA (CAS), contenção de caminhos, concorrência e o push sem credencial no
 // argv, sem herança de ambiente e sem a configuração do repositório de trabalho.
-public sealed class MutacoesDeCodigoGitHubTests : IDisposable
+public sealed partial class MutacoesDeCodigoGitHubTests : IDisposable
 {
     internal static readonly ConexaoDeCodigo Conexao = new("dante", "secret://host/DANTE_GITHUB_APP_DANTE");
     internal static readonly RepositorioDeCodigo Repo = new("@app", "dono/app", GitHubSimulado.IdDoRepositorio, Conexao);
@@ -305,6 +305,31 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         Assert.Single(github.Escritas);
     }
 
+    // #417 (AD-132): a resposta aceita prova a criação só quando aponta a PR relida (número e ID); sem corpo, vale a autoria da App.
+    [Fact]
+    public async Task RespostaDaCriacaoSoProvaQuandoApontaAPrRelida()
+    {
+        github.Refs["dante/codex/e1"] = Head;
+        github.AdulterarCriacaoDePr = pr => { pr["id"] = 999999; return pr; };
+        var divergente = Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr()));
+        Assert.DoesNotContain(ProvaDaAbertura.Criada(500, "dante/codex/e1", "main"), divergente.Mensagem + divergente.EstadoObservado);
+
+        github.Refs["dante/codex/e2"] = Head;
+        github.AdulterarCriacaoDePr = _ => null;
+        var semCorpo = Assert.IsType<DesfechoDaMutacaoDeCodigo.Aplicada>(await Adapter().ExecutarAsync(Pr("dante/codex/e2")));
+        Assert.Equal(ProvaDaAbertura.Criada(501, "dante/codex/e2", "main"), semCorpo.Detalhe);
+        Assert.Contains(github.Requisicoes, r => r.Metodo == "GET" && r.Caminho.EndsWith("/issues/501", StringComparison.Ordinal));
+
+        // Sem corpo e a PR não é da App: incerta.
+        github.Refs["dante/codex/e3"] = Head;
+        github.AdulterarCriacaoDePr = pr =>
+        {
+            github.Prs[^1] = github.Prs[^1] with { App = null };
+            return null;
+        };
+        Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr("dante/codex/e3")));
+    }
+
     // #416 (AD-131): Aplicada (a prova de que o D.A.N.T.E. criou a PR, com o número dela) só com evidência do provedor: a
     // resposta da criação com o número e o ID da PR relida, ou a PR relida declarada criada por esta App com o marcador desta
     // aprovação. Resposta perdida depois da criação continua Aplicada; uma PR que outra pessoa abriu da mesma branch no
@@ -558,11 +583,11 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         Assert.Empty(typeof(RotaDeEscrita).GetConstructors());
         Assert.All(typeof(IMutacoesDeCodigo).GetMethods(), m =>
             Assert.Equal([typeof(ComandoDeMutacaoDeCodigo), typeof(CancellationToken)], m.GetParameters().Select(p => p.ParameterType)));
-        // Comando abstrato com construtor fechado: só os seis tipos do conjunto (o encaminhamento para revisão, #352; o avanço
-        // da branch da PR, #416).
+        // Comando abstrato com construtor fechado: só os sete tipos do conjunto (o encaminhamento para revisão, #352; o disparo do CI, #417;
+        // o avanço da branch da PR, #416).
         Assert.All(typeof(ComandoDeMutacaoDeCodigo).GetConstructors(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance),
             _ => Assert.Fail("Construtor público no comando base."));
-        Assert.Equal(6, typeof(ComandoDeMutacaoDeCodigo).Assembly.GetTypes().Count(t => t.BaseType == typeof(ComandoDeMutacaoDeCodigo)));
+        Assert.Equal(7, typeof(ComandoDeMutacaoDeCodigo).Assembly.GetTypes().Count(t => t.BaseType == typeof(ComandoDeMutacaoDeCodigo)));
         Assert.Throws<ArgumentException>(() => new ReivindicacaoDeIssue(Repo, autorizacao, 7, 7007, "status:in-progress",
             "status:done", "x", "main", GitHubSimulado.Base, 1, Politica));
         // Cada transição só pela própria ação: o claim não encaminha para revisão, e o encaminhamento não reivindica.
@@ -884,7 +909,7 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
             {
                 esperas.Add(espera);
                 return Task.CompletedTask;
-            });
+            }, disparos: disparosDoHost);
 
     private MutacoesDeCodigoGitHub Adapter(IConferenciaDeMutacaoAutorizada? conferencia) =>
         conferencia is null ? Adapter(semConferencia: true) : Adapter(conferencia, false);

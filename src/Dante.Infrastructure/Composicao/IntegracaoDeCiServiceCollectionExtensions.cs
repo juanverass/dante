@@ -30,5 +30,7 @@ internal static class IntegracaoDeCiServiceCollectionExtensions
         // Identidade de CI de um alias (#238): cadastro + a única conexão que o libera, sem rede.
         services.AddSingleton<IRepositoriosDeCi>(provider => new RepositoriosDeCiConfigurados(
             provider.GetRequiredService<ConexoesDeCiAutorizadas>(), provider.GetRequiredService<RepositoryRegistry>()));
+        // Disparo do CI manual (#417, AD-132): só o que o dono do host declara, por repositório; sem seção, nenhum. Nada é ativado.
+        services.AddSingleton<IDisparosDeCi>(_ => DisparosDeCiConfigurados.DaConfiguracao(configuration));
     }
 }
