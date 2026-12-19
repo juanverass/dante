@@ -48,8 +48,11 @@ public sealed class AutorizacoesPreviasAppService(
             autorizados.Add(new GrupoAutorizado(resolucao.Nome, versao.HashDaConfiguracao));
         }
         var agora = relogio.GetUtcNow();
+        var refazer = nova.Refazer ?? [];
+        if (nova.Substitui is { } substituida)
+            refazer = refazer.Union(await RefazerPendenteAsync(dono, substituida, nova.Issues ?? [], cancellationToken)).Order().ToArray();
         var proposta = new AutorizacaoPrevia(alias, dono.Canal, dono.IdDoUsuario, politica.Hash, autorizados, nova.Acoes ?? [],
-            nova.Issues ?? [], nova.Paralelismo, nova.MaximoDeIssues, agora, agora + nova.Validade, nova.Substitui, nova.Refazer);
+            nova.Issues ?? [], nova.Paralelismo, nova.MaximoDeIssues, agora, agora + nova.Validade, nova.Substitui, refazer);
         if (nova.Substitui is { } idAnterior)
         {
             if (await autorizacoes.ObterPorIdAsync(idAnterior, cancellationToken) is not { } anterior ||
@@ -188,6 +191,25 @@ public sealed class AutorizacoesPreviasAppService(
         if (seguem.Count(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento) is var andando && andando > nova.Paralelismo)
             throw new InvalidOperationException($"{andando} Issues estão em andamento, e a autorização nova admite {nova.Paralelismo} ao mesmo tempo.");
         return seguem;
+    }
+
+    // Ordem de refazer dada numa autorização da cadeia e ainda não cumprida: nenhuma execução nasceu para a Issue desde então (#470, AD-149).
+    // Entra na proposta, e com ela no hash que o dono confirma; a confirmação confere a Issue como qualquer outra a refazer.
+    private async Task<IReadOnlyList<int>> RefazerPendenteAsync(ProprietarioDaExecucao dono, Guid substituida, IReadOnlyCollection<int> listadas,
+        CancellationToken cancellationToken)
+    {
+        var pendentes = new SortedSet<int>();
+        var assumidas = new HashSet<int>();
+        var vistas = new HashSet<Guid>();
+        for (Guid? id = substituida; id is { } atual && vistas.Add(atual);)
+        {
+            if (await autorizacoes.ObterPorIdAsync(atual, cancellationToken) is not { } autorizacao ||
+                !dono.EDono(autorizacao.CanalDoDono, autorizacao.IdDoDono)) break;
+            assumidas.UnionWith((await issues.ListarDaAutorizacaoAsync(atual, cancellationToken)).Select(i => i.Issue));
+            pendentes.UnionWith(autorizacao.Refazer.Where(n => !assumidas.Contains(n) && (listadas.Count == 0 || listadas.Contains(n))));
+            id = autorizacao.Substitui;
+        }
+        return pendentes.ToArray();
     }
 
     private static bool EmCurso(IssueDaEsteira issue) => issue.Estado is EstadoDaIssueDaEsteira.EmAndamento or EstadoDaIssueDaEsteira.AguardandoPessoa;

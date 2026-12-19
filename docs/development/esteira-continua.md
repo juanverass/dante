@@ -69,6 +69,7 @@ outro push. Passado esse prazo, mesmo com o GitHub fora do ar, ela libera a vaga
 - segue sob a nova, na mesma execução e worktree, tudo o que não foi entregue: em andamento, esperando você ou encerrado por fim de sessão;
 - a nova precisa cobrir o que está em curso: Issue, grupo na mesma versão, ações e política. Faltando algo, nada muda e a resposta diz o quê;
 - `407:refazer` recomeça a Issue do zero. Cancele antes a execução antiga e devolva a Issue a `status:ready`; a worktree antiga fica;
+- uma ordem de refazer que ainda não começou segue sozinha na troca seguinte, enquanto a Issue estiver na lista (AD-149);
 - com uma ação aprovada ou em execução (um push, por exemplo), a troca é recusada: repita em instantes.
 
 ## O que ainda é seu

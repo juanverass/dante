@@ -74,7 +74,7 @@ public sealed class EsteiraAppService(
             jaAssumidas.UnionWith((await issues.ListarDaCadeiaAsync(anterior, cancellationToken)).Select(i => i.Issue)
                 .Except(autorizacao.Refazer));
         var candidatas = lida.Candidatas.Where(c => autorizacao.AdmiteIssue(c.Identidade.Numero) && !jaAssumidas.Contains(c.Identidade.Numero)).ToArray();
-        if (candidatas.Length == 0) return new("nenhuma Issue elegível");
+        if (candidatas.Length == 0) return new(ExplicacaoDaSelecao.SemCandidata(autorizacao, assumidas, jaAssumidas, lida));
         // Grupo menos ocupado entre os autorizados, na ordem em que o dono os listou.
         var ocupacao = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var issue in emAndamento)
