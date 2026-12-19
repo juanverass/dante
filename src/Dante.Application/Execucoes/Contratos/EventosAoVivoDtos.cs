@@ -20,6 +20,11 @@ public sealed record EventoAoVivoDto
     public string? Para { get; init; }
     // Pedido de cancelamento.
     public string? Motivo { get; init; }
+    // Projeto e demanda da execução (#418, AD-138), os mesmos que as consultas e o painel já mostram: o alias do repositório
+    // congelado no contexto e o número da Issue que a esteira assumiu com a execução raiz. Nulos quando não há. Servem ao
+    // filtro da web e nunca alargam o que sai: o dono continua sendo conferido antes.
+    public string? Projeto { get; init; }
+    public int? Demanda { get; init; }
     public DateTimeOffset OcorridoEm { get; init; }
 }
 
