@@ -1,0 +1,55 @@
+using Dante.Application.IntegracaoDeCodigo;
+using Dante.Domain.Execucoes;
+
+namespace Dante.Application.Esteira;
+
+// Por que nenhuma Issue da autorização pode começar agora (#470, AD-149), numa linha: o que pede ação do dono vem antes do que só
+// espera. Só números e causas fechadas; nenhum texto de Issue entra aqui.
+public static class ExplicacaoDaSelecao
+{
+    private const int NumerosPorCausa = 5;
+
+    public static string SemCandidata(AutorizacaoPrevia autorizacao, IReadOnlyCollection<IssueDaEsteira> assumidas,
+        IReadOnlySet<int> jaAssumidas, SelecaoDeCandidatasDto lida)
+    {
+        ArgumentNullException.ThrowIfNull(autorizacao);
+        ArgumentNullException.ThrowIfNull(assumidas);
+        ArgumentNullException.ThrowIfNull(jaAssumidas);
+        ArgumentNullException.ThrowIfNull(lida);
+        var excluidas = lida.Excluidas.Where(e => autorizacao.AdmiteIssue(e.Numero) && !jaAssumidas.Contains(e.Numero)).ToArray();
+        var causas = new List<string>();
+        // Prontas no provedor, mas com a vez já gasta numa autorização da cadeia: só uma ordem de refazer as devolve.
+        Juntar("prontas, mas já tiveram a vez (inclua em refazer)", lida.Candidatas.Select(c => c.Identidade.Numero)
+            .Where(n => autorizacao.AdmiteIssue(n) && jaAssumidas.Contains(n)).Select(n => $"#{n}"));
+        foreach (var grupo in excluidas.Where(e => e.Motivo != MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida)
+                     .GroupBy(e => Texto(e.Motivo)).OrderBy(g => g.Key, StringComparer.Ordinal))
+            Juntar(grupo.Key, grupo.Select(e => $"#{e.Numero}"));
+        Juntar("paradas à espera de uma pessoa", Assumidas(EstadoDaIssueDaEsteira.AguardandoPessoa));
+        Juntar("encerradas sem entrega", Assumidas(EstadoDaIssueDaEsteira.Encerrada));
+        Juntar("esperam outra Issue", excluidas.Where(e => e.Motivo == MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida)
+            .Select(e => $"#{e.Numero} (#{e.Referencia})"));
+        return causas.Count == 0 ? "nenhuma Issue elegível" : $"nenhuma Issue elegível; {string.Join("; ", causas)}";
+
+        IEnumerable<string> Assumidas(EstadoDaIssueDaEsteira estado) =>
+            assumidas.Where(i => i.Estado == estado).OrderBy(i => i.Issue).Select(i => $"#{i.Issue}");
+
+        void Juntar(string causa, IEnumerable<string> numeros)
+        {
+            var todos = numeros.ToArray();
+            if (todos.Length == 0) return;
+            causas.Add($"{causa}: {string.Join(", ", todos.Take(NumerosPorCausa))}" +
+                (todos.Length > NumerosPorCausa ? $" e mais {todos.Length - NumerosPorCausa}" : ""));
+        }
+    }
+
+    private static string Texto(MotivoDaExclusaoDaCandidata motivo) => motivo switch
+    {
+        MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp => "label aplicada por um app, reaplique pela sua conta",
+        MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano or MotivoDaExclusaoDaCandidata.ProvenienciaDaAutorizacaoIndeterminada or
+            MotivoDaExclusaoDaCandidata.HistoricoIncompleto => "sem autorização humana comprovada nas labels",
+        MotivoDaExclusaoDaCandidata.LabelExigidaAusente or MotivoDaExclusaoDaCandidata.LabelBloqueante or
+            MotivoDaExclusaoDaCandidata.StatusAmbiguo => "labels não permitem",
+        MotivoDaExclusaoDaCandidata.MudouDuranteALeitura or MotivoDaExclusaoDaCandidata.NaoAvaliada => "não avaliadas nesta leitura",
+        _ => "seção de dependências inválida"
+    };
+}
