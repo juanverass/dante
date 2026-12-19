@@ -173,6 +173,8 @@ public sealed class EsteiraContinua(
         });
         // Retomada e Issue nova disputam a vaga numa escolha só (AD-147). Uma por volta: a vaga já mudou.
         var escolha = await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().EscolherAsync(id, cancellationToken));
+        // Trocada ou pausada durante a volta: o motivo dela esconderia o da autorização em vigor até a próxima seleção (#487).
+        if (escolha.ForaDeVigor) return;
         var motivo = escolha.Motivo;
         if (escolha.Reaberta) proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
         else if (escolha is { Issue: { } issue, Grupo: { } grupo, Objetivo: { } objetivo })

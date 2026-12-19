@@ -72,6 +72,8 @@ Desligada por padrão. Com os limites no host, a esteira continua sozinha, na me
 | Rodadas de correção esgotadas, com o revisor ainda pedindo correções | `Orquestracao__Esteira__RodadasAdicionais` (0 a 10) |
 | Sessão de escrita encerrada antes do fim (prazo, reinício, credencial curta) | `Orquestracao__Esteira__RetomadasDeEscrita` (0 a 5) |
 
+Estouro do limite de memória do sandbox não encerra a sessão: morre o processo que estourou, e o agente vê o código 137 (AD-156).
+
 Veredito "bloqueado", conteúdo alterado depois da revisão, erro desconhecido e limite atingido continuam chamando você. Execução parada
 antes de ligar os limites: `esteira-retomar <E…>`.
 

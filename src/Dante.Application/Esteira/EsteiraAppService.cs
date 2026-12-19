@@ -48,7 +48,7 @@ public sealed class EsteiraAppService(
     public async Task<EscolhaDaEsteiraDto> EscolherAsync(Guid idAutorizacao, CancellationToken cancellationToken = default)
     {
         if (await autorizacoes.ObterPorIdAsync(idAutorizacao, cancellationToken) is not { } autorizacao || !autorizacao.Vigente(fila.Agora))
-            return new("autorização fora de vigor");
+            return new("autorização fora de vigor") { ForaDeVigor = true };
         var assumidas = await issues.ListarDaAutorizacaoAsync(autorizacao.Id, cancellationToken);
         var emAndamento = assumidas.Where(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento).ToArray();
         if (emAndamento.Length >= autorizacao.Paralelismo)

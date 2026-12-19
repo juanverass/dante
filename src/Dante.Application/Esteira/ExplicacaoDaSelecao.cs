@@ -30,8 +30,9 @@ public static class ExplicacaoDaSelecao
             .Select(e => $"#{e.Numero} (#{e.Referencia})"));
         return causas.Count == 0 ? "nenhuma Issue elegível" : $"nenhuma Issue elegível; {string.Join("; ", causas)}";
 
+        // Só a última vez de cada Issue: a que recomeçou não está mais parada nem encerrada (#487).
         IEnumerable<string> Assumidas(EstadoDaIssueDaEsteira estado) =>
-            assumidas.Where(i => i.Estado == estado).OrderBy(i => i.Issue).Select(i => $"#{i.Issue}");
+            assumidas.GroupBy(i => i.Issue).Select(g => g.MaxBy(i => (i.CriadaEm, i.Tentativa))!).Where(i => i.Estado == estado).OrderBy(i => i.Issue).Select(i => $"#{i.Issue}");
 
         void Juntar(string causa, IEnumerable<string> numeros)
         {
