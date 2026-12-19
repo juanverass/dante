@@ -58,6 +58,9 @@ public sealed record FatosDaEsteira
     public bool PodeCorrigir { get; init; }
     // Nulo: ainda não conferido para o head da PR.
     public bool? CiAprovado { get; init; }
+    // Nenhum CI começou no head publicado da PR, e o host declara o disparo do CI manual do projeto (#417, AD-132). Em Acoes, o
+    // disparo que conta é só o deste head.
+    public bool CiADisparar { get; init; }
     // O passo voltou à fila esperando a renovação da credencial do provider no host (AD-141): nenhum agente trabalha.
     public bool AguardandoCredencial { get; init; }
     // Por que o próximo passo ainda não começou, quando ele espera vaga, capacidade ou o host (#469).
@@ -100,11 +103,18 @@ public static class DecisaoDaEsteira
                     : fatos.EsperaNaFila is { } espera ? $"na fila: {espera}" : "agentes trabalhando");
         foreach (var acao in AposAprovacao)
             if (Pendencia(fatos, acao) is { } pendencia) return pendencia;
-        if (fatos.CiAprovado is null) return new(TipoDePassoDaEsteira.ConferirCi, "PR aberta");
+        if (fatos.CiAprovado is null) return CiNaoConferido(fatos);
         if (fatos.CiAprovado == false) return Pessoa("o CI da PR falhou");
         return Pendencia(fatos, CatalogoDeAcoes.EncaminharParaRevisao) ??
             new(TipoDePassoDaEsteira.Entregar, "PR pronta para o seu merge");
     }
+
+    // O CI manual só é disparado sob a autorização que inclui a ação, uma vez por head; sem ela, a conferência segue como antes e, sem
+    // CI, uma pessoa o dispara. Disparado, espera a execução aparecer.
+    private static PassoDaEsteira CiNaoConferido(FatosDaEsteira fatos) =>
+        fatos.CiADisparar && fatos.Concedidas.Contains(CatalogoDeAcoes.DispararCi.Nome)
+            ? Pendencia(fatos, CatalogoDeAcoes.DispararCi) ?? Aguardar("CI disparado; aguardando a execução aparecer")
+            : new(TipoDePassoDaEsteira.ConferirCi, "PR aberta");
 
     // Aprovar sozinho exige a concessão, o veredito do revisor (o gate só abre com ele) e build e testes aprovados no mesmo hash.
     private static PassoDaEsteira Artefato(FatosDaEsteira fatos)

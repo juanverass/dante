@@ -33,6 +33,11 @@ public interface IMutacoesDeCodigoAppService
     Task<PedidoDeAcaoDto> SolicitarEncaminhamentoParaRevisaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias,
         int issue, int pullRequest, CancellationToken cancellationToken = default);
 
+    // Disparo do CI manual (#417, AD-132): o workflow que o host declara para o repositório, na branch da PR que o D.A.N.T.E. abriu
+    // nesta execução e no head que ele publicou, uma vez por commit. Sem a declaração do host, a ação não existe e nada é pedido.
+    Task<PedidoDeAcaoDto> SolicitarDisparoDeCiAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias, int pullRequest,
+        CancellationToken cancellationToken = default);
+
     // A execução do dono pelo código (E…), para quem pede por comando. Nulo se não existe ou é de outro dono.
     Task<Guid?> LocalizarExecucaoAsync(ProprietarioDaExecucao dono, string codigo,
         CancellationToken cancellationToken = default);

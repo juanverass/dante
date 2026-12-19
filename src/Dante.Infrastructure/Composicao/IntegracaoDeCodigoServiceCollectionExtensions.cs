@@ -44,7 +44,8 @@ internal static class IntegracaoDeCodigoServiceCollectionExtensions
                 transporte.Http,
                 transporte.Tokens,
                 provider.GetRequiredService<PublicacaoDeBranchesGit>(),
-                provider.GetService<IConferenciaDeMutacaoAutorizada>());
+                provider.GetService<IConferenciaDeMutacaoAutorizada>(),
+                disparos: provider.GetService<IDisparosDeCi>());
         });
         services.AddSingleton<IRepositoriosDeCodigo>(provider => new RepositoriosDeCodigoConfigurados(
             provider.GetRequiredService<ConexoesDeCodigoAutorizadas>(), provider.GetRequiredService<RepositoryRegistry>()));

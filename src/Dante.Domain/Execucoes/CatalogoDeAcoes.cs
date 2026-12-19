@@ -200,7 +200,8 @@ public static class CatalogoDeAcoes
             new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub.")
         ]);
 
-    // Disparo do CI manual da PR do próprio D.A.N.T.E., no head publicado (#473, AD-151). O workflow permitido é o que o host declara.
+    // Disparo do CI manual da PR do próprio D.A.N.T.E., no head publicado (#473, AD-151). O workflow permitido é o que o host declara;
+    // o executor é o adapter de escrita do GitHub (#417, AD-132).
     public static readonly DefinicaoDeAcao DispararCi = new(PrefixoDoProvedorDeCodigo + "disparar_ci",
         ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: true,
         "Disparo do CI manual no head da PR aberta pelo D.A.N.T.E.",
@@ -238,12 +239,12 @@ public static class CatalogoDeAcoes
         ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch
     ];
 
-    // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352).
+    // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352; o disparo do CI manual, #417).
     public static IReadOnlyList<DefinicaoDeAcao> DoProvedorDeCodigo { get; } =
-        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao];
+        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi];
 
     // Só contrato (#473, AD-151): ninguém as executa até a Issue do consumidor passá-las para DoProvedorDeCodigo.
-    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [DispararCi, AtualizarBranch];
+    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [AtualizarBranch];
 
     // As únicas ações que podem ter pedido de aprovação gravado (a lista do check do banco).
     public static IReadOnlyList<DefinicaoDeAcao> Protegidas { get; } = Todas.Where(a => a.Protegida).ToArray();

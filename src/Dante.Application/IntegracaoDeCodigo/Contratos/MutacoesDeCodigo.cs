@@ -11,7 +11,8 @@ public enum OperacaoDeEscritaDeCodigo
     PublicarBranch,
     AbrirPullRequest,
     ComentarRevisao,
-    EncaminharParaRevisao
+    EncaminharParaRevisao,
+    DispararCi
 }
 
 // A aprovação que autoriza um comando: o ID do pedido no ledger e o hash do payload aprovado. O adapter confere, antes de
@@ -169,6 +170,15 @@ public sealed record AberturaDePullRequest : ComandoDeMutacaoDeCodigo
     public string Titulo { get; }
     public string Corpo { get; }
 
+    // O resultado gravado quando esta aprovação criou a PR (#417, AD-132), comprovado pelo próprio GitHub: a resposta da criação aponta
+    // a PR relida, ou, com a resposta perdida, a PR foi criada pela própria App; o marcador no corpo, editável, nunca basta sozinho, e a
+    // recusa explícita da criação nunca grava este texto. Só ele prova autoria: a PR que já existia ("Já aplicada: …") pode ser de outra
+    // via. O texto é distinto do que a abertura gravava antes da AD-132 ("PR #n aberta de … para …, sem merge."), gravado sem prova de
+    // criação: o registro antigo continua legível (começa por "PR #n"), mas não prova autoria.
+    public static string ResultadoDaCriacao(int numero, string branch, string branchDaBase) =>
+        $"PR #{CodigoValidator.ExigirNumero(numero, nameof(numero))} criada por esta aprovação (criação comprovada pelo GitHub), " +
+        $"de {branch} para {branchDaBase}, sem merge.";
+
     public override IReadOnlyDictionary<string, string> Parametros() => new Dictionary<string, string>
     {
         ["base_branch"] = BranchDaBase,
@@ -251,6 +261,38 @@ public sealed record EncaminhamentoParaRevisao : ComandoDeMutacaoDeCodigo
         ["pull_request_id"] = Texto(IdDoPullRequest),
         ["remover"] = Remover,
         ["repositorio_id"] = IdDoRepositorio
+    };
+}
+
+// Disparo do CI manual (#417, AD-132): o workflow declarado no host, na branch da PR (número + ID) do próprio D.A.N.T.E., só enquanto o
+// head é o do pedido. O adapter relê a PR e as execuções do workflow nesse head antes de disparar: com uma execução lá, nada é disparado.
+public sealed record DisparoDeCiDoPullRequest : ComandoDeMutacaoDeCodigo
+{
+    public DisparoDeCiDoPullRequest(RepositorioDeCodigo repositorio, AutorizacaoDeMutacao autorizacao, int pullRequest,
+        long idDoPullRequest, string branch, string head, string workflow)
+        : base(OperacaoDeEscritaDeCodigo.DispararCi, repositorio, autorizacao)
+    {
+        PullRequest = CodigoValidator.ExigirNumero(pullRequest, nameof(pullRequest));
+        IdDoPullRequest = CodigoValidator.ExigirPositivo(idDoPullRequest, nameof(idDoPullRequest));
+        Branch = CodigoValidator.ExigirBranchDoDante(branch);
+        Head = CodigoValidator.ExigirSha(head);
+        Workflow = IntegracaoDeCi.CiValidator.ExigirArquivoDeWorkflow(workflow);
+    }
+
+    public int PullRequest { get; }
+    public long IdDoPullRequest { get; }
+    public string Branch { get; }
+    public string Head { get; }
+    public string Workflow { get; }
+
+    public override IReadOnlyDictionary<string, string> Parametros() => new Dictionary<string, string>
+    {
+        ["branch"] = Branch,
+        ["head"] = Head,
+        ["pull_request"] = Texto(PullRequest),
+        ["pull_request_id"] = Texto(IdDoPullRequest),
+        ["repositorio_id"] = IdDoRepositorio,
+        ["workflow"] = Workflow
     };
 }
 

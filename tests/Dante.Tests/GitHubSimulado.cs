@@ -37,6 +37,17 @@ internal sealed class GitHubSimulado : HttpMessageHandler
     // Permissões devolvidas na emissão; nulo devolve as pedidas.
     public Func<JsonObject, JsonObject>? PermissoesEmitidas { get; set; }
     public string RepositorioEmitido { get; set; } = "dono/app";
+    // Workflows do repositório (#417) e as execuções deles; um disparo cria uma execução no head da branch pedida.
+    public HashSet<string> Workflows { get; } = new(StringComparer.Ordinal) { "dante-ci.yml" };
+    public List<ExecucaoDeWorkflowSimulada> ExecucoesDeWorkflow { get; } = new();
+    // Quantas listas de execuções ainda saem vazias, como no atraso de leitura depois do disparo.
+    public int AtrasarExecucoes { get; set; }
+    // Roda a cada listagem de execuções, antes da resposta (ex.: a branch que anda durante a consulta).
+    public Action? AoListarExecucoes { get; set; }
+    // Troca a resposta da listagem de execuções (ex.: uma resposta inconsistente).
+    public Func<JsonObject, JsonObject>? AdulterarExecucoes { get; set; }
+    // Roda no disparo, antes de o GitHub resolver a branch (ex.: a branch que anda depois da última leitura do D.A.N.T.E.).
+    public Action? AoDisparar { get; set; }
     private readonly List<Falha> falhas = new();
 
     public IEnumerable<(string Metodo, string Caminho)> Escritas => Requisicoes
@@ -56,7 +67,17 @@ internal sealed class GitHubSimulado : HttpMessageHandler
             Evento(3, "labeled", "status:ready", Autorizador), Evento(4, "labeled", "esteira:autorizada", Autorizador));
     }
 
-    internal sealed record PrSimulado(int Numero, long Id, string Branch, string Head, string BaseRef, string Estado);
+    internal sealed record ExecucaoDeWorkflowSimulada(long Id, string Workflow, string Head, string Branch, string Evento);
+
+    // App: a GitHub App que criou a PR (performed_via_github_app da PR lida como Issue); nulo é PR criada sem App.
+    internal sealed record PrSimulado(int Numero, long Id, string Branch, string Head, string BaseRef, string Estado, string? Corpo = null,
+        long? App = null);
+
+    // #417 (AD-132): chamado com o corpo do POST de criação de PR antes de qualquer efeito (e antes de uma falha simulada), para outra
+    // via criar a PR da branch nesse intervalo.
+    public Action<JsonNode>? AoPedirPr { get; set; }
+    // #417 (AD-132): o corpo da resposta da criação de PR, trocado (nulo responde sem corpo).
+    public Func<JsonObject, JsonObject?>? AdulterarCriacaoDePr { get; set; }
 
     private sealed record Falha(string Metodo, string Prefixo, bool DepoisDeAplicar, HttpStatusCode? Status, int Vezes, int Pular)
     {
@@ -110,6 +131,7 @@ internal sealed class GitHubSimulado : HttpMessageHandler
             }
             if (falha is not null) falha.Restantes--;
         }
+        if (metodo == "POST" && caminho == $"{Repo}/pulls") AoPedirPr?.Invoke(JsonNode.Parse(corpo!)!);
         if (falha is { DepoisDeAplicar: false })
             return falha.Status is { } status ? Json(status, new JsonObject { ["message"] = "falha simulada" })
                 : throw new HttpRequestException("rede simulada");
@@ -141,13 +163,20 @@ internal sealed class GitHubSimulado : HttpMessageHandler
 
         if (metodo != "GET")
         {
-            var exigida = rota.StartsWith("/pulls", StringComparison.Ordinal) ? "pull_requests"
+            var exigida = rota.StartsWith("/actions", StringComparison.Ordinal) ? "actions"
+                : rota.StartsWith("/pulls", StringComparison.Ordinal) ? "pull_requests"
                 : rota.StartsWith("/issues", StringComparison.Ordinal) && rota.EndsWith("/comments", StringComparison.Ordinal) &&
                   Prs.Any(p => rota == $"/issues/{p.Numero}/comments") ? "pull_requests"
                 : rota.StartsWith("/issues", StringComparison.Ordinal) ? "issues" : "contents";
             if (permissoes.GetValueOrDefault(exigida) != "write") return Json(HttpStatusCode.Forbidden, new JsonObject { ["message"] = "sem permissão" });
         }
 
+        // Ler execuções de workflow exige a permissão actions (o token de leitura da AD-80 não a tem).
+        if (rota.StartsWith("/actions", StringComparison.Ordinal) && !permissoes.ContainsKey("actions"))
+            return Json(HttpStatusCode.Forbidden, new JsonObject { ["message"] = "sem permissão" });
+        // Ler refs exige a permissão contents (leitura basta).
+        if (rota.StartsWith("/git", StringComparison.Ordinal) && !permissoes.ContainsKey("contents"))
+            return Json(HttpStatusCode.Forbidden, new JsonObject { ["message"] = "sem permissão" });
         var partes = rota.Split('/', StringSplitOptions.RemoveEmptyEntries);
         switch (metodo, partes)
         {
@@ -174,6 +203,7 @@ internal sealed class GitHubSimulado : HttpMessageHandler
             }
             case ("GET", ["issues", var n]):
                 return Issues.TryGetValue(int.Parse(n), out var issue) ? Json(HttpStatusCode.OK, IssueJson(issue))
+                    : Prs.FirstOrDefault(p => p.Numero == int.Parse(n)) is { } comoIssue ? Json(HttpStatusCode.OK, PrComoIssueJson(comoIssue))
                     : Json(HttpStatusCode.NotFound, new JsonObject());
             case ("GET", ["issues", var n, "events"]):
                 return Json(HttpStatusCode.OK, Issues[int.Parse(n)].Eventos.DeepClone());
@@ -222,8 +252,39 @@ internal sealed class GitHubSimulado : HttpMessageHandler
                 if (ShaDaRef(branch) is not { } head || Prs.Any(p => p.Branch == branch && p.Estado == "open"))
                     return Json(HttpStatusCode.UnprocessableEntity, new JsonObject { ["message"] = "Validation Failed" });
                 var numero = 500 + Prs.Count;
-                Prs.Add(new PrSimulado(numero, numero * 10L, branch, head, pedido["base"]!.GetValue<string>(), "open"));
-                return Json(HttpStatusCode.Created, PrJson(Prs[^1]));
+                Prs.Add(new PrSimulado(numero, numero * 10L, branch, head, pedido["base"]!.GetValue<string>(), "open",
+                    pedido["body"]?.GetValue<string>(), AppId));
+                if (AdulterarCriacaoDePr is null) return Json(HttpStatusCode.Created, PrJson(Prs[^1]));
+                return AdulterarCriacaoDePr(PrJson(Prs[^1])) is { } trocada ? Json(HttpStatusCode.Created, trocada)
+                    : new HttpResponseMessage(HttpStatusCode.Created);
+            }
+            case ("GET", ["actions", "workflows", var arquivo, "runs"]):
+            {
+                if (!Workflows.Contains(Uri.UnescapeDataString(arquivo))) return Json(HttpStatusCode.NotFound, new JsonObject { ["message"] = "Not Found" });
+                var sha = consulta.Split('&').First(p => p.StartsWith("head_sha=", StringComparison.Ordinal))[9..];
+                AoListarExecucoes?.Invoke();
+                var execucoes = AtrasarExecucoes > 0 && AtrasarExecucoes-- > 0 ? []
+                    : ExecucoesDeWorkflow.Where(e => e.Workflow == Uri.UnescapeDataString(arquivo) && e.Head == sha).ToArray();
+                var lista = new JsonObject
+                {
+                    ["total_count"] = execucoes.Length,
+                    ["workflow_runs"] = new JsonArray(execucoes.Select(e => (JsonNode)new JsonObject
+                    {
+                        ["id"] = e.Id, ["head_sha"] = e.Head, ["head_branch"] = e.Branch, ["event"] = e.Evento, ["status"] = "queued"
+                    }).ToArray())
+                };
+                return Json(HttpStatusCode.OK, AdulterarExecucoes?.Invoke(lista) ?? lista);
+            }
+            case ("POST", ["actions", "workflows", var arquivo, "dispatches"]):
+            {
+                var workflow = Uri.UnescapeDataString(arquivo);
+                if (!Workflows.Contains(workflow)) return Json(HttpStatusCode.NotFound, new JsonObject { ["message"] = "Not Found" });
+                var referencia = JsonNode.Parse(corpo!)!["ref"]!.GetValue<string>();
+                AoDisparar?.Invoke();
+                if (ShaDaRef(referencia) is not { } head)
+                    return Json(HttpStatusCode.UnprocessableEntity, new JsonObject { ["message"] = "No ref found" });
+                ExecucoesDeWorkflow.Add(new(70000 + ExecucoesDeWorkflow.Count, workflow, head, referencia, "workflow_dispatch"));
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
             }
             default:
                 throw new InvalidOperationException($"Rota inesperada: {metodo} {caminho}");
@@ -288,6 +349,18 @@ internal sealed class GitHubSimulado : HttpMessageHandler
         ["pull_request"] = null
     };
 
+    // A PR lida pela API de Issues: o que a distingue aqui é performed_via_github_app, a App que a criou.
+    private static JsonObject PrComoIssueJson(PrSimulado pr) => new()
+    {
+        ["id"] = pr.Id + 1,
+        ["number"] = pr.Numero,
+        ["body"] = pr.Corpo,
+        ["state"] = pr.Estado == "merged" ? "closed" : pr.Estado,
+        ["user"] = new JsonObject { ["id"] = 77, ["login"] = "dante[bot]", ["type"] = "Bot" },
+        ["pull_request"] = new JsonObject { ["url"] = $"https://api.github.com/repos/dono/app/pulls/{pr.Numero}" },
+        ["performed_via_github_app"] = pr.App is { } app ? new JsonObject { ["id"] = app, ["slug"] = "dante" } : null
+    };
+
     private static JsonObject PrJson(PrSimulado pr) => new()
     {
         ["id"] = pr.Id,
@@ -296,6 +369,7 @@ internal sealed class GitHubSimulado : HttpMessageHandler
         ["merged_at"] = pr.Estado == "merged" ? "2026-11-29T10:00:00Z" : null,
         ["draft"] = false,
         ["title"] = "PR",
+        ["body"] = pr.Corpo,
         ["labels"] = new JsonArray(),
         ["user"] = new JsonObject { ["id"] = 77, ["login"] = "dante[bot]", ["type"] = "Bot" },
         ["updated_at"] = "2026-11-30T10:00:00Z",

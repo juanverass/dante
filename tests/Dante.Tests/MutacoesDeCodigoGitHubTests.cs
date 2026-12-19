@@ -21,7 +21,7 @@ namespace Dante.Tests;
 // depois de escrita sem resposta (sem repetição às cegas), 401/403/404/409/422/429/5xx, idempotência pelo estado relido e
 // pelo marcador da própria App, divergência de SHA (CAS), contenção de caminhos, concorrência e o push sem credencial no
 // argv, sem herança de ambiente e sem a configuração do repositório de trabalho.
-public sealed class MutacoesDeCodigoGitHubTests : IDisposable
+public sealed partial class MutacoesDeCodigoGitHubTests : IDisposable
 {
     internal static readonly ConexaoDeCodigo Conexao = new("dante", "secret://host/DANTE_GITHUB_APP_DANTE");
     internal static readonly RepositorioDeCodigo Repo = new("@app", "dono/app", GitHubSimulado.IdDoRepositorio, Conexao);
@@ -305,6 +305,93 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         Assert.Single(github.Escritas);
     }
 
+    // #417 (AD-132): só a PR com o marcador desta aprovação é efeito dela; o resultado gravado é o que prova autoria.
+    [Fact]
+    public async Task PullRequestCriadaPorOutraViaNaoEhEfeitoDestaAprovacao()
+    {
+        github.Refs["dante/codex/e1"] = Head;
+        var criada = Assert.IsType<DesfechoDaMutacaoDeCodigo.Aplicada>(await Adapter().ExecutarAsync(Pr()));
+        Assert.Equal(AberturaDePullRequest.ResultadoDaCriacao(500, "dante/codex/e1", "main"), criada.Detalhe);
+
+        // Outra via cria a PR da branch entre a conferência e a escrita: a nossa é recusada e a dela não vira efeito.
+        github.Refs["dante/codex/e2"] = Head;
+        github.Prs.Add(new GitHubSimulado.PrSimulado(41, 410, "dante/codex/e2", Head, "main", "open", "Closes #7"));
+        github.AtrasarPrs = 1;
+        Assert.Contains("criada por outra via", Recusa(await Adapter().ExecutarAsync(Pr("dante/codex/e2"))));
+
+        // Sem resposta, e a PR relida não tem o marcador: incerta, nunca aplicada.
+        github.Refs["dante/codex/e3"] = Head;
+        github.Prs.Add(new GitHubSimulado.PrSimulado(42, 420, "dante/codex/e3", Head, "main", "open", "Closes #7"));
+        github.AtrasarPrs = 1;
+        github.Falhar("POST", $"{GitHubSimulado.Repo}/pulls", HttpStatusCode.InternalServerError);
+        var incerta = Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr("dante/codex/e3")));
+        Assert.Contains("sem o marcador", incerta.EstadoObservado);
+
+        // A PR que já existia é reconhecida, mas como "já aberta", nunca com o resultado da criação.
+        var existente = Assert.IsType<DesfechoDaMutacaoDeCodigo.JaAplicada>(await Adapter().ExecutarAsync(Pr("dante/codex/e2")));
+        Assert.DoesNotContain("sem merge", existente.Detalhe);
+    }
+
+    // #417 (AD-132): o marcador no corpo é editável e pode ser copiado; só a prova do próprio GitHub torna a criação efeito desta
+    // aprovação. Outra via cria a PR da branch com o corpo pedido (marcador incluído) entre a conferência e a escrita.
+    [Fact]
+    public async Task MarcadorCopiadoNaPrDeOutraViaNuncaProvaACriacao()
+    {
+        void OutraViaCopia(int numero, string branch) => github.AoPedirPr = pedido =>
+        {
+            github.AoPedirPr = null;
+            github.Prs.Add(new GitHubSimulado.PrSimulado(numero, numero * 10L, branch, Head, "main", "open",
+                pedido["body"]!.GetValue<string>()));
+        };
+
+        // Recusa explícita do GitHub: decide antes do marcador, e a abertura é recusada.
+        github.Refs["dante/codex/e1"] = Head;
+        OutraViaCopia(41, "dante/codex/e1");
+        var recusa = Recusa(await Adapter().ExecutarAsync(Pr()));
+        Assert.Contains("criada por outra via", recusa);
+        Assert.Contains(autorizacao.Marcador, Assert.Single(github.Prs).Corpo);
+
+        // Resposta perdida: a PR relida tem o marcador, mas não foi criada pela App; fica incerta, nunca aplicada.
+        github.Refs["dante/codex/e2"] = Head;
+        OutraViaCopia(42, "dante/codex/e2");
+        github.Falhar("POST", $"{GitHubSimulado.Repo}/pulls", HttpStatusCode.BadGateway);
+        var incerta = Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr("dante/codex/e2")));
+        Assert.Contains("com o marcador desta aprovação", incerta.EstadoObservado);
+        Assert.Contains("não comprovada", incerta.EstadoObservado);
+
+        // Resposta perdida e a leitura da autoria falha: incerta também.
+        github.Refs["dante/codex/e3"] = Head;
+        github.Falhar("POST", $"{GitHubSimulado.Repo}/pulls", depoisDeAplicar: true);
+        github.Falhar("GET", $"{GitHubSimulado.Repo}/issues/", HttpStatusCode.InternalServerError, vezes: 100);
+        Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr("dante/codex/e3")));
+        Assert.Equal(3, github.Escritas.Count());
+    }
+
+    // #417 (AD-132): a resposta aceita prova a criação só quando aponta a PR relida (número e ID); sem corpo, vale a autoria da App.
+    [Fact]
+    public async Task RespostaDaCriacaoSoProvaQuandoApontaAPrRelida()
+    {
+        github.Refs["dante/codex/e1"] = Head;
+        github.AdulterarCriacaoDePr = pr => { pr["id"] = 999999; return pr; };
+        var divergente = Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr()));
+        Assert.Contains("não comprovada", divergente.EstadoObservado);
+
+        github.Refs["dante/codex/e2"] = Head;
+        github.AdulterarCriacaoDePr = _ => null;
+        var semCorpo = Assert.IsType<DesfechoDaMutacaoDeCodigo.Aplicada>(await Adapter().ExecutarAsync(Pr("dante/codex/e2")));
+        Assert.Equal(AberturaDePullRequest.ResultadoDaCriacao(501, "dante/codex/e2", "main"), semCorpo.Detalhe);
+        Assert.Contains(github.Requisicoes, r => r.Metodo == "GET" && r.Caminho.EndsWith("/issues/501", StringComparison.Ordinal));
+
+        // Sem corpo e a PR não é da App: incerta.
+        github.Refs["dante/codex/e3"] = Head;
+        github.AdulterarCriacaoDePr = pr =>
+        {
+            github.Prs[^1] = github.Prs[^1] with { App = null };
+            return null;
+        };
+        Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr("dante/codex/e3")));
+    }
+
     // #454 (AD-144): criada, mas a lista do GitHub ainda não a mostra. Só a leitura se repete.
     [Fact]
     public async Task PullRequestQueDemoraAAparecerEhRelidaSemCriarOutra()
@@ -418,10 +505,10 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         Assert.Empty(typeof(RotaDeEscrita).GetConstructors());
         Assert.All(typeof(IMutacoesDeCodigo).GetMethods(), m =>
             Assert.Equal([typeof(ComandoDeMutacaoDeCodigo), typeof(CancellationToken)], m.GetParameters().Select(p => p.ParameterType)));
-        // Comando abstrato com construtor fechado: só os cinco tipos do conjunto (o encaminhamento para revisão, #352).
+        // Comando abstrato com construtor fechado: só os seis tipos do conjunto (o encaminhamento para revisão, #352; o disparo do CI, #417).
         Assert.All(typeof(ComandoDeMutacaoDeCodigo).GetConstructors(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance),
             _ => Assert.Fail("Construtor público no comando base."));
-        Assert.Equal(5, typeof(ComandoDeMutacaoDeCodigo).Assembly.GetTypes().Count(t => t.BaseType == typeof(ComandoDeMutacaoDeCodigo)));
+        Assert.Equal(6, typeof(ComandoDeMutacaoDeCodigo).Assembly.GetTypes().Count(t => t.BaseType == typeof(ComandoDeMutacaoDeCodigo)));
         Assert.Throws<ArgumentException>(() => new ReivindicacaoDeIssue(Repo, autorizacao, 7, 7007, "status:in-progress",
             "status:done", "x", "main", GitHubSimulado.Base, 1, Politica));
         // Cada transição só pela própria ação: o claim não encaminha para revisão, e o encaminhamento não reivindica.
@@ -743,7 +830,7 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
             {
                 esperas.Add(espera);
                 return Task.CompletedTask;
-            });
+            }, disparos: disparosDoHost);
 
     private MutacoesDeCodigoGitHub Adapter(IConferenciaDeMutacaoAutorizada? conferencia) =>
         conferencia is null ? Adapter(semConferencia: true) : Adapter(conferencia, false);

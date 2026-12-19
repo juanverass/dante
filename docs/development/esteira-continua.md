@@ -86,7 +86,8 @@ Falha do host espera e se resolve sozinha; não reprova o resultado, não gasta 
 ## O que ainda é seu
 
 - Merge e atualização de PR atrasada em relação à `main`.
-- Disparar o CI em projeto com CI manual (o próprio D.A.N.T.E.), e depois `esteira-retomar`.
+- Disparar o CI em projeto com CI manual, e depois `esteira-retomar`, quando o host não declara o disparo ou a autorização não inclui
+  `github.disparar_ci`. Com os dois, a esteira dispara o CI do head publicado uma vez, se nenhum CI começou nele (#417).
 - CI vermelho depois da PR: a esteira para e mostra o motivo.
 - Issue escrita por outra pessoa: use o fluxo supervisionado.
 - Qualquer mudança de Issues, limite ou prazo: substitua a autorização. Política ou versão de grupo diferente só depois de terminar o que está em curso.

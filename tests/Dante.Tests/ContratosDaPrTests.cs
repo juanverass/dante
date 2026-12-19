@@ -11,7 +11,8 @@ using static Dante.Tests.FilaDuravelPostgreSqlTests;
 
 namespace Dante.Tests;
 
-// #473 (AD-151): as ações que a esteira precisa para cuidar da PR já aberta existem como contrato, e ninguém as executa ainda.
+// #473 (AD-151): as ações que a esteira precisa para cuidar da PR já aberta existem como contrato; só a que ganhou executor (o disparo
+// do CI, #417) é executada.
 public sealed class ContratosDaPrTests
 {
     private const string Canal = "telegram";
@@ -107,6 +108,13 @@ public sealed class ContratosDaPrTests
             pedido.Aprovar(Canal, Dono, pedido.Hash, DateTimeOffset.UtcNow);
             await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
             var resultado = await s.GetRequiredService<IConsumidorDeAcoesAprovadas>().ExecutarAsync(new(Canal, Dono), pedido.Id);
+            if (!CatalogoDeAcoes.SemConsumidor.Contains(acao))
+            {
+                // #417 (AD-132): o disparo do CI ganhou o executor do provedor de código; o contrato e o check do banco são os mesmos.
+                Assert.Contains(acao, CatalogoDeAcoes.DoProvedorDeCodigo);
+                Assert.NotEqual(ResultadoDaExecucaoDeAcao.SemExecutor, resultado!.Resultado);
+                continue;
+            }
             Assert.Equal(ResultadoDaExecucaoDeAcao.SemExecutor, resultado!.Resultado);
             Assert.Contains("não tem executor", Dante.Worker.Telegram.TelegramAprovacoesDeAcao.Execucao(resultado));
             Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE " +

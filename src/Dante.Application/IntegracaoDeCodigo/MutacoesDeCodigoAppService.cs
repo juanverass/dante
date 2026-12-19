@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Dante.Application.Execucoes;
+using Dante.Application.IntegracaoDeCi;
 using Dante.Application.SegurancaDoBrain;
 using Dante.Domain.Execucoes;
 
@@ -18,7 +19,8 @@ public sealed class MutacoesDeCodigoAppService(
     IRepositoriosDeCodigo repositorios,
     IProvedorDeCodigo provedor,
     IInspecaoDePublicacao inspecao,
-    IMutacoesDeCodigo mutacoes) : IMutacoesDeCodigoAppService
+    IMutacoesDeCodigo mutacoes,
+    IDisparosDeCi? disparos = null) : IMutacoesDeCodigoAppService
 {
     // O que cada ação faz no provedor, fixo no payload: mudar o alcance de uma ação é mudar o hash.
     public static IReadOnlyList<string> Capacidades(DefinicaoDeAcao acao) => acao.Nome switch
@@ -28,6 +30,7 @@ public sealed class MutacoesDeCodigoAppService(
         "github.abrir_pull_request" => ["github.pulls.criar"],
         "github.comentar_revisao" => ["github.pulls.comentar"],
         "github.encaminhar_para_revisao" => ["github.issues.comentar", "github.issues.labels"],
+        "github.disparar_ci" => ["github.actions.disparar"],
         _ => throw new ArgumentOutOfRangeException(nameof(acao), "Ação fora das mutações de código.")
     };
 
@@ -89,6 +92,14 @@ public sealed class MutacoesDeCodigoAppService(
             cancellationToken);
         return await PedirAsync(dono, execucao, CatalogoDeAcoes.EncaminharParaRevisao, repositorio, parametros,
             cancellationToken);
+    }
+
+    public async Task<PedidoDeAcaoDto> SolicitarDisparoDeCiAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias,
+        int pullRequest, CancellationToken cancellationToken = default)
+    {
+        var execucao = await ExecucaoDoDonoAsync(dono, idExecucao, cancellationToken);
+        var (repositorio, parametros) = await FatosDoDisparoAsync(alias, pullRequest, execucao, null, cancellationToken);
+        return await PedirAsync(dono, execucao, CatalogoDeAcoes.DispararCi, repositorio, parametros, cancellationToken);
     }
 
     public async Task<Guid?> LocalizarExecucaoAsync(ProprietarioDaExecucao dono, string codigo,
@@ -303,6 +314,72 @@ public sealed class MutacoesDeCodigoAppService(
         }));
     }
 
+    // O disparo do CI manual (#417, AD-132): o host declara o workflow e o começo da branch para este repositório; a PR está aberta e é
+    // do próprio repositório. O texto da PR não prova nada; o ledger desta execução prova, para o mesmo repositório, branch e head:
+    // - a publicação: aprovada e cumprida (Executada, ou Incerta com o efeito comprovado agora no provedor; efeito negativo ou leitura
+    //   inconclusiva não cumprem), no commit que é o head;
+    // - a autoria: a abertura Executada cujo resultado é o da criação desta PR (número e base), que o adapter só grava com a criação
+    //   comprovada pelo GitHub (resposta da criação apontando a PR, ou PR da própria App), nunca pelo marcador no corpo sozinho.
+    //   A PR que já existia ("Já aplicada"), de outra base, ou o resultado gravado antes da AD-132 não comprovam autoria.
+    // Um disparo por commit: outro pedido desta execução para o mesmo head, ainda vivo ou já cumprido, recusa. O head lido prende o pedido.
+    private async Task<(RepositorioDeCodigo, string)> FatosDoDisparoAsync(string alias, int pullRequest, Execucao execucao,
+        Guid? pedidoAtual, CancellationToken cancellationToken)
+    {
+        var (repositorio, _) = await RepositorioAsync(alias, cancellationToken);
+        var disparo = disparos?.Obter(repositorio.Alias) ??
+            throw new InvalidOperationException($"O host não declara disparo de CI para {repositorio.Alias}; nada foi pedido.");
+        var pr = await provedor.ObterPullRequestAsync(repositorio, CodigoValidator.ExigirNumero(pullRequest, nameof(pullRequest)),
+            cancellationToken);
+        if (!repositorio.Corresponde(pr.Repositorio) || pr.Repositorio.IdNoProvedor != repositorio.IdNoProvedor ||
+            pr.Numero != pullRequest)
+            throw new InvalidOperationException("O provedor devolveu uma PR de outro repositório; nada foi pedido.");
+        if (pr.Estado != EstadoDoPullRequestDeCodigo.Aberto || pr.DeFork)
+            throw new InvalidOperationException($"A PR #{pullRequest} não está aberta neste repositório; nada foi pedido.");
+        if (!disparo.Permite(pr.BranchDoHead))
+            throw new InvalidOperationException($"A branch da PR #{pullRequest} não é das que o host permite disparar; nada foi pedido.");
+        var idDoRepositorio = Numero(repositorio.IdNoProvedor!.Value);
+        var acoes = await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
+        bool DoRepositorio(AprovacaoDeAcao a) =>
+            a.Alvo == repositorio.Alias && PayloadDaAcao.Parametro(a.Payload, "repositorio_id") == idDoRepositorio;
+        bool NoHead(AprovacaoDeAcao a) => DoRepositorio(a) && PayloadDaAcao.Parametro(a.Payload, "branch") == pr.BranchDoHead &&
+                                          PayloadDaAcao.Parametro(a.Payload, "commit") == pr.ShaDoHead;
+
+        if (!await PublicadaPelaExecucaoAsync(acoes.Where(a => a.Acao == CatalogoDeAcoes.PublicarBranch.Nome && NoHead(a)),
+                cancellationToken))
+            throw new InvalidOperationException($"A PR #{pullRequest} não está no head que o D.A.N.T.E. publicou na execução " +
+                $"{execucao.Codigo}; nada foi pedido.");
+        var criacao = AberturaDePullRequest.ResultadoDaCriacao(pr.Numero, pr.BranchDoHead, pr.BranchDaBase);
+        if (!acoes.Any(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
+                NoHead(a) && PayloadDaAcao.Parametro(a.Payload, "base_branch") == pr.BranchDaBase &&
+                string.Equals(a.Resultado, criacao, StringComparison.Ordinal)))
+            throw new InvalidOperationException($"A PR #{pullRequest} não foi criada pelo D.A.N.T.E. na execução {execucao.Codigo} " +
+                "(autoria não comprovada); nada foi pedido.");
+        if (acoes.Any(a => a.Id != pedidoAtual && a.Acao == CatalogoDeAcoes.DispararCi.Nome && DoRepositorio(a) &&
+                PayloadDaAcao.Parametro(a.Payload, "head") == pr.ShaDoHead && a.Estado is EstadoDaAprovacaoDeAcao.Pendente or
+                    EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao or EstadoDaAprovacaoDeAcao.Executada or
+                    EstadoDaAprovacaoDeAcao.Incerto))
+            throw new InvalidOperationException($"O CI da PR #{pullRequest} já foi pedido no head {pr.ShaDoHead[..12]}; nada foi pedido.");
+        return (repositorio, Json(new Dictionary<string, string>
+        {
+            ["branch"] = pr.BranchDoHead,
+            ["head"] = pr.ShaDoHead,
+            ["pull_request"] = Numero(pr.Numero),
+            ["pull_request_id"] = Numero(pr.IdNoProvedor),
+            ["repositorio_id"] = idDoRepositorio,
+            ["workflow"] = disparo.Workflow
+        }));
+    }
+
+    // A publicação cumprida: Executada, ou Incerta cujo efeito (a branch remota no commit aprovado) o provedor comprova agora.
+    private async Task<bool> PublicadaPelaExecucaoAsync(IEnumerable<AprovacaoDeAcao> publicacoes, CancellationToken cancellationToken)
+    {
+        foreach (var publicacao in publicacoes)
+            if (publicacao.Estado == EstadoDaAprovacaoDeAcao.Executada ||
+                publicacao.Estado == EstadoDaAprovacaoDeAcao.Incerto && await EfeitoConfirmadoAsync(publicacao, cancellationToken) == true)
+                return true;
+        return false;
+    }
+
     // ---- remontagem ----
 
     // O payload com os fatos de agora. Os parâmetros de intenção (o texto da revisão, o título, a base da publicação, a
@@ -335,6 +412,8 @@ public sealed class MutacoesDeCodigoAppService(
         else if (ReferenceEquals(acao, CatalogoDeAcoes.EncaminharParaRevisao))
             fatos = await FatosDoEncaminhamentoAsync(alias, Inteiro("issue"), Inteiro("pull_request"), execucao,
                 cancellationToken);
+        else if (ReferenceEquals(acao, CatalogoDeAcoes.DispararCi))
+            fatos = await FatosDoDisparoAsync(alias, Inteiro("pull_request"), execucao, aprovacao.Id, cancellationToken);
         else throw new InvalidOperationException("Ação fora das mutações de código.");
 
         var payload = PayloadDaAcao.Montar(acao, execucao.Id, aprovacao.IdEtapa, fatos.Repositorio.Alias, Capacidades(acao),
