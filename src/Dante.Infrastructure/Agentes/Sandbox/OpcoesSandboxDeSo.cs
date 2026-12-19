@@ -122,6 +122,11 @@ public sealed class OpcoesSandboxDeSo
     // Cache de pacotes NuGet do host, montado só leitura quando o pedido pede a toolchain offline.
     public string? CacheNuGet { get; init; }
 
+    // Ferramentas de build por projeto (#463, AD-146), pelo alias com @: só a sessão de escrita daquele alias as recebe.
+    // Sem entrada para o alias, a sessão é a de sempre.
+    public IReadOnlyDictionary<string, FerramentasDoProjeto> Projetos { get; init; } =
+        new Dictionary<string, FerramentasDoProjeto>(StringComparer.Ordinal);
+
     // Home do usuário do host: nunca pode ser montada nem conter a raiz gravável inteira.
     public string HomeDoHost { get; init; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
@@ -152,7 +157,41 @@ public sealed class OpcoesSandboxDeSo
             ArgumentNullException.ThrowIfNull(perfil);
             perfil.Validar();
         }
+        foreach (var (alias, ferramentas) in Projetos)
+        {
+            ArgumentNullException.ThrowIfNull(ferramentas);
+            ferramentas.Validar(alias, HomeDoHost, RaizDoEstado, VisiveisAlemDe(alias));
+        }
     }
+
+    // O que outras montagens expõem a uma sessão do alias: os binds comuns a toda sessão (/usr, o /etc do host e o cache
+    // NuGet global, que continua como está) e as bases dos outros projetos. A base de um alias não pode se sobrepor a nada disso.
+    internal IEnumerable<string> VisiveisAlemDe(string alias) =>
+        new[] { "/usr" }.Concat(MontagemDoBubblewrap.EtcDoHost)
+            .Concat(CacheNuGet is null ? [] : [CacheNuGet])
+            .Concat(Projetos.Where(p => p.Key != alias).SelectMany(p => p.Value?.Montagens ?? []).Select(m => m?.Origem).OfType<string>());
+
+    // Primeira raiz ou diretório Git da sessão que contém a base de outro projeto, ou fica dentro dela, nos dois sentidos.
+    // Compara a origem declarada e o caminho real dela (um link no caminho da base de outro alias não a esconde). O alias
+    // da sessão fica de fora: a própria base é conferida pelas regras dela ao resolver as montagens.
+    internal (string Caminho, string Alias)? BaseDeOutroProjetoSobreposta(string? aliasDaSessao, IEnumerable<string> caminhosDaSessao)
+    {
+        var proprio = aliasDaSessao?.ToLowerInvariant();
+        var bases = Projetos.Where(p => p.Key != proprio)
+            .SelectMany(p => (p.Value?.Montagens ?? []).Select(m => m?.Origem).OfType<string>()
+                .SelectMany(origem => new[] { origem, CaminhosDoSandbox.CaminhoResolvido(origem) }).OfType<string>()
+                .Select(origem => (Origem: origem, Alias: p.Key)))
+            .ToArray();
+        foreach (var caminho in caminhosDaSessao)
+            foreach (var (origem, alias) in bases)
+                if (CaminhosDoSandbox.Contem(caminho, origem) || CaminhosDoSandbox.Contem(origem, caminho))
+                    return (caminho, alias);
+        return null;
+    }
+
+    // Ferramentas declaradas para o projeto da sessão; nulo quando o alias não tem seção.
+    internal FerramentasDoProjeto? FerramentasDe(string? alias) =>
+        alias is not null && Projetos.TryGetValue(alias.ToLowerInvariant(), out var ferramentas) ? ferramentas : null;
 
     private static void Absoluto(string? caminho, string nome)
     {
@@ -180,7 +219,7 @@ public sealed class OpcoesSandboxDeSo
 
     // Seção SandboxDeSo: RaizDoEstado, Bubblewrap, Python, CacheNuGet e Provedores:<Claude|Codex>:{Egress (lista
     // host:porta), Credencial, OrigemDaCredencial, MargemDaCredencialMinutos, PrazoMaximoMinutos, MemoriaMaximaMiB,
-    // TarefasMaximas}. O provider listado parte do perfil conhecido dele (Claude) e só o que estiver na seção muda; um
+    // TarefasMaximas} e Projetos:<alias sem @>:{Montagens (lista de Origem e Destino), Ambiente, Validacao}. O provider listado parte do perfil conhecido dele (Claude) e só o que estiver na seção muda; um
     // provider sem perfil conhecido precisa declarar NomeDoExecutavel. Valor inválido recusa a configuração inteira.
     public static OpcoesSandboxDeSo DaConfiguracao(IConfiguration secao, string homeDoHost)
     {
@@ -216,10 +255,40 @@ public sealed class OpcoesSandboxDeSo
             Python = secao["Python"] ?? "/usr/bin/python3",
             CacheNuGet = secao["CacheNuGet"],
             HomeDoHost = homeDoHost,
-            Provedores = provedores
+            Provedores = provedores,
+            Projetos = ProjetosDaConfiguracao(secao.GetSection("Projetos"))
         };
         opcoes.Validar();
         return opcoes;
+    }
+
+    private static Dictionary<string, FerramentasDoProjeto> ProjetosDaConfiguracao(IConfigurationSection secao)
+    {
+        var projetos = new Dictionary<string, FerramentasDoProjeto>(StringComparer.Ordinal);
+        foreach (var projeto in secao.GetChildren())
+        {
+            var alias = "@" + projeto.Key;
+            if (!FerramentasDoProjeto.AliasValido(alias))
+                throw new ArgumentException($"Alias inválido em SandboxDeSo:Projetos: {projeto.Key} (use o alias sem @, em minúsculas).");
+            SoChaves(projeto, alias, "Montagens", "Ambiente", "Validacao");
+            var montagens = projeto.GetSection("Montagens").GetChildren().Select(montagem =>
+            {
+                SoChaves(montagem, alias, "Origem", "Destino");
+                return new MontagemDoProjeto(montagem["Origem"] ?? "", montagem["Destino"] ?? "");
+            }).ToArray();
+            var ambiente = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var variavel in projeto.GetSection("Ambiente").GetChildren())
+                ambiente[variavel.Key] = variavel.Value
+                    ?? throw new ArgumentException($"Variável {variavel.Key} do projeto {alias} sem valor em SandboxDeSo:Projetos.");
+            projetos[alias] = new FerramentasDoProjeto { Montagens = montagens, Ambiente = ambiente, Validacao = projeto["Validacao"] ?? "" };
+        }
+        return projetos;
+    }
+
+    private static void SoChaves(IConfigurationSection secao, string alias, params string[] permitidas)
+    {
+        if (secao.GetChildren().FirstOrDefault(filho => !permitidas.Contains(filho.Key, StringComparer.Ordinal)) is { } desconhecida)
+            throw new ArgumentException($"Chave desconhecida em SandboxDeSo:Projetos do projeto {alias}: {desconhecida.Key}.");
     }
 
     private static long? Inteiro(IConfiguration secao, string chave) => secao[chave] is not { } valor ? null

@@ -127,7 +127,8 @@ public sealed class SessionRegistry(
                 request.RegisteredAgent?.EscritaConfinada == true,
                 request.RegisteredAgent?.CheckoutsDaEscrita,
                 request.RegisteredAgent?.LeituraConfinada == true,
-                request.RegisteredAgent?.LeituraIsolada == true),
+                request.RegisteredAgent?.LeituraIsolada == true,
+                request.RegisteredAgent?.EscritaConfinada == true ? request.Context.RepositoryAlias : null),
                 cancellationToken);
             entry.ReportedModel = started.Model;
             entry.Session.MarkStarted(started);

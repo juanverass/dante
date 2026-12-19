@@ -57,6 +57,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             (opcoes.EscritaConfinada, opcoes.LeituraConfinada, opcoes.Profile, opcoes.WorkingDirectory));
         Assert.Empty(opcoes.ToolServers ?? []);
         Assert.Equal([a.Primeiro], opcoes.ProjetosNaoConfiaveis);
+        // Ferramentas de build do sandbox (AD-146): só as do repositório principal da execução.
+        Assert.Equal("@first", opcoes.Projeto);
         // Sem o ambiente do Worker: o lançador fica só com a allowlist mínima.
         Assert.Empty(opcoes.EnvironmentVariables!);
         Assert.Contains("crie o endpoint de saúde", implementador.Calls.Single(c => c.StartsWith("turn:")));
@@ -69,6 +71,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Equal((true, false, AgentPermissionProfile.Plan, worktree),
             (leitura.LeituraConfinada, leitura.EscritaConfinada, leitura.Profile, leitura.WorkingDirectory));
         Assert.Equal([ServidorMcpDeCoordenacao.Nome], (leitura.ToolServers ?? []).Select(s => s.Name));
+        Assert.Null(leitura.Projeto);
         Assert.Empty(leitura.EnvironmentVariables!);
         Assert.Contains("saude.txt", revisor.Calls.Single(c => c.StartsWith("turn:")));
         var resposta = await EntregarAsync(revisor, "requer_correcoes", "falta o teste", ["adicione o teste do endpoint"]);

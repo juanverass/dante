@@ -73,10 +73,9 @@ public sealed record ConfiguracaoDaValidacao
         }
         foreach (var montagem in Montagens)
         {
-            Exigir(montagem is { Origem: not null, Destino: not null } && montagem.Destino.StartsWith("/base/", StringComparison.Ordinal) &&
-                Path.GetFullPath(montagem.Destino) == montagem.Destino, "o destino de uma montagem fica sob /base");
-            Exigir(Path.IsPathFullyQualified(montagem.Origem) && Path.GetFullPath(montagem.Origem).TrimEnd('/') == montagem.Origem &&
-                montagem.Origem.Count(c => c == '/') >= 2 && !CaminhosDoSandbox.Contem(montagem.Origem, homeDoHost),
+            Exigir(montagem is { Origem: not null, Destino: not null } && CaminhosDoSandbox.DestinoSobABase(montagem.Destino),
+                "o destino de uma montagem fica sob /base");
+            Exigir(CaminhosDoSandbox.OrigemPropria(montagem.Origem, homeDoHost),
                 "a origem de uma montagem precisa ser um diretório próprio, nunca a home ou um ancestral dela");
         }
         Exigir(Montagens.Select(m => m.Destino).Distinct().Count() == Montagens.Count, "montagens com destino repetido");
@@ -85,8 +84,9 @@ public sealed record ConfiguracaoDaValidacao
                 PoliticaDeAmbienteDosAgentes.BindingPermitido(nome, valor), $"variável {nome} não permitida");
     }
 
-    // As que o host fixa e as que mudariam o carregador ou o Git ficam de fora.
-    private static bool VariavelPermitida(string nome) =>
+    // As que o host fixa e as que mudariam o carregador ou o Git ficam de fora. A sessão de escrita aplica a mesma regra às
+    // variáveis do projeto (#463, AD-146), além das proibições do próprio sandbox.
+    internal static bool VariavelPermitida(string nome) =>
         System.Text.RegularExpressions.Regex.IsMatch(nome, "^[A-Za-z_][A-Za-z0-9_]{0,127}$") && !ValidacaoNoSandbox.Fixas.ContainsKey(nome) &&
         !nome.StartsWith("LD_", StringComparison.Ordinal) && !nome.StartsWith("GIT_", StringComparison.Ordinal);
 

@@ -29,7 +29,10 @@ public sealed record AgentSessionStartOptions(
     // runtime and an empty directory of its own; the granted tool servers reach it only through the per-session bridge,
     // each one interpreted by its own confined process (AgentToolServer.Confinado). A driver that cannot enforce it refuses
     // before starting a process, never opening the session unconfined.
-    bool LeituraIsolada = false);
+    bool LeituraIsolada = false,
+    // Alias of the main repository of a confined write step (#463, AD-146): the OS sandbox mounts only the build tools the
+    // host declared for this project, read-only under /base, and the driver tells the agent how to validate with them.
+    string? Projeto = null);
 
 // Upstream session id (Claude session_id, Codex thread.id) and the OS id of the process that serves it. Model is the
 // model the CLI reports for the session when it says so at start (Codex thread/start), even without a selection.

@@ -92,6 +92,14 @@ public sealed class ClaudeSessionDriver(
         if (options.LeituraConfinada)
             throw new AgentProtocolException(
                 "Revisão confinada via Claude está desabilitada: o fluxo atual do Claude CLI não tem sandbox de SO.");
+        // Build tools of the write step's project (#463, AD-146): the sandbox mounts them, and the prompt says where they are
+        // and which command validates the delivery. Without a section for the alias, nothing changes.
+        var projeto = options.EscritaConfinada ? options.Projeto : null;
+        if (projeto is not null && launcher.InstrucoesDoProjetoNoSandbox(AgentKind.Claude, projeto) is { } ferramentas)
+            options = options with
+            {
+                ContextInstructions = options.ContextInstructions is { } instrucoes ? instrucoes + "\n" + ferramentas : ferramentas
+            };
         var sessionId = Guid.NewGuid().ToString();
         var request = new AgentProcessRequest(
             AgentKind.Claude,
@@ -100,7 +108,7 @@ public sealed class ClaudeSessionDriver(
             options.IsGeneral,
             options.EnvironmentVariables,
             options.EscritaConfinada
-                ? new PedidoDeSandboxDeSo(ModoDoSandbox.Escrita, options.AdditionalDirectories ?? [])
+                ? new PedidoDeSandboxDeSo(ModoDoSandbox.Escrita, options.AdditionalDirectories ?? []) { Projeto = projeto }
                 : options.LeituraIsolada
                     ? new PedidoDeSandboxDeSo(ModoDoSandbox.LeituraIsolada)
                     {
