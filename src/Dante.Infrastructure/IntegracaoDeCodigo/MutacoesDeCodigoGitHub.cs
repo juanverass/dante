@@ -49,6 +49,9 @@ internal sealed class MutacoesDeCodigoGitHub(
         // Labels e comentário na Issue; a PR só é relida.
         OperacaoDeEscritaDeCodigo.EncaminharParaRevisao => new Dictionary<string, string>
             { ["issues"] = "write", ["metadata"] = "read", ["pull_requests"] = "read" },
+        // O push na branch da PR; a PR só é relida.
+        OperacaoDeEscritaDeCodigo.AtualizarBranch => new Dictionary<string, string>
+            { ["contents"] = "write", ["metadata"] = "read", ["pull_requests"] = "read" },
         _ => throw new ArgumentOutOfRangeException(nameof(operacao))
     };
 
@@ -81,6 +84,7 @@ internal sealed class MutacoesDeCodigoGitHub(
                 AberturaDePullRequest pr => await AbrirPullRequestAsync(acesso, pr, cancellationToken),
                 ComentarioDeRevisao revisao => await ComentarRevisaoAsync(acesso, revisao, cancellationToken),
                 EncaminhamentoParaRevisao encaminhamento => await EncaminharAsync(acesso, encaminhamento, cancellationToken),
+                AtualizacaoDeBranch atualizacao => await AtualizarAsync(acesso, atualizacao, cancellationToken),
                 _ => new DesfechoDaMutacaoDeCodigo.Recusada(null, "Operação de escrita desconhecida.")
             };
         }
@@ -103,6 +107,9 @@ internal sealed class MutacoesDeCodigoGitHub(
                     cancellationToken),
                 PublicacaoDeBranch push => $"Branch remota {push.Branch}: " +
                     (await ShaRemotoAsync(acesso, push.Branch, cancellationToken) ?? "ausente") + ".",
+                AtualizacaoDeBranch atualizacao => $"Branch remota {atualizacao.Branch}: " +
+                    (await ShaRemotoAsync(acesso, atualizacao.Branch, cancellationToken) ?? "ausente") +
+                    $" (head esperado {atualizacao.Head[..12]}, commit aprovado {atualizacao.Commit[..12]}).",
                 AberturaDePullRequest pr => await DescreverPullRequestsAsync(acesso, pr, cancellationToken),
                 ComentarioDeRevisao revisao => (await ComentarioExistenteAsync(acesso, revisao.PullRequest,
                     revisao.Autorizacao.Marcador, cancellationToken)) switch
@@ -123,11 +130,17 @@ internal sealed class MutacoesDeCodigoGitHub(
     public async Task<bool?> EfeitoConfirmadoAsync(ComandoDeMutacaoDeCodigo comando, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(comando);
-        if (comando is not PublicacaoDeBranch push) return false;
+        var (branch, commit) = comando switch
+        {
+            PublicacaoDeBranch push => (push.Branch, push.Commit),
+            AtualizacaoDeBranch atualizacao => (atualizacao.Branch, atualizacao.Commit),
+            _ => (null, null)
+        };
+        if (branch is null || commit is null) return false;
         try
         {
             var acesso = await AcessoDeLeituraAsync(comando.Repositorio, cancellationToken);
-            return await ShaRemotoAsync(acesso, push.Branch, cancellationToken) == push.Commit;
+            return await ShaRemotoAsync(acesso, branch, cancellationToken) == commit;
         }
         catch (Exception ex) when (ex is FalhaNoProvedorDeCodigoException or InvalidOperationException)
         {
@@ -145,12 +158,17 @@ internal sealed class MutacoesDeCodigoGitHub(
     }
 
     // Releitura depois de uma escrita que o GitHub aceitou: enquanto o efeito não aparece, lê de novo, com espera e limite.
-    private async Task<T?> RelerAsync<T>(Func<Task<T?>> ler, bool aceita, CancellationToken cancellationToken) where T : class
+    private Task<T?> RelerAsync<T>(Func<Task<T?>> ler, bool aceita, CancellationToken cancellationToken) where T : class =>
+        RelerAsync(ler, lido => lido is not null, aceita, cancellationToken);
+
+    // Idem, com o que conta como "o efeito apareceu" (o avanço de uma branch que já existia: enquanto ela mostra o head antigo).
+    private async Task<T?> RelerAsync<T>(Func<Task<T?>> ler, Func<T?, bool> apareceu, bool aceita,
+        CancellationToken cancellationToken) where T : class
     {
         var lido = await ler();
         foreach (var espera in aceita ? EsperasDaReleitura : [])
         {
-            if (lido is not null) break;
+            if (apareceu(lido)) break;
             await esperar(espera, cancellationToken);
             lido = await ler();
         }
@@ -362,7 +380,7 @@ internal sealed class MutacoesDeCodigoGitHub(
         try
         {
             depois = await RelerAsync(() => ShaRemotoAsync(acesso, push.Branch, cancellationToken),
-                resultado.Situacao == SituacaoDoPush.Enviado, cancellationToken);
+                PodeTerEfeito(resultado), cancellationToken);
         }
         catch (FalhaNoProvedorDeCodigoException)
         {
@@ -394,6 +412,108 @@ internal sealed class MutacoesDeCodigoGitHub(
             : throw MapeamentoDeCodigoDoGitHub.Inconsistente("O GitHub devolveu um SHA de branch inválido.");
     }
 
+    // ---- avanço da branch da PR (#416, AD-131) ----
+
+    // Ordem: a PR relida (mesmo ID, aberta, deste repositório, da branch do pedido); a branch remota no head esperado (no
+    // commit aprovado é o efeito desta aprovação; em qualquer outro, alguém mais escreveu nela e nada é enviado); a inspeção
+    // local de agora; o push sem --force, que o remoto só aceita em avanço direto; e a releitura, que decide o desfecho.
+    private async Task<DesfechoDaMutacaoDeCodigo> AtualizarAsync(Acesso acesso, AtualizacaoDeBranch atualizacao,
+        CancellationToken cancellationToken)
+    {
+        string? remoto;
+        try
+        {
+            var dados = await LerAsync(acesso, $"{acesso.Caminho}/pulls/{atualizacao.PullRequest}", cancellationToken) ??
+                throw new FalhaNoProvedorDeCodigoException(MotivoDaFalhaDeCodigo.NaoEncontrado, "A PR não existe mais neste repositório.");
+            var pr = MapeamentoDeCodigoDoGitHub.PullRequest(acesso.Repositorio, atualizacao.PullRequest, dados);
+            if (pr.IdNoProvedor != atualizacao.IdDoPullRequest)
+                return Recusada("A PR relida não é a do pedido (ID); nada foi enviado.");
+            if (pr.Estado != EstadoDoPullRequestDeCodigo.Aberto || pr.DeFork)
+                return Recusada($"A PR #{atualizacao.PullRequest} não está aberta neste repositório; nada foi enviado.");
+            if (pr.BranchDoHead != atualizacao.Branch || pr.BranchDaBase != atualizacao.BranchDaBase)
+                return Recusada($"A PR #{atualizacao.PullRequest} não é mais da branch {atualizacao.Branch} para " +
+                                $"{atualizacao.BranchDaBase}; nada foi enviado.");
+            remoto = await ShaRemotoAsync(acesso, atualizacao.Branch, cancellationToken);
+            if (remoto == atualizacao.Commit)
+                return new DesfechoDaMutacaoDeCodigo.JaAplicada($"Branch {atualizacao.Branch} já está em {atualizacao.Commit[..12]}.");
+            if (remoto is null)
+                return Recusada($"A branch {atualizacao.Branch} não existe mais no GitHub; nada foi enviado.");
+            if (remoto != atualizacao.Head || pr.ShaDoHead != atualizacao.Head)
+                return Recusada(OutroCommit(atualizacao, remoto != atualizacao.Head ? remoto : pr.ShaDoHead));
+        }
+        catch (FalhaNoProvedorDeCodigoException ex)
+        {
+            return new DesfechoDaMutacaoDeCodigo.Recusada(ex.Motivo, ex.Message);
+        }
+
+        // A inspeção de agora, imediatamente antes do push: o mesmo commit sobre o mesmo head, a mesma base e a mesma contenção.
+        InspecaoDeAtualizacaoDto inspecao;
+        try
+        {
+            inspecao = await publicacao.InspecionarAtualizacaoAsync(acesso.Repositorio, atualizacao.Branch, atualizacao.Base,
+                atualizacao.Head, cancellationToken);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Recusada($"A branch local não pôde ser inspecionada ({ex.Message}); nada foi enviado.");
+        }
+        if (inspecao.Violacao is { } violacao) return Recusada($"Avanço recusado: {violacao}. Nada foi enviado.");
+        if (inspecao.Commit != atualizacao.Commit || inspecao.Commits != atualizacao.Commits ||
+            inspecao.Arquivos != atualizacao.Arquivos)
+            return Recusada($"A branch local mudou depois da aprovação (agora {inspecao.Commit[..12]}); nada foi enviado.");
+
+        ResultadoDoPush resultado;
+        try
+        {
+            // O head esperado vai no próprio push: o remoto só troca a ref se ela ainda estiver nele (removida, recuada a um
+            // ancestral ou movida entre a releitura e o push, nada muda). O avanço continua direto, sem --force.
+            resultado = await publicacao.EmpurrarAsync(acesso.Repositorio, atualizacao.Branch, atualizacao.Commit, acesso.Token,
+                cancellationToken, esperado: atualizacao.Head);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Recusada($"O push não pôde ser iniciado ({ex.Message}); nada foi enviado.");
+        }
+
+        // Sem resposta conclusiva do push, o desfecho é o estado relido; o push nunca é repetido. Enviado ou sem resposta, a
+        // releitura espera (limitada) enquanto a branch ainda mostra o head antigo: o push pode ter sido aplicado e o GitHub
+        // ainda não mostrá-lo.
+        string? depois;
+        try
+        {
+            depois = await RelerAsync(() => ShaRemotoAsync(acesso, atualizacao.Branch, cancellationToken),
+                lido => lido != atualizacao.Head, PodeTerEfeito(resultado), cancellationToken);
+        }
+        catch (FalhaNoProvedorDeCodigoException)
+        {
+            return new DesfechoDaMutacaoDeCodigo.Incerta("O push foi tentado, mas a branch remota não pôde ser relida.",
+                $"Push: {resultado.Situacao}.");
+        }
+        if (depois == atualizacao.Commit)
+            return resultado.Situacao == SituacaoDoPush.JaAtualizado
+                ? new DesfechoDaMutacaoDeCodigo.JaAplicada($"Branch {atualizacao.Branch} já estava em {atualizacao.Commit[..12]}.")
+                : new DesfechoDaMutacaoDeCodigo.Aplicada($"Branch {atualizacao.Branch} avançada de {atualizacao.Head[..12]} para " +
+                                                         $"{atualizacao.Commit[..12]}, sem --force.");
+        // Só a rejeição confirmada prova que o push não teve efeito. Sem ela, o head antigo depois das releituras ainda pode ser
+        // atraso do GitHub: fica Incerta, e EfeitoConfirmadoAsync confere depois, sem outro push.
+        if (resultado.Situacao == SituacaoDoPush.Rejeitado)
+            return Recusada(depois == atualizacao.Head
+                ? $"O push não teve efeito: o GitHub o rejeitou ({resultado.Detalhe})."
+                : OutroCommit(atualizacao, depois) + $" O GitHub rejeitou o push ({resultado.Detalhe}).");
+        return new DesfechoDaMutacaoDeCodigo.Incerta("A branch da PR não ficou no commit aprovado.",
+            $"Branch remota {atualizacao.Branch}: {depois ?? "ausente"}; push: {resultado.Situacao}.");
+    }
+
+    // O push aceito ou sem resposta (que pode ter sido aplicado): a releitura espera o efeito aparecer. Rejeitado ou já
+    // atualizado, o primeiro estado lido basta.
+    private static bool PodeTerEfeito(ResultadoDoPush resultado) =>
+        resultado.Situacao is SituacaoDoPush.Enviado or SituacaoDoPush.Inconclusivo;
+
+    // Um commit que o D.A.N.T.E. não publicou na branch da PR: a correção para, e a decisão volta ao dono.
+    private static string OutroCommit(AtualizacaoDeBranch atualizacao, string? atual) =>
+        $"A PR #{atualizacao.PullRequest} tem commit que o D.A.N.T.E. não publicou (branch {atualizacao.Branch} em " +
+        $"{atual?[..12] ?? "ausente"}, esperado {atualizacao.Head[..12]}); nada foi enviado, e a correção fica com o dono.";
+
     // ---- pull request ----
 
     private async Task<DesfechoDaMutacaoDeCodigo> AbrirPullRequestAsync(Acesso acesso, AberturaDePullRequest pr,
@@ -423,7 +543,7 @@ internal sealed class MutacoesDeCodigoGitHub(
             ["body"] = pr.Corpo + "\n\n" + pr.Autorizacao.Marcador,
             ["draft"] = false,
             ["maintainer_can_modify"] = false
-        }, cancellationToken);
+        }, cancellationToken, lerResposta: true);
 
         PullRequestDeCodigoDto? criada;
         try
@@ -435,13 +555,55 @@ internal sealed class MutacoesDeCodigoGitHub(
             return new DesfechoDaMutacaoDeCodigo.Incerta("A PR foi pedida, mas as PRs da branch não puderam ser relidas.",
                 criacao.Sucesso ? "O GitHub respondeu à criação." : null);
         }
-        if (criada is { Estado: EstadoDoPullRequestDeCodigo.Aberto } && criada.ShaDoHead == pr.Commit)
-            return new DesfechoDaMutacaoDeCodigo.Aplicada($"PR #{criada.Numero} aberta de {pr.Branch} para {pr.BranchDaBase}, sem merge.");
-        if (criada is null && !criacao.Sucesso)
-            return new DesfechoDaMutacaoDeCodigo.Recusada(criacao.Motivo,
-                $"A PR não foi criada, conferido na releitura ({criacao.Mensagem}).");
-        return new DesfechoDaMutacaoDeCodigo.Incerta("A PR da branch não ficou como a aprovada.",
-            criada is null ? "Nenhuma PR da branch." : $"PR #{criada.Numero} ({criada.Estado}, head {criada.ShaDoHead[..12]}).");
+        // Recusa definitiva do GitHub: a nossa criação não aconteceu, seja qual for a PR da branch (#416). Nada no corpo de
+        // uma PR de outra pessoa, nem o marcador copiado, transforma a recusa em prova de abertura.
+        if (!criacao.Sucesso && criacao.Definitiva)
+            return new DesfechoDaMutacaoDeCodigo.Recusada(criacao.Motivo, criada is null
+                ? $"A PR não foi criada, conferido na releitura ({criacao.Mensagem})."
+                : $"A PR #{criada.Numero} da branch {pr.Branch} não foi criada por esta aprovação; nada foi criado ({criacao.Mensagem}).");
+        if (criada is not { Estado: EstadoDoPullRequestDeCodigo.Aberto } || criada.ShaDoHead != pr.Commit)
+            return new DesfechoDaMutacaoDeCodigo.Incerta("A PR da branch não ficou como a aprovada.",
+                criada is null ? "Nenhuma PR da branch." : $"PR #{criada.Numero} ({criada.Estado}, head {criada.ShaDoHead[..12]}).");
+        // Só a evidência do provedor prova a criação desta aprovação (#416): a resposta da nossa escrita com o número e o ID
+        // da PR relida, ou, sem ela, a PR relida declarada criada por esta App e com o marcador desta aprovação. Se essa
+        // leitura falha depois de uma escrita aceita ou sem resposta, a incerteza fica: nem prova, nem "nada foi criado".
+        bool? nossa;
+        if (criacao.Sucesso && criacao.Dados is { } dados && Criada(dados) is { } resposta)
+            nossa = resposta == (criada.Numero, criada.IdNoProvedor) ? true : null;
+        else
+        {
+            try
+            {
+                nossa = await CriadaPorEstaAprovacaoAsync(acesso, criada.Numero, pr.Autorizacao.Marcador, cancellationToken);
+            }
+            catch (FalhaNoProvedorDeCodigoException)
+            {
+                nossa = null;
+            }
+        }
+        return nossa switch
+        {
+            true => new DesfechoDaMutacaoDeCodigo.Aplicada(ProvaDaAbertura.Criada(criada.Numero, pr.Branch, pr.BranchDaBase)),
+            // A PR relida é de outra autoria; como o GitHub não abre duas PRs da mesma branch para a mesma base, a nossa
+            // escrita sem resposta não criou outra.
+            false when !criacao.Sucesso => new DesfechoDaMutacaoDeCodigo.Recusada(criacao.Motivo,
+                $"A PR #{criada.Numero} da branch {pr.Branch} não foi criada por esta aprovação; nada foi criado ({criacao.Mensagem})."),
+            _ => new DesfechoDaMutacaoDeCodigo.Incerta("A criação da PR não pôde ser provada pelo GitHub.",
+                $"PR #{criada.Numero} da branch {pr.Branch}; criação: {criacao.Mensagem}.")
+        };
+    }
+
+    // Número e ID da PR na resposta da criação; nulo se a resposta não os traz legíveis.
+    private static (int Numero, long Id)? Criada(JsonElement dados)
+    {
+        try
+        {
+            return MapeamentoDeCodigoDoGitHub.PullRequestCriada(dados);
+        }
+        catch (FalhaNoProvedorDeCodigoException)
+        {
+            return null;
+        }
     }
 
     // A PR da branch de origem no próprio repositório para a base pedida, se houver. Mais de uma é incoerente.
@@ -459,6 +621,27 @@ internal sealed class MutacoesDeCodigoGitHub(
         return daBranch.Length <= 1
             ? daBranch.SingleOrDefault()
             : throw MapeamentoDeCodigoDoGitHub.Inconsistente("Há mais de uma PR da branch; nada foi criado.");
+    }
+
+    // A autoria da PR relida, pela proveniência que o GitHub declara (#416): verdadeiro se foi criada por esta App e traz o
+    // marcador desta aprovação; falso só com prova de outra autoria (outra App, ou uma pessoa sem App); nulo quando a prova
+    // é insuficiente: proveniência ausente ou inválida, ou esta App sem o marcador (o corpo é editável e o marcador pode ter
+    // sido removido). Nulo nunca vira "nada foi criado". Falha de leitura sobe ao chamador.
+    private async Task<bool?> CriadaPorEstaAprovacaoAsync(Acesso acesso, int numero, string marcador,
+        CancellationToken cancellationToken)
+    {
+        var dados = await LerAsync(acesso, $"{acesso.Caminho}/issues/{numero.ToString(CultureInfo.InvariantCulture)}",
+            cancellationToken) ?? throw MapeamentoDeCodigoDoGitHub.Inconsistente("A PR relida não pôde ser lida como Issue.");
+        var (lido, ehPr, corpo, proveniencia, app) = MapeamentoDeCodigoDoGitHub.ProvenienciaDaPullRequest(dados);
+        if (lido != numero || !ehPr)
+            throw MapeamentoDeCodigoDoGitHub.Inconsistente("O GitHub devolveu outro item no lugar da PR relida.");
+        return proveniencia switch
+        {
+            ProvenienciaDoEvento.ViaGitHubApp when app == acesso.Conexao.AppId =>
+                corpo.Contains(marcador, StringComparison.Ordinal) ? true : null,
+            ProvenienciaDoEvento.ViaGitHubApp or ProvenienciaDoEvento.Direta => false,
+            _ => null
+        };
     }
 
     private async Task<string> DescreverPullRequestsAsync(Acesso acesso, AberturaDePullRequest pr, CancellationToken cancellationToken) =>
@@ -633,10 +816,12 @@ internal sealed class MutacoesDeCodigoGitHub(
 
     // Uma escrita, uma vez, sem seguir redirect. Definitiva: o GitHub respondeu (2xx ou 4xx); a não conclusiva (tempo
     // limite, rede, 5xx) pode ou não ter tido efeito, e quem chama relê. 404 num DELETE de label é a label já ausente.
-    internal sealed record RespostaDaEscrita(bool Sucesso, bool Definitiva, MotivoDaFalhaDeCodigo? Motivo, string Mensagem);
+    // Dados: o corpo de uma resposta 2xx, quando pedido (a criação da PR); nulo se ilegível.
+    internal sealed record RespostaDaEscrita(bool Sucesso, bool Definitiva, MotivoDaFalhaDeCodigo? Motivo, string Mensagem,
+        JsonElement? Dados = null);
 
     private async Task<RespostaDaEscrita> EscreverAsync(Acesso acesso, RotaDeEscrita rota, object? corpo,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool lerResposta = false)
     {
         using var prazo = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         prazo.CancelAfter(tempoLimiteDaEscrita);
@@ -651,6 +836,19 @@ internal sealed class MutacoesDeCodigoGitHub(
         {
             using var resposta = await http.SendAsync(requisicao, HttpCompletionOption.ResponseHeadersRead, prazo.Token);
             var codigo = (int)resposta.StatusCode;
+            if (lerResposta && codigo is >= 200 and < 300)
+            {
+                JsonElement? dados;
+                try
+                {
+                    dados = await LerJsonAsync(resposta, prazo.Token);
+                }
+                catch (FalhaNoProvedorDeCodigoException)
+                {
+                    dados = null;
+                }
+                return new(true, true, null, "aceita", dados);
+            }
             return codigo switch
             {
                 >= 200 and < 300 => new(true, true, null, "aceita"),

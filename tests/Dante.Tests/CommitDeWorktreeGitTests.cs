@@ -60,6 +60,51 @@ public sealed class CommitDeWorktreeGitTests : IDisposable
         Assert.Equal("", RepositorioGitDeTeste.Git(repo.Caminho, "for-each-ref", "refs/remotes"));
     }
 
+    // #416 (AD-131): a entrega incremental. O artefato revisado no gate é lido contra a base da worktree (como a revisão o
+    // mostra), e o commit novo vai sobre o último entregue: um commit, filho dele, com exatamente o conteúdo revisado.
+    [Fact]
+    public async Task EntregaIncrementalCommitaORevisadoSobreOAnteriorComOHashContraABaseDaWorktree()
+    {
+        var (repo, w, gerenciador) = await PrepararAsync();
+        File.WriteAllText(Path.Combine(w.Caminho, "codigo.txt"), "primeira\n");
+        var primeiro = (await gerenciador.ResumirAlteracoesAsync(w, 0)).Hash;
+        var anterior = Assert.IsType<DesfechoDoCommitDto.Commitado>(await gerenciador.CommitarAsync(w,
+            new CommitDoArtefatoDto(w.ShaBase, primeiro, Autor, "primeira", w.ShaBase))).Sha;
+
+        // A revisão: o hash que o gate aprova é o da worktree inteira contra a base, e é o que a entrega lê.
+        File.WriteAllText(Path.Combine(w.Caminho, "codigo.txt"), "revisada\n");
+        File.WriteAllText(Path.Combine(w.Caminho, "novo.txt"), "novo\n");
+        var revisado = (await gerenciador.ResumirAlteracoesAsync(w, 0)).Hash;
+        var lido = await gerenciador.LerArtefatoAsync(w);
+        Assert.Equal((anterior, revisado, false), (lido.Head, lido.Hash, lido.Vazio));
+
+        // Conteúdo além do revisado: o hash contra a base muda, e nada é gravado.
+        File.WriteAllText(Path.Combine(w.Caminho, "alheio.txt"), "fora da revisão\n");
+        var estado = Estado(w);
+        Assert.Contains("mudou depois da aprovação", Assert.IsType<DesfechoDoCommitDto.SemEfeito>(await gerenciador.CommitarAsync(w,
+            new CommitDoArtefatoDto(anterior, revisado, Autor, "revisada", w.ShaBase))).Motivo);
+        Assert.Equal((anterior, estado), (RepositorioGitDeTeste.Git(w.Caminho, "rev-parse", "HEAD"), Estado(w)));
+        File.Delete(Path.Combine(w.Caminho, "alheio.txt"));
+        // A referência do hash só pode ser a base da worktree; o hash contra o pai (só o delta) não é o revisado.
+        Assert.Contains("fora da forma", Assert.IsType<DesfechoDoCommitDto.SemEfeito>(await gerenciador.CommitarAsync(w,
+            new CommitDoArtefatoDto(anterior, revisado, Autor, "revisada", anterior))).Motivo);
+        Assert.Contains("mudou depois da aprovação", Assert.IsType<DesfechoDoCommitDto.SemEfeito>(await gerenciador.CommitarAsync(w,
+            new CommitDoArtefatoDto(anterior, revisado, Autor, "revisada"))).Motivo);
+        Assert.Equal(anterior, RepositorioGitDeTeste.Git(w.Caminho, "rev-parse", "HEAD"));
+
+        var novo = Assert.IsType<DesfechoDoCommitDto.Commitado>(await gerenciador.CommitarAsync(w,
+            new CommitDoArtefatoDto(anterior, revisado, Autor, "revisada", w.ShaBase))).Sha;
+        Assert.Equal(anterior, RepositorioGitDeTeste.Git(w.Caminho, "rev-parse", "HEAD^1"));
+        Assert.Equal(novo, RepositorioGitDeTeste.Git(repo.Caminho, "rev-parse", $"refs/heads/{w.Branch}"));
+        Assert.Equal("2", RepositorioGitDeTeste.Git(w.Caminho, "rev-list", "--count", $"{w.ShaBase}..HEAD"));
+        Assert.Equal("revisada", RepositorioGitDeTeste.Git(w.Caminho, "show", "HEAD:codigo.txt"));
+        Assert.Equal("", Estado(w));
+        // A mesma entrega de novo: a branch já não está no pai aprovado, e nada muda.
+        Assert.Contains("base aprovada", Assert.IsType<DesfechoDoCommitDto.SemEfeito>(await gerenciador.CommitarAsync(w,
+            new CommitDoArtefatoDto(anterior, revisado, Autor, "revisada", w.ShaBase))).Motivo);
+        Assert.Equal(novo, RepositorioGitDeTeste.Git(w.Caminho, "rev-parse", "HEAD"));
+    }
+
     [Fact]
     public async Task HashAdulteradoBaseDiferenteEIdentidadeInvalidaNaoTocamEmNada()
     {

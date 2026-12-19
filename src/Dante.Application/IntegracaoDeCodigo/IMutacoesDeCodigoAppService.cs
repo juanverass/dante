@@ -33,6 +33,12 @@ public interface IMutacoesDeCodigoAppService
     Task<PedidoDeAcaoDto> SolicitarEncaminhamentoParaRevisaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias,
         int issue, int pullRequest, CancellationToken cancellationToken = default);
 
+    // Avanço direto da branch dante/… da PR que o D.A.N.T.E. abriu nesta execução (#416, AD-131): do último commit que ele
+    // publicou nela (pelo ledger) para o commit da branch local, que descende dele, sem --force. Commit que o D.A.N.T.E. não
+    // publicou na PR recusa o pedido e deixa a decisão com o dono.
+    Task<PedidoDeAcaoDto> SolicitarAtualizacaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias, int issue,
+        int pullRequest, string branch, CancellationToken cancellationToken = default);
+
     // A execução do dono pelo código (E…), para quem pede por comando. Nulo se não existe ou é de outro dono.
     Task<Guid?> LocalizarExecucaoAsync(ProprietarioDaExecucao dono, string codigo,
         CancellationToken cancellationToken = default);

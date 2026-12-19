@@ -41,9 +41,12 @@ public sealed record OpcoesDaEntrega(AutorDoCommit? Autor = null, string? Proble
 // não há alteração. Lido sem que nenhum processo Git leia os arquivos da worktree (nenhum filtro de conteúdo roda).
 public sealed record ArtefatoDaWorktreeDto(string Head, string Hash, bool Vazio);
 
-// O que o commit grava, exatamente como aprovado: a base (HEAD esperado da worktree), o hash do artefato, o autor e a
-// mensagem.
-public sealed record CommitDoArtefatoDto(string Base, string HashDoArtefato, AutorDoCommit Autor, string Mensagem);
+// O que o commit grava, exatamente como aprovado: a base (HEAD esperado da worktree, pai do commit novo), o hash do
+// artefato, o autor e a mensagem. Referencia: o commit contra o qual o hash do artefato é calculado, sempre a base da
+// worktree (é contra ela que o gate revisa o artefato). Na primeira entrega coincide com a base; na incremental (#416), o
+// pai é o último commit entregue e publicado, e o hash continua contra a base da worktree. Nula: contra a base.
+public sealed record CommitDoArtefatoDto(string Base, string HashDoArtefato, AutorDoCommit Autor, string Mensagem,
+    string? Referencia = null);
 
 // Desfecho do commit dito pelo Git fechado. Commitado: exatamente um commit novo sobre a base, com a árvore conferida.
 // SemEfeito: nenhum commit, e o index e a branch não foram tocados. Incerto: pode haver commit ou estado parcial; o estado

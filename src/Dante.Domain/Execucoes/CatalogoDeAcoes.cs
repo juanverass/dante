@@ -285,14 +285,14 @@ public static class CatalogoDeAcoes
         EnviarMensagem, ExecutarConector, EscreverPlanilha
     ];
 
-    // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352).
+    // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352; o avanço da branch da PR, #416).
     public static IReadOnlyList<DefinicaoDeAcao> DoProvedorDeCodigo { get; } =
-        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao];
+        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, AtualizarBranch];
 
-    // Só contrato (#473, AD-151; #407, AD-113): ninguém as executa até a Issue do consumidor tirá-las daqui (as do GitHub para
-    // DoProvedorDeCodigo).
+    // Só contrato (#473, AD-151; #407, AD-113): ninguém as executa até a Issue do consumidor tirá-las daqui (a do GitHub para
+    // DoProvedorDeCodigo; o avanço da branch passou com a #416, AD-131).
     public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } =
-        [DispararCi, AtualizarBranch, EnviarMensagem, ExecutarConector, EscreverPlanilha];
+        [DispararCi, EnviarMensagem, ExecutarConector, EscreverPlanilha];
 
     // As ações da plataforma (#407, AD-113), fora do provedor de código.
     public static IReadOnlyList<DefinicaoDeAcao> DaPlataforma { get; } = [EnviarMensagem, ExecutarConector, EscreverPlanilha];

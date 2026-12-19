@@ -56,8 +56,20 @@ public sealed class AprovacaoDeAcaoDominioTests
         Assert.All(CatalogoDeAcoes.Todas.Where(a => a.Nome.StartsWith(CatalogoDeAcoes.PrefixoDoCoordenacao, StringComparison.Ordinal)),
             a => Assert.False(a.ExigeAprovacao(modoExigeAprovacao: true)));
         // #350: as mutações do provedor de código entram protegidas, todas EfeitoExterno e Sempre, sem autorização prévia.
-        Assert.Equal([CatalogoDeAcoes.EntregarArtefatoDoRoteiro, .. CatalogoDeAcoes.DoProvedorDeCodigo, .. CatalogoDeAcoes.SemConsumidor],
-            CatalogoDeAcoes.Protegidas);
+        // A ordem de Protegidas é a do check do banco (mudá-la pede migration): a sequência exata, com o disparo do CI antes
+        // do avanço da branch. A #416 só moveu o avanço para DoProvedorDeCodigo; a ordem protegida não muda.
+        Assert.Equal([
+            CatalogoDeAcoes.EntregarArtefatoDoRoteiro, CatalogoDeAcoes.ReivindicarIssue, CatalogoDeAcoes.PublicarBranch,
+            CatalogoDeAcoes.AbrirPullRequest, CatalogoDeAcoes.ComentarRevisao, CatalogoDeAcoes.EncaminharParaRevisao,
+            CatalogoDeAcoes.DispararCi, CatalogoDeAcoes.AtualizarBranch,
+            // As da plataforma (#407, AD-113), acrescentadas no fim pela migration AcoesDaPlataforma.
+            CatalogoDeAcoes.EnviarMensagem, CatalogoDeAcoes.ExecutarConector, CatalogoDeAcoes.EscreverPlanilha
+        ], CatalogoDeAcoes.Protegidas);
+        Assert.Equal([
+            CatalogoDeAcoes.ReivindicarIssue, CatalogoDeAcoes.PublicarBranch, CatalogoDeAcoes.AbrirPullRequest,
+            CatalogoDeAcoes.ComentarRevisao, CatalogoDeAcoes.EncaminharParaRevisao, CatalogoDeAcoes.AtualizarBranch
+        ], CatalogoDeAcoes.DoProvedorDeCodigo);
+        Assert.Equal([CatalogoDeAcoes.DispararCi], CatalogoDeAcoes.SemConsumidor.Except(CatalogoDeAcoes.DaPlataforma));
         Assert.Empty(CatalogoDeAcoes.DoProvedorDeCodigo.Intersect(CatalogoDeAcoes.SemConsumidor));
         Assert.DoesNotContain(CatalogoDeAcoes.Todas, a => a.Nome.Contains("merge") || a.Nome.Contains("mesclar"));
         // #407 (AD-113): as ações da plataforma também ficam sem consumidor, mas sem repositório alvo e fora do GitHub.

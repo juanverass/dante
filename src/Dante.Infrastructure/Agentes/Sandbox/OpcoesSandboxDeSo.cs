@@ -62,7 +62,10 @@ public sealed record LimitesDoSandbox(TimeSpan PrazoMaximo, long MemoriaMaximaBy
         "MemorySwapMax=0",
         "TasksMax=" + TarefasMaximas.ToString(CultureInfo.InvariantCulture),
         // Scope morto por prazo ou memória termina "failed"; sem isto ficaria carregado no manager.
-        "CollectMode=inactive-or-failed"
+        "CollectMode=inactive-or-failed",
+        // Estouro de memória mata só o processo que o kernel escolheu, em geral o build ou o teste: com o padrão do systemd (stop), a
+        // sessão inteira morreria e o agente nunca saberia a causa (#487, AD-156). O limite é o mesmo.
+        "OOMPolicy=continue"
     ];
 }
 

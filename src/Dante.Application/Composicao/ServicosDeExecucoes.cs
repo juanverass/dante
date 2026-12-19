@@ -59,7 +59,9 @@ internal static class ServicosDeExecucoes
         // Entrega do artefato aprovado do roteiro (#311, PR 3), primeiro consumidor do gateway: depende do Git fechado
         // (ICommitDeWorktree) composto com a fila e da identidade configurada pelo host (OpcoesDaEntrega).
         services.TryAddScoped<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>(provider =>
-            ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.EntregaDoArtefatoAppService>(provider));
+            ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.EntregaDoArtefatoAppService>(provider,
+                // Só para conferir um push incerto (#416): resolvido quando há um.
+                () => provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>()));
         // Consumidor confiável das ações aprovadas (#352): despacha a aprovada do dono ao consumidor da ação dela (a
         // entrega ou as mutações de código), que remonta, confere e executa pelo gateway. Cada consumidor só é resolvido
         // quando a ação é dele.

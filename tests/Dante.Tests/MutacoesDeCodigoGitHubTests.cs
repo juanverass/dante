@@ -305,6 +305,146 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         Assert.Single(github.Escritas);
     }
 
+    // #416 (AD-131): Aplicada (a prova de que o D.A.N.T.E. criou a PR, com o número dela) só com evidência do provedor: a
+    // resposta da criação com o número e o ID da PR relida, ou a PR relida declarada criada por esta App com o marcador desta
+    // aprovação. Resposta perdida depois da criação continua Aplicada; uma PR que outra pessoa abriu da mesma branch no
+    // intervalo (a criação então falha) não vira abertura do D.A.N.T.E., nem com o marcador copiado no corpo.
+    [Fact]
+    public async Task SoAPrComOMarcadorDestaAprovacaoProvaACriacao()
+    {
+        github.Refs["dante/codex/e1"] = Head;
+        github.Falhar("POST", $"{GitHubSimulado.Repo}/pulls", depoisDeAplicar: true);
+        var criada = Assert.IsType<DesfechoDaMutacaoDeCodigo.Aplicada>(await Adapter().ExecutarAsync(Pr()));
+        Assert.Equal(ProvaDaAbertura.Criada(500, "dante/codex/e1", "main"), criada.Detalhe);
+        Assert.Contains(autorizacao.Marcador, github.Prs[0].Corpo);
+        Assert.Single(github.Escritas);
+
+        github.Refs["dante/codex/e2"] = Head;
+        // A conferência antes da criação ainda não vê a PR que uma pessoa acabou de abrir; a criação é recusada pelo GitHub.
+        github.AtrasarPrs = 1;
+        github.Prs.Add(new GitHubSimulado.PrSimulado(700, 7000, "dante/codex/e2", Head, "main", "open", "Aberta à mão."));
+        var escritas = github.Escritas.Count();
+        var recusa = Recusa(await Adapter().ExecutarAsync(Pr("dante/codex/e2")));
+        Assert.Contains("A PR #700 da branch dante/codex/e2 não foi criada por esta aprovação", recusa);
+        Assert.Equal(escritas + 1, github.Escritas.Count());
+        Assert.Equal(2, github.Prs.Count);
+
+        // A mesma PR já aberta antes do pedido: "já aplicada", que não é prova de criação.
+        var ja = Assert.IsType<DesfechoDaMutacaoDeCodigo.JaAplicada>(await Adapter().ExecutarAsync(Pr("dante/codex/e2")));
+        Assert.DoesNotContain("aberta de dante/codex/e2 para", ja.Detalhe);
+    }
+
+    // #416 (AD-131): o marcador desta aprovação copiado no corpo de uma PR manual não prova a criação, com a criação
+    // recusada pelo GitHub ou sem resposta. Nada além do único POST é escrito.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MarcadorCopiadoNumaPrDeOutraAutoriaNaoProvaACriacao(bool recusadaPeloGitHub)
+    {
+        github.Refs["dante/codex/e2"] = Head;
+        github.AtrasarPrs = 1;
+        github.Prs.Add(new GitHubSimulado.PrSimulado(700, 7000, "dante/codex/e2", Head, "main", "open",
+            "Aberta à mão.\n\n" + autorizacao.Marcador));
+        if (recusadaPeloGitHub) github.Falhar("POST", $"{GitHubSimulado.Repo}/pulls", HttpStatusCode.UnprocessableEntity);
+        else github.Falhar("POST", $"{GitHubSimulado.Repo}/pulls");
+
+        var recusa = Recusa(await Adapter().ExecutarAsync(Pr("dante/codex/e2")));
+        Assert.Contains("A PR #700 da branch dante/codex/e2 não foi criada por esta aprovação", recusa);
+        Assert.Single(github.Escritas);
+        Assert.Single(github.Prs);
+    }
+
+    // #416 (AD-131): a PR criada com a resposta perdida aparece na lista, mas a leitura da prova falha. Não há prova de
+    // criação nem "nada foi criado": fica incerta, com um único POST.
+    [Fact]
+    public async Task CriacaoSemRespostaComProvaIlegivelFicaIncerta()
+    {
+        github.Refs["dante/codex/e1"] = Head;
+        github.Falhar("POST", $"{GitHubSimulado.Repo}/pulls", depoisDeAplicar: true);
+        github.Falhar("GET", $"{GitHubSimulado.Repo}/issues/500", HttpStatusCode.InternalServerError, vezes: 5);
+        var incerta = Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr()));
+        Assert.DoesNotContain(ProvaDaAbertura.Criada(500, "dante/codex/e1", "main"), incerta.Mensagem + incerta.EstadoObservado);
+        Assert.Single(github.Escritas);
+        Assert.Single(github.Prs);
+    }
+
+    // #416 (AD-131): uma PR da mesma App sem o marcador desta aprovação (de outra aprovação, ou com o marcador removido do
+    // corpo editável) não prova a criação, mas também não prova outra autoria: depois do POST sem resposta, fica incerta,
+    // sem prova de criação e sem "nada foi criado", com um único POST.
+    [Fact]
+    public async Task PrDaMesmaAppSemOMarcadorDestaAprovacaoFicaIncerta()
+    {
+        github.Refs["dante/codex/e2"] = Head;
+        github.AtrasarPrs = 1;
+        github.Prs.Add(new GitHubSimulado.PrSimulado(700, 7000, "dante/codex/e2", Head, "main", "open", "Outra aprovação.",
+            GitHubSimulado.AppId));
+        github.Falhar("POST", $"{GitHubSimulado.Repo}/pulls");
+        var incerta = Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr("dante/codex/e2")));
+        Assert.DoesNotContain("nada foi criado", incerta.Mensagem + incerta.EstadoObservado);
+        Assert.DoesNotContain(ProvaDaAbertura.Criada(700, "dante/codex/e2", "main"), incerta.Mensagem + incerta.EstadoObservado);
+        Assert.Single(github.Escritas);
+    }
+
+    // #416 (AD-131): POST aplicado sem resposta e a PR relida com a proveniência ausente, inválida ou incompleta. Prova
+    // insuficiente não é autoria alheia: fica incerta, sem prova de criação, sem "nada foi criado" e com um único POST,
+    // mesmo com o marcador desta aprovação no corpo.
+    [Theory]
+    [InlineData("ausente")]
+    [InlineData("texto")]
+    [InlineData("numero")]
+    [InlineData("objeto_sem_id")]
+    [InlineData("id_texto")]
+    [InlineData("id_zero")]
+    [InlineData("nulo_sem_autor")]
+    [InlineData("nulo_autor_bot")]
+    [InlineData("nulo_autor_sem_tipo")]
+    public async Task ProvenienciaInsuficienteDepoisDaCriacaoSemRespostaFicaIncerta(string forma)
+    {
+        github.Refs["dante/codex/e1"] = Head;
+        github.Falhar("POST", $"{GitHubSimulado.Repo}/pulls", depoisDeAplicar: true);
+        github.AjustarPrComoIssue = issue =>
+        {
+            switch (forma)
+            {
+                case "ausente": issue.Remove("performed_via_github_app"); break;
+                case "texto": issue["performed_via_github_app"] = "dante"; break;
+                case "numero": issue["performed_via_github_app"] = GitHubSimulado.AppId; break;
+                case "objeto_sem_id": issue["performed_via_github_app"] = new JsonObject { ["slug"] = "dante" }; break;
+                case "id_texto": issue["performed_via_github_app"] = new JsonObject { ["id"] = "1" }; break;
+                case "id_zero": issue["performed_via_github_app"] = new JsonObject { ["id"] = 0 }; break;
+                case "nulo_sem_autor": issue["performed_via_github_app"] = null; issue.Remove("user"); break;
+                case "nulo_autor_bot": issue["performed_via_github_app"] = null; break;
+                case "nulo_autor_sem_tipo":
+                    issue["performed_via_github_app"] = null;
+                    issue["user"] = new JsonObject { ["id"] = 5, ["login"] = "pessoa" };
+                    break;
+            }
+        };
+        var incerta = Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Pr()));
+        Assert.DoesNotContain("nada foi criado", incerta.Mensagem + incerta.EstadoObservado);
+        Assert.DoesNotContain(ProvaDaAbertura.Criada(500, "dante/codex/e1", "main"), incerta.Mensagem + incerta.EstadoObservado);
+        Assert.Contains(autorizacao.Marcador, github.Prs[0].Corpo);
+        Assert.Single(github.Escritas);
+        Assert.Single(github.Prs);
+    }
+
+    // #416 (AD-131): só a prova positiva de outra autoria recusa a criação sem resposta: outra App declarada, ou nenhuma App
+    // declarada explicitamente com o autor uma conta de pessoa. Um único POST.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OutraAutoriaProvadaRecusaACriacaoSemResposta(bool outraApp)
+    {
+        github.Refs["dante/codex/e2"] = Head;
+        github.AtrasarPrs = 1;
+        github.Prs.Add(new GitHubSimulado.PrSimulado(700, 7000, "dante/codex/e2", Head, "main", "open",
+            "Aberta por outro.\n\n" + autorizacao.Marcador, outraApp ? GitHubSimulado.AppId + 1 : null));
+        github.Falhar("POST", $"{GitHubSimulado.Repo}/pulls");
+        Assert.Contains("A PR #700 da branch dante/codex/e2 não foi criada por esta aprovação",
+            Recusa(await Adapter().ExecutarAsync(Pr("dante/codex/e2"))));
+        Assert.Single(github.Escritas);
+    }
+
     // #454 (AD-144): criada, mas a lista do GitHub ainda não a mostra. Só a leitura se repete.
     [Fact]
     public async Task PullRequestQueDemoraAAparecerEhRelidaSemCriarOutra()
@@ -418,10 +558,11 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         Assert.Empty(typeof(RotaDeEscrita).GetConstructors());
         Assert.All(typeof(IMutacoesDeCodigo).GetMethods(), m =>
             Assert.Equal([typeof(ComandoDeMutacaoDeCodigo), typeof(CancellationToken)], m.GetParameters().Select(p => p.ParameterType)));
-        // Comando abstrato com construtor fechado: só os cinco tipos do conjunto (o encaminhamento para revisão, #352).
+        // Comando abstrato com construtor fechado: só os seis tipos do conjunto (o encaminhamento para revisão, #352; o avanço
+        // da branch da PR, #416).
         Assert.All(typeof(ComandoDeMutacaoDeCodigo).GetConstructors(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance),
             _ => Assert.Fail("Construtor público no comando base."));
-        Assert.Equal(5, typeof(ComandoDeMutacaoDeCodigo).Assembly.GetTypes().Count(t => t.BaseType == typeof(ComandoDeMutacaoDeCodigo)));
+        Assert.Equal(6, typeof(ComandoDeMutacaoDeCodigo).Assembly.GetTypes().Count(t => t.BaseType == typeof(ComandoDeMutacaoDeCodigo)));
         Assert.Throws<ArgumentException>(() => new ReivindicacaoDeIssue(Repo, autorizacao, 7, 7007, "status:in-progress",
             "status:done", "x", "main", GitHubSimulado.Base, 1, Politica));
         // Cada transição só pela própria ação: o claim não encaminha para revisão, e o encaminhamento não reivindica.
