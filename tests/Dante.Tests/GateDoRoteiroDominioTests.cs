@@ -177,7 +177,7 @@ public sealed class GateDoRoteiroDominioTests
         Assert.False(reserva.Ativa);
     }
 
-    private static Execucao Execucao(TipoDeExecucao tipo, Guid? agente = null, Guid? grupo = null) =>
+    internal static Execucao Execucao(TipoDeExecucao tipo, Guid? agente = null, Guid? grupo = null) =>
         new(1, tipo, "telegram", 7, "{}", "x", Agora, agente, grupo);
 
     private static (PedidoDeAprovacao Pedido, EtapaDaExecucao Etapa) Pedido()

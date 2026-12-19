@@ -66,7 +66,10 @@ public sealed class ComposicaoDaOrquestracaoTests
         Assert.Equal(new LimitesDeRecuperacao(0, 0), ligada.BuildServiceProvider().GetRequiredService<LimitesDeRecuperacao>());
         Assert.Equal(new LimitesDeRecuperacao(3, 2), Compor(("Orquestracao:Esteira:RodadasAdicionais", "3"),
             ("Orquestracao:Esteira:RetomadasDeEscrita", "2")).BuildServiceProvider().GetRequiredService<LimitesDeRecuperacao>());
-        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RodadasAdicionais", "6")));
+        Assert.Equal(10, Compor(("Orquestracao:Esteira:RodadasAdicionais", "10")).BuildServiceProvider()
+            .GetRequiredService<LimitesDeRecuperacao>().RodadasAdicionais);
+        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RodadasAdicionais", "11")));
+        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RetomadasDeEscrita", "6")));
         Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RetomadasDeEscrita", "-1")));
         Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddWorker(new ConfigurationBuilder()
             .AddInMemoryCollection([KeyValuePair.Create<string, string?>("Orquestracao:Esteira:Habilitada", "true")]).Build()));

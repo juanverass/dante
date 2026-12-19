@@ -48,7 +48,7 @@ Desligada por padrão. Com os limites no host, a esteira continua sozinha, na me
 
 | Causa | Limite por execução |
 | --- | --- |
-| Rodadas de correção esgotadas, com o revisor ainda pedindo correções | `Orquestracao__Esteira__RodadasAdicionais` (0 a 5) |
+| Rodadas de correção esgotadas, com o revisor ainda pedindo correções | `Orquestracao__Esteira__RodadasAdicionais` (0 a 10) |
 | Sessão de escrita encerrada antes do fim (prazo, reinício, credencial curta) | `Orquestracao__Esteira__RetomadasDeEscrita` (0 a 5) |
 
 Veredito "bloqueado", conteúdo alterado depois da revisão, erro desconhecido e limite atingido continuam chamando você. Execução parada

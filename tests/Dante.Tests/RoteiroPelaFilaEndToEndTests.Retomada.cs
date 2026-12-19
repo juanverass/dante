@@ -33,6 +33,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         var adicional = await e.EscreverAsync("turn:Rodada de correção 2", "abc\n");
         Assert.Equal(primeiro.StartOptions!.WorkingDirectory, adicional.StartOptions!.WorkingDirectory);
         Assert.Contains("falta c", adicional.Calls.Single(c => c.StartsWith("turn:")));
+        // O corretor vê também o que as rodadas anteriores pediram (#471).
+        Assert.Contains("\"itens\":[\"falta b\"]", adicional.Calls.Single(c => c.StartsWith("turn:")));
         // A rodada adicional não aprova nada: o revisor pode pedir outra, e o limite já foi usado.
         await e.RevisarAsync("requer_correcoes", "falta d");
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
@@ -43,6 +45,10 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.ReiniciarAsync();
         await e.ServicoAsync(s => s.RetomarAsync(DonoDaEsteira, codigo));
         await e.EscreverAsync("turn:Rodada de correção 3", "abcd\n");
+        await e.AteAsync(() => e.Revisando().Length == 1);
+        var ultima = e.Revisando().Single().Calls.Single(c => c.StartsWith("turn:"));
+        Assert.Contains(Dante.Worker.Execucoes.ExecutorDeRoteirosDaFila.CriterioDaRevisao, ultima);
+        Assert.All(new[] { "falta b", "falta c", "falta d" }, item => Assert.Contains($"\"itens\":[\"{item}\"]", ultima));
         await e.RevisarAsync("aprovado", "ok");
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
         e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
