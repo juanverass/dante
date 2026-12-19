@@ -32,7 +32,6 @@ internal static class ClienteDaSupervisao
         recusar <uuid>
         executar <uuid>
         ci <@repo> <pr> <sha-esperado>
-        ci-diagnostico <@repo> <pr>
         autorizacao-propor <@repo> <grupos> <paralelismo> <max-issues> <dias> <ações|todas> [issues]
         autorizacao-substituir <uuid-em-vigor> <grupos> <paralelismo> <max-issues> <dias> <ações|todas> <issues, n:refazer>
         autorizacao-confirmar <uuid> <hash>
@@ -41,6 +40,7 @@ internal static class ClienteDaSupervisao
         esteira
         esteira-retomar <E…>
         projetos
+        ci-diagnostico <@repo> <pr>
         grupos
         grupo-criar '<json>' | grupo-ativar <nome> <versão> <hash> | grupo-desativar | grupo-reativar <nome>
         agentes
