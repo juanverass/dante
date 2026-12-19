@@ -13,7 +13,8 @@ namespace Dante.Worker.Telegram;
 public sealed class TelegramCi(IServiceScopeFactory escopos, ILogger<TelegramCi> logger)
 {
     internal const string Uso = "Uso: /ci [@alias] <número do PR>, por exemplo /ci @exemplo 12. Também dá para perguntar: " +
-        "como está o CI do PR 12 do @exemplo?";
+        "como está o CI do PR 12 do @exemplo? Para saber por que falhou: /ci diagnostico [@alias] <número>, ou " +
+        "por que o CI do PR 12 falhou?";
     internal const string Indisponivel = "Consulta de CI não está disponível neste Worker.";
     // A consulta roda no fluxo das mensagens: um provedor lento não segura o bot além disso.
     internal static readonly TimeSpan TempoMaximo = TimeSpan.FromSeconds(45);
@@ -29,8 +30,14 @@ public sealed class TelegramCi(IServiceScopeFactory escopos, ILogger<TelegramCi>
         @"(?:\s+(?:ja\s+)?(?:passou|terminou|falhou|rodou))?\s*[?!.]*$",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100));
 
+    // Pergunta natural pela causa (#239), na mesma gramática fechada.
+    private static readonly Regex NaturalDoDiagnostico = new(
+        @"^(?:por\s*que|porque)\s+(?:o\s+)?(?:ci|checks?|pipeline)\s+(?:d[oa]|n[oa])\s+(?:pr|pull\s+request)\s*#?(?<n>\d{1,9})" +
+        @"(?:\s+(?:d[oa]|n[oa]|de|em)\s+(?<alias>@[a-z][a-z0-9_]*))?\s+(?:falhou|quebrou|esta\s+falhando|esta\s+vermelho)\s*[?!.]*$",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100));
+
     // Numero nulo: era /ci, mas sem um número de PR válido (responde o uso).
-    internal sealed record Pedido(int? Numero, string? Alias);
+    internal sealed record Pedido(int? Numero, string? Alias, bool Diagnostico = false);
 
     // Null quando o texto não é um pedido de CI.
     internal static Pedido? Interpretar(string texto)
@@ -42,22 +49,25 @@ public sealed class TelegramCi(IServiceScopeFactory escopos, ILogger<TelegramCi>
         {
             string? alias = null;
             int? numero = null;
-            foreach (var parte in (separador < 0 ? "" : texto[(separador + 1)..])
-                         .Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            var partes = (separador < 0 ? "" : texto[(separador + 1)..]).Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            var diagnostico = partes is [var primeira, ..] && ResolvedorDeIntencaoDoBrain.Normalizar(primeira) is "diagnostico" or "diagnosticar";
+            foreach (var parte in diagnostico ? partes[1..] : partes)
             {
                 if (parte.StartsWith('@') && alias is null) alias = parte;
                 else if (numero is null && Numero(parte.TrimStart('#')) is { } lido) numero = lido;
                 else return new Pedido(null, null);
             }
-            return numero is null ? new Pedido(null, null) : new Pedido(numero, alias);
+            return numero is null ? new Pedido(null, null) : new Pedido(numero, alias, diagnostico);
         }
         if (texto.StartsWith('/') || texto.Length > 200) return null;
 
         var normalizado = Regex.Replace(ResolvedorDeIntencaoDoBrain.Normalizar(texto), @"\s+", " ",
             RegexOptions.None, TimeSpan.FromMilliseconds(100));
         var encontrado = Natural.Match(normalizado);
+        var diagnosticar = !encontrado.Success;
+        if (diagnosticar) encontrado = NaturalDoDiagnostico.Match(normalizado);
         return encontrado.Success && Numero(encontrado.Groups["n"].Value) is { } n
-            ? new Pedido(n, encontrado.Groups["alias"].Success ? encontrado.Groups["alias"].Value : null)
+            ? new Pedido(n, encontrado.Groups["alias"].Success ? encontrado.Groups["alias"].Value : null, diagnosticar)
             : null;
     }
 
@@ -70,9 +80,12 @@ public sealed class TelegramCi(IServiceScopeFactory escopos, ILogger<TelegramCi>
         try
         {
             using var escopo = escopos.CreateScope();
+            var entrada = new PedidoDeCiDoPullRequestDto(idDoUsuario, numero, pedido.Alias, aliasDaSessao);
+            if (pedido.Diagnostico)
+                return FormatarDiagnostico(await escopo.ServiceProvider.GetRequiredService<IDiagnosticoDeCiAppService>()
+                    .DiagnosticarPullRequestAsync(entrada, prazo.Token));
             var situacao = await escopo.ServiceProvider.GetRequiredService<IAcompanhamentoDeCiAppService>()
-                .ConsultarPullRequestAsync(new PedidoDeCiDoPullRequestDto(idDoUsuario, numero, pedido.Alias, aliasDaSessao),
-                    prazo.Token);
+                .ConsultarPullRequestAsync(entrada, prazo.Token);
             return Formatar(situacao);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -156,6 +169,62 @@ public sealed class TelegramCi(IServiceScopeFactory escopos, ILogger<TelegramCi>
         texto.Append($"\nPR: {pr.UrlOficial}");
         return texto.ToString();
     }
+
+    // Causa e ação são do D.A.N.T.E.; o que veio do log aparece citado, depois de sanitizado.
+    internal static string FormatarDiagnostico(DiagnosticoDeCiDto diagnostico)
+    {
+        var numero = diagnostico.Situacao.NumeroDoPr;
+        switch (diagnostico.Estado)
+        {
+            case EstadoDoDiagnosticoDeCi.Indisponivel when diagnostico.Situacao.Check?.Estado is EstadoDoCheckDeCi.Falha or EstadoDoCheckDeCi.Expirado:
+                return Formatar(diagnostico.Situacao) + "\nNão é possível classificar a falha com o que o provedor mostrou agora.";
+            case EstadoDoDiagnosticoDeCi.Indisponivel or EstadoDoDiagnosticoDeCi.SemFalha or EstadoDoDiagnosticoDeCi.EmAndamento:
+                return Formatar(diagnostico.Situacao);
+            case EstadoDoDiagnosticoDeCi.CommitMudou:
+                return $"O PR #{numero} recebeu um commit novo durante a leitura; o diagnóstico do anterior foi descartado. Pergunte de novo.";
+        }
+        var texto = new StringBuilder($"Diagnóstico do CI do PR #{numero} de {diagnostico.Situacao.Alias}, commit {diagnostico.ShaDoHead![..7]}");
+        foreach (var job in diagnostico.Jobs)
+        {
+            texto.Append($"\n\n• {job.NomeDoJob}: {job.Causa}\n   confiança {Confianca(job.Confianca)}; sugestão: {Acao(job.Acao)}");
+            if (job.Limitacao is { } limitacao) texto.Append($"\n   limite: {limitacao}");
+            foreach (var evidencia in job.Falha.Evidencias) texto.Append($"\n   evidência: {evidencia.Descricao}");
+            var execucao = job.Falha.Execucao;
+            texto.Append($"\n   execução {execucao.IdDaExecucao}, tentativa {execucao.Tentativa} — {job.UrlOficial}");
+        }
+        if (diagnostico.JobsNaoLidos > 0) texto.Append($"\n\n… e mais {diagnostico.JobsNaoLidos} job(s) com falha, não lidos.");
+        if (diagnostico.Anteriores.Count > 0)
+            texto.Append("\n\nAntes: " + string.Join("; ", diagnostico.Anteriores.Select(a =>
+                $"{a.Sha[..7]} ({string.Join(", ", a.Categorias.Distinct().Select(Categoria))})")) + ". São de leituras anteriores e não valem para o commit atual.");
+        return texto.Append("\n\nNada foi alterado nem reexecutado.").ToString();
+    }
+
+    private static string Confianca(ConfiancaDoDiagnosticoDeCi confianca) => confianca switch
+    {
+        ConfiancaDoDiagnosticoDeCi.Alta => "alta",
+        ConfiancaDoDiagnosticoDeCi.Media => "média",
+        _ => "baixa"
+    };
+
+    private static string Acao(AcaoSugeridaParaCi acao) => acao switch
+    {
+        AcaoSugeridaParaCi.Corrigir => "corrigir o código",
+        AcaoSugeridaParaCi.Revalidar => "rodar o CI de novo, sem mudar o código",
+        AcaoSugeridaParaCi.VerificarHost => "verificar o runner (disco, memória, serviço ligado)",
+        AcaoSugeridaParaCi.VerificarConta => "verificar a cobrança e os limites da conta no provedor",
+        _ => "abrir o log e investigar"
+    };
+
+    private static string Categoria(CategoriaDaFalhaDeCi categoria) => categoria switch
+    {
+        CategoriaDaFalhaDeCi.ErroNoCodigoOuTeste => "código ou teste",
+        CategoriaDaFalhaDeCi.RunnerIndisponivel => "runner",
+        CategoriaDaFalhaDeCi.LimiteDeMinutosOuCobranca => "cobrança",
+        CategoriaDaFalhaDeCi.LogsInacessiveis => "sem log",
+        CategoriaDaFalhaDeCi.Infraestrutura => "infraestrutura",
+        CategoriaDaFalhaDeCi.LimiteDeRecursos => "recursos",
+        _ => "sem causa conhecida"
+    };
 
     private static string Resumo(CheckAgregadoDeCiDto check, TimeSpan? repetirApos)
     {

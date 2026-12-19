@@ -288,6 +288,9 @@ public sealed class AcompanhamentoDeCiTests
         public Task<ExecucaoDeCiDto> ObterExecucaoAsync(IdentidadeDaExecucaoDeCi execucao,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
+        public Task<IReadOnlyList<string>?> ObterAnotacoesDoJobAsync(IdentidadeDoJobDeCi job,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
         public Task<LogDeJobDeCiDto> ObterLogDoJobAsync(IdentidadeDoJobDeCi job, int limiteEmBytes,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }

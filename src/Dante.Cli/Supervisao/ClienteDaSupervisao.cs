@@ -42,6 +42,7 @@ internal static class ClienteDaSupervisao
         esteira
         esteira-retomar <E…>
         projetos
+        ci-diagnostico <@repo> <pr>
         grupos
         grupo-criar '<json>' | grupo-ativar <nome> <versão> <hash> | grupo-desativar | grupo-reativar <nome>
         agentes
