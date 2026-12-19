@@ -87,13 +87,15 @@ public sealed class SandboxDeSoTests : IDisposable
         Assert.Throws<ArgumentException>(() => (claude with { Limites = new LimitesDoSandbox(TimeSpan.FromHours(1), 1L << 30, 4) }).Validar());
         Assert.Throws<ArgumentException>(() => (claude with { OrigemDaCredencial = null }).Validar());
         Assert.Throws<ArgumentException>(() => (claude with { NomeDoExecutavel = "../claude" }).Validar());
-        Assert.Equal(["RuntimeMaxSec=3600s", "MemoryMax=8589934592", "MemorySwapMax=0", "TasksMax=1024", "CollectMode=inactive-or-failed"],
+        Assert.Equal(["RuntimeMaxSec=3600s", "MemoryMax=8589934592", "MemorySwapMax=0", "TasksMax=1024", "CollectMode=inactive-or-failed",
+                "OOMPolicy=continue"],
             LimitesDoSandbox.Padrao.PropriedadesDoScope());
         Assert.All(LimitesDoSandbox.Padrao.PropriedadesDoScope(), propriedade => Assert.True(ContencaoSystemd.PropriedadeValida(propriedade)));
     }
 
     [Theory]
     [InlineData("KillMode=none")]
+    [InlineData("OOMPolicy=kill")]
     [InlineData("MemoryMax=8G; rm -rf /")]
     [InlineData("TasksMax=infinity")]
     [InlineData("RuntimeMaxSec=${HOME}")]
