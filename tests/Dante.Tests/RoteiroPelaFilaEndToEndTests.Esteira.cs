@@ -157,13 +157,16 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
 
         public Ambiente A { get; private set; } = null!;
         public GitHubSimulado GitHub { get; } = new();
-        public CotasFalsas Cotas { get; } = new();
+        public CotasFalsas Cotas { get; }
         public CiFalso Ci { get; } = new();
         public ValidacaoDeclarada Validacao { get; } = new();
         public EsteiraContinua Servico { get; private set; } = null!;
         public string Ponta { get; private set; } = "";
         public IEnumerable<string> Implementados => A.Drivers.Created.Where(d => d.Calls.Any(c => c.StartsWith("turn:Tarefa do grupo")))
             .Select(d => Path.GetFileName(d.StartOptions!.WorkingDirectory));
+
+        // A cota é lida no relógio do ledger: fixá-lo adiante não a torna velha.
+        public EsteiraDeTeste() => Cotas = new(Ledger);
 
         // Lidos a cada escopo, como numa troca de configuração com reinício.
         public LimitesDeRecuperacao Limites { get; set; } = new();

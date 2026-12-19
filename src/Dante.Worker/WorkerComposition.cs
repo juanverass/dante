@@ -102,6 +102,7 @@ internal static class WorkerComposition
         {
             services.AddSingleton(esteira);
             services.AddSingleton(LimitesDeRecuperacao(configuration));
+            services.AddSingleton(OpcoesDaOrdemDaEsteira(configuration));
             services.AddSingleton<EsteiraContinua>();
             if (esteira.Habilitada) services.AddHostedService(provider => provider.GetRequiredService<EsteiraContinua>());
         }
@@ -263,6 +264,15 @@ internal static class WorkerComposition
         var limites = new LimitesDeRecuperacao(Inteiro(secao["RodadasAdicionais"]) ?? 0, Inteiro(secao["RetomadasDeEscrita"]) ?? 0);
         limites.Validar();
         return limites;
+    }
+
+    // Orquestracao:Esteira:EsperaMaximaDaRetomadaMinutos (#464, AD-147); ausente, 6 horas.
+    internal static Dante.Application.Esteira.OpcoesDaOrdemDaEsteira OpcoesDaOrdemDaEsteira(IConfiguration configuration)
+    {
+        var opcoes = new Dante.Application.Esteira.OpcoesDaOrdemDaEsteira(
+            Inteiro(configuration.GetSection("Orquestracao:Esteira")["EsperaMaximaDaRetomadaMinutos"]) ?? 360);
+        opcoes.Validar();
+        return opcoes;
     }
 
     // Orquestracao:Entrega:{AutorNome, AutorEmail}: obrigatórias para entregar; nunca herdadas do Git do host.

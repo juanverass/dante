@@ -98,7 +98,12 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
     {
         var candidatas = new List<CandidataDaEsteiraDto>();
         var excluidas = new List<ExclusaoDaCandidataDto>();
+        var bloqueadas = new Dictionary<int, IReadOnlyList<int>>();
         var dependencias = new Dictionary<int, IssueDeCodigoDto?>();
+        // Issues que a própria declaração de dependências exclui (qualquer motivo do passo de dependências: sem declaração
+        // utilizável, externa, demais, autodependência, ambígua) e Issues listadas que a releitura não encontrou: impedem quem depende delas na contagem do desempate. Ficam fora do cache de dependências, que
+        // só decide elegibilidade: uma dependência já lida concluída continua valendo para as demais Issues da seleção.
+        var impedidas = new HashSet<int>();
         var incompleta = false;
 
         foreach (var (nomeada, indice) in nomeadas.Select((n, i) => (n, i)))
@@ -114,18 +119,31 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
                 cancellationToken);
             incompleta |= avaliacao.Incompleta;
             if (avaliacao.Candidata is { } candidata) candidatas.Add(candidata);
-            if (avaliacao.Exclusao is { } exclusao) excluidas.Add(exclusao);
+            if (avaliacao.Exclusao is { } exclusao)
+            {
+                excluidas.Add(exclusao);
+                if (avaliacao.Impedida) impedidas.Add(exclusao.Numero);
+            }
+            if (avaliacao.Bloqueada is { } declaradas) bloqueadas[nomeada.Numero] = declaradas;
         }
 
         return Resultado(alias, incompleta ? SituacaoDaSelecao.Incompleta : SituacaoDaSelecao.Concluida, politica, baseLida) with
         {
             Mensagem = incompleta ? "Parte das Issues não pôde ser avaliada por inteiro; nenhuma é a próxima." : null,
             Candidatas = candidatas,
-            Excluidas = excluidas
+            Excluidas = excluidas,
+            Bloqueadas = bloqueadas,
+            // O que se leu e não se encontrou nesta seleção e as Issues que a própria declaração exclui: quem depende disso,
+            // direta ou indiretamente, nunca fica livre.
+            Ilegiveis = dependencias.Where(d => d.Value is null).Select(d => d.Key).Union(impedidas).Order().ToArray()
         };
     }
 
-    private sealed record Avaliacao(CandidataDaEsteiraDto? Candidata, ExclusaoDaCandidataDto? Exclusao, bool Incompleta);
+    // Bloqueada: as dependências declaradas da Issue autorizada que só espera dependência. Impedida: a Issue nunca fica livre
+    // pelo que esta seleção leu, porque a releitura deu NaoEncontrado ou a própria declaração de dependências a exclui; é a
+    // mesma decisão que a exclui, não uma lista de motivos à parte.
+    private sealed record Avaliacao(CandidataDaEsteiraDto? Candidata, ExclusaoDaCandidataDto? Exclusao, bool Incompleta,
+        IReadOnlyList<int>? Bloqueada = null, bool Impedida = false);
 
     // Uma Issue relida sozinha e passada pelos gates, em ordem. idEsperado é o ID que a lista nomeou (nulo na reavaliação
     // de uma Issue só): relida com outro ID, a resposta é incoerente.
@@ -136,6 +154,11 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
         var atual = await Reler(repositorio, numero, cancellationToken);
         if (atual is not null && idEsperado is { } id && atual.IdNoProvedor != id)
             throw Inconsistente("A Issue relida tem outro identificador no provedor.");
+        if (atual is null)
+            // Listada e não encontrada na releitura: entra nas ilegíveis da contagem, sem nova leitura, mas não toca o cache de
+            // dependências; a elegibilidade de quem a declara segue a leitura da dependência, como antes. Uma Issue relida já
+            // concluída não entra aqui.
+            return new(null, new(numero, MotivoDaExclusaoDaCandidata.MudouDuranteALeitura), false, Impedida: true);
         if (atual is not { EhPullRequest: false, Estado: EstadoDoItemDeCodigo.Aberto })
             return new(null, new(numero, MotivoDaExclusaoDaCandidata.MudouDuranteALeitura), false);
 
@@ -144,7 +167,8 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
 
         var declaracao = DependenciasDaIssue.Extrair(atual.CorpoNaoConfiavel, repositorio.NomeCompleto, atual.Numero);
         if (MotivoDasDependencias(declaracao.Situacao) is { } motivoDeDependencia)
-            return new(null, new(atual.Numero, motivoDeDependencia, declaracao.Referencia), false);
+            // Toda exclusão pela declaração impede quem depende desta Issue na contagem do desempate.
+            return new(null, new(atual.Numero, motivoDeDependencia, declaracao.Referencia), false, Impedida: true);
 
         var historico = await provedor.ObterHistoricoDeLabelsAsync(repositorio, atual.Numero, cancellationToken);
         if (historico.NumeroDaIssue != atual.Numero) throw Inconsistente("O histórico de labels é de outra Issue.");
@@ -158,7 +182,8 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
 
         var pendente = await PrimeiraDependenciaPendente(repositorio, declaracao.Numeros, dependencias, cancellationToken);
         if (pendente is { } bloqueio)
-            return new(null, new(atual.Numero, bloqueio.Motivo, bloqueio.Numero), false);
+            // Com uma dependência ilegível, continua no mapa: a contagem a vê impedida e propaga o impedimento a quem depende dela.
+            return new(null, new(atual.Numero, bloqueio.Motivo, bloqueio.Numero), false, declaracao.Numeros);
 
         return new(new CandidataDaEsteiraDto
         {

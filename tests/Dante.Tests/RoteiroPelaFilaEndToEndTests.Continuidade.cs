@@ -257,8 +257,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         a.Sinal.Sinalizar();
     }
 
-    // Cotas das CLIs como o leitor da AD-31 as devolveria: sessão (o percentual definido) e semana em 5%.
-    private sealed class CotasFalsas : IUsageQuotaReader
+    // Cotas das CLIs como o leitor da AD-31 as devolveria: sessão (o percentual definido) e semana em 5%. Lidas no relógio dado (o do
+    // sistema, se nenhum): com o relógio do ledger adiantado, a leitura não fica velha.
+    private sealed class CotasFalsas(TimeProvider? relogio = null) : IUsageQuotaReader
     {
         private readonly ConcurrentDictionary<AgentKind, decimal?> sessoes = new();
         private int leituras;
@@ -274,7 +275,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             Interlocked.Increment(ref leituras);
             var sessao = sessoes.GetValueOrDefault(agent, 10m);
             if (sessao is null) throw new UsageQueryException(UsageQueryFailure.Timeout, "A consulta de cota expirou.");
-            var agora = DateTimeOffset.UtcNow;
+            var agora = (relogio ?? TimeProvider.System).GetUtcNow();
             return Task.FromResult(new UsageReport(agent, agora,
                 QuotaMetric.Of(new QuotaWindow(sessao.Value, agora.AddHours(2), TimeSpan.FromHours(5))),
                 QuotaMetric.Of(new QuotaWindow(5, agora.AddDays(3), TimeSpan.FromDays(7))), []));
