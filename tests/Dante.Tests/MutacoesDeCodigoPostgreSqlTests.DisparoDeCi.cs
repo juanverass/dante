@@ -194,8 +194,8 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests
         await using var provider = Provider(banco, git);
         var (raiz, pr) = await PrDoDanteAsync(provider);
         var legado = $"PR #{pr.Numero} aberta de {RamoDoCi} para main, sem merge.";
-        Assert.NotEqual(legado, AberturaDePullRequest.ResultadoDaCriacao(pr.Numero, RamoDoCi, "main"));
-        Assert.StartsWith($"PR #{pr.Numero} ", AberturaDePullRequest.ResultadoDaCriacao(pr.Numero, RamoDoCi, "main"));
+        Assert.NotEqual(legado, ProvaDaAbertura.Criada(pr.Numero, RamoDoCi, "main"));
+        Assert.StartsWith($"PR #{pr.Numero} ", ProvaDaAbertura.Criada(pr.Numero, RamoDoCi, "main"));
         await ReescreverLedgerAsync(banco, raiz, CatalogoDeAcoes.AbrirPullRequest, $"resultado = '{legado}'");
         Assert.Contains("autoria não comprovada", await DisparoRecusadoAsync(provider, raiz, pr.Numero));
         Assert.Empty(github.ExecucoesDeWorkflow);
@@ -223,7 +223,7 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests
     public static TheoryData<string> RespostasDaCriacaoComMarcadorCopiado() => new() { "recusada", "perdida" };
 
     // O marcador desta aprovação copiado para a PR que outra via criou entre a conferência e a escrita. Com a criação recusada pelo
-    // GitHub, a abertura falha; com a resposta perdida e a PR fora da App, fica Incerta. Nos dois casos, nada prova autoria e o CI não sai.
+    // GitHub, ou com a resposta perdida e a PR relida provada de outra pessoa, a abertura falha: nada prova autoria e o CI não sai.
     [PostgreSqlTheory]
     [MemberData(nameof(RespostasDaCriacaoComMarcadorCopiado))]
     public async Task MarcadorCopiadoNaPrDeOutraViaNaoLiberaODisparo(string resposta)
@@ -242,7 +242,7 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests
 
         var abertura = (await Mutacoes(provider, m => m.SolicitarPullRequestAsync(DonoDaRaiz, raiz.Id, "@app", 7, RamoDoCi, null))).Aprovacao;
         await Aprovar(provider, abertura);
-        Assert.Equal(resposta == "perdida" ? ResultadoDaExecucaoDeAcao.Incerta : ResultadoDaExecucaoDeAcao.Falhou,
+        Assert.Equal(ResultadoDaExecucaoDeAcao.Falhou,
             (await Mutacoes(provider, m => m.ExecutarAprovadaAsync(DonoDaRaiz, abertura.Id)))!.Resultado);
         Assert.Contains("<!-- dante:acao:", Assert.Single(github.Prs).Corpo);
 

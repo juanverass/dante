@@ -25,7 +25,9 @@ namespace Dante.Infrastructure.IntegracaoDeCodigo;
 // /proc/<pid>/environ; agentes no sandbox de SO (AD-78) não veem o processo.
 //
 // O push: `push --porcelain --no-verify <url> <commit>:refs/heads/<branch>`, sem --force, sem refspec com '+', sem
-// --mirror, --all, --tags, --delete ou --prune; o commit é o SHA aprovado, nunca o nome da branch local.
+// --mirror, --all, --tags, --delete ou --prune; o commit é o SHA aprovado, nunca o nome da branch local. Numa branch que já
+// existe (o avanço da branch da PR, #416), o push leva também o head esperado como valor antigo da ref (ver PreparoDoPush):
+// a ref removida, recuada ou movida no intervalo recusa, e a atualização só pode ser o avanço direto a partir dele.
 //
 // A inspeção, sobre objetos (nenhum comando lê arquivo da worktree): a base é commit local e ancestral do commit, o
 // histórico base..commit é linear e limitado, e nenhum commit dele toca caminho fora da contenção (submódulo e
@@ -51,37 +53,98 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
         return await InspecionarAsync(area, commit, baseDoCommit, cancellationToken);
     }
 
+    // Avanço direto (#416, AD-131): o head esperado é o último commit que o D.A.N.T.E. publicou na branch da PR. Ele tem de
+    // existir aqui, descender da base e ser ancestral do commit da branch local; senão o histórico foi reescrito ou divergiu,
+    // e nada avança. O intervalo base..commit passa pela mesma inspeção da publicação (linear, limites, contenção).
+    public async Task<InspecaoDeAtualizacaoDto> InspecionarAtualizacaoAsync(RepositorioDeCodigo repositorio, string branch,
+        string baseDoCommit, string headEsperado, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(repositorio);
+        await using var area = await AbrirAsync(repositorio, cancellationToken);
+        var commit = await BranchLocalAsync(area, branch, cancellationToken);
+        InspecaoDeAtualizacaoDto Recusa(string motivo) => new(commit, baseDoCommit, headEsperado, 0, 0, motivo);
+        if (!Sha1().IsMatch(headEsperado)) return Recusa("o head esperado não é um SHA-1 completo");
+        if (commit == headEsperado) return Recusa("a branch local não tem commits além do head da PR");
+        var publicacao = await InspecionarAsync(area, commit, baseDoCommit, cancellationToken);
+        if (publicacao.Violacao is { } violacao) return Recusa(violacao);
+        if (await ConsultarAsync(area, cancellationToken, "cat-file", "-t", headEsperado) != "commit")
+            return Recusa("o head da PR não existe no repositório local");
+        var (sobreABase, _, _) = await GitAsync(area, cancellationToken, "merge-base", "--is-ancestor", baseDoCommit, headEsperado);
+        if (sobreABase != 0) return Recusa("o head da PR não descende da base publicada");
+        var (avanco, _, _) = await GitAsync(area, cancellationToken, "merge-base", "--is-ancestor", headEsperado, commit);
+        if (avanco != 0)
+            return Recusa("a branch local não avança a partir do head da PR (histórico reescrito ou divergente)");
+        if (!int.TryParse(await ConsultarAsync(area, cancellationToken, "rev-list", "--count", $"{headEsperado}..{commit}"),
+                NumberStyles.None, CultureInfo.InvariantCulture, out var novos) || novos < 1)
+            throw new InvalidOperationException("Não foi possível contar os commits novos.");
+        return new InspecaoDeAtualizacaoDto(commit, baseDoCommit, headEsperado, novos, publicacao.Arquivos, null);
+    }
+
     // Push do commit aprovado para a branch remota. O resultado vem do --porcelain; quem chama confere o estado relido.
+    // esperado (o avanço da branch da PR, #416): o SHA em que a ref remota precisa estar no momento da atualização. Ele só é
+    // aceito se for ancestral do commit (avanço direto, conferido aqui antes de existir processo de rede); a branch nova
+    // (esperado nulo) continua com o push de sempre.
     internal async Task<ResultadoDoPush> EmpurrarAsync(RepositorioDeCodigo repositorio, string branch, string commit,
-        string token, CancellationToken cancellationToken)
+        string token, CancellationToken cancellationToken, string? esperado = null)
     {
         ArgumentNullException.ThrowIfNull(repositorio);
         if (!Sha1().IsMatch(commit)) throw new InvalidOperationException("Commit inválido para publicação.");
+        if (esperado is not null && (!Sha1().IsMatch(esperado) || esperado == commit))
+            throw new InvalidOperationException("Head esperado inválido para o avanço.");
         if (string.IsNullOrEmpty(token) || token.Any(c => c <= ' ' || c > '~'))
             throw new InvalidOperationException("Credencial inválida para publicação.");
         await using var area = await AbrirAsync(repositorio, cancellationToken);
-        var inicio = PreparoDoPush(area.Repositorio, repositorio, branch, commit, token);
+        if (esperado is not null &&
+            (await GitAsync(area, cancellationToken, "merge-base", "--is-ancestor", esperado, commit)).Codigo != 0)
+            throw new InvalidOperationException("O commit não avança a partir do head esperado.");
+        var inicio = PreparoDoPush(area.Repositorio, repositorio, branch, commit, token, esperado);
         var (codigo, saida, erro) = await RodarAsync(inicio, limiteDoPush, cancellationToken);
         if (codigo is null) return new ResultadoDoPush(SituacaoDoPush.Inconclusivo, "O push não terminou no prazo.");
         var linha = saida.Split('\n').FirstOrDefault(l => l.Contains($":refs/heads/{branch}\t", StringComparison.Ordinal));
+        return Classificar(linha, codigo.Value, erro);
+    }
+
+    // A linha do --porcelain é "<flag>\t<de>:<para>\t<resumo> (<motivo>)". O '!' não basta para dizer que nada mudou: o Git
+    // também o usa quando perdeu a confirmação do remoto ("[remote failure] (remote failed to report status)"), e aí o push
+    // pode ter sido aplicado. Só é Rejeitado o que tem recusa confirmada: "[rejected]" (o cliente nem enviou a ref) ou
+    // "[remote rejected]" (o remoto respondeu recusando). Qualquer outro '!', ou um resumo desconhecido, é Inconclusivo, e o
+    // desfecho fica com a releitura (com espera), sem novo push.
+    internal static ResultadoDoPush Classificar(string? linha, int codigo, string erro)
+    {
+        var campos = linha?.Split('\t') ?? [];
+        var resumo = campos.Length >= 3 ? campos[2].Trim() : "";
         return linha?.FirstOrDefault() switch
         {
             '*' or ' ' when codigo == 0 => new ResultadoDoPush(SituacaoDoPush.Enviado, null),
             '=' when codigo == 0 => new ResultadoDoPush(SituacaoDoPush.JaAtualizado, null),
-            '!' => new ResultadoDoPush(SituacaoDoPush.Rejeitado, Detalhe(linha.Split('\t').LastOrDefault() ?? erro)),
+            '!' when RecusaConfirmada(resumo) => new ResultadoDoPush(SituacaoDoPush.Rejeitado, Detalhe(resumo)),
+            '!' => new ResultadoDoPush(SituacaoDoPush.Inconclusivo, Detalhe(resumo.Length > 0 ? resumo : erro)),
             _ => new ResultadoDoPush(SituacaoDoPush.Inconclusivo, Detalhe(erro))
         };
     }
 
+    private static bool RecusaConfirmada(string resumo) =>
+        resumo == "[rejected]" || resumo == "[remote rejected]" ||
+        resumo.StartsWith("[rejected] (", StringComparison.Ordinal) ||
+        resumo.StartsWith("[remote rejected] (", StringComparison.Ordinal);
+
     // O processo do push, sem rodar: argv fechado e o ambiente montado do zero (exposto para os testes conferirem que o
     // token só está no valor do cabeçalho).
+    //
+    // Com esperado, o valor antigo da ref vai na própria atualização (--force-with-lease=<ref>:<sha>): o cliente recusa se o
+    // remoto anunciar outro valor (ou nenhum), e o remoto aplica a troca só se a ref ainda estiver nesse valor, na mesma
+    // transação. É a única forma do Git de condicionar o push a um valor antigo explícito; aqui ela não força nada: o
+    // refspec continua sem '+', não há --force, e EmpurrarAsync só chega aqui com o esperado ancestral do commit, então a
+    // única atualização possível é o avanço direto a partir dele.
     internal ProcessStartInfo PreparoDoPush(string repositorioTemporario, RepositorioDeCodigo repositorio, string branch,
-        string commit, string token)
+        string commit, string token, string? esperado = null)
     {
-        var refspec = $"{commit}:refs/heads/{CodigoDaBranch(branch)}";
+        var referencia = $"refs/heads/{CodigoDaBranch(branch)}";
+        var refspec = $"{commit}:{referencia}";
+        string[] condicao = esperado is null ? [] : [$"--force-with-lease={referencia}:{esperado}"];
         var inicio = Processo(repositorioTemporario,
             [.. TransporteFechado(transporte.Protocolo), "-c", "push.recurseSubmodules=no",
-                "push", "--porcelain", "--no-verify", transporte.Url(repositorio.NomeCompleto), refspec]);
+                "push", "--porcelain", "--no-verify", .. condicao, transporte.Url(repositorio.NomeCompleto), refspec]);
         Autenticar(inicio, token);
         return inicio;
     }
@@ -324,6 +387,11 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
                 RefspecDaBase().Match(refspec) is { Success: true } base_ && base_.Groups[1].Value == base_.Groups[2].Value,
             ["push", "--porcelain", "--no-verify", _, var refspec] =>
                 Refspec().IsMatch(refspec) && !refspec.StartsWith('+'),
+            // O avanço (#416): o valor antigo exigido é um SHA completo, da mesma ref do refspec.
+            ["push", "--porcelain", "--no-verify", var condicao, _, var refspec] =>
+                Refspec().IsMatch(refspec) && !refspec.StartsWith('+') &&
+                CondicaoDoAvanco().Match(condicao) is { Success: true } lease &&
+                refspec == $"{refspec[..40]}:{lease.Groups[1].Value}" && lease.Groups[2].Value != refspec[..40],
             _ => false
         };
     }
@@ -418,6 +486,9 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
 
     [GeneratedRegex("^[0-9a-f]{40}:refs/heads/dante/[A-Za-z0-9][A-Za-z0-9._/-]*$", RegexOptions.CultureInvariant)]
     private static partial Regex Refspec();
+
+    [GeneratedRegex("^--force-with-lease=(refs/heads/dante/[A-Za-z0-9][A-Za-z0-9._/-]*):([0-9a-f]{40})$", RegexOptions.CultureInvariant)]
+    private static partial Regex CondicaoDoAvanco();
 
     [GeneratedRegex("^([0-9a-f]{40}):refs/dante/base/([0-9a-f]{40})$", RegexOptions.CultureInvariant)]
     private static partial Regex RefspecDaBase();

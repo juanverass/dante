@@ -423,7 +423,10 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             var consulta = new ConsultaDeCi(new RepositorioDeCi(pedido.AliasExplicito!, "dono/app", 42, Conexao), pr.Head, pr.Numero);
             return Task.FromResult(new SituacaoDoCiDoPullRequestDto
             {
-                NumeroDoPr = pr.Numero, Check = new CheckAgregadoDeCiDto { Consulta = consulta, Estado = Estado, ObtidoEm = DateTimeOffset.UtcNow }
+                NumeroDoPr = pr.Numero,
+                PullRequest = new PullRequestDeCiDto(consulta.Repositorio, pr.Numero, pr.Head, EstadoDoPullRequestDeCi.Aberto, false, false, "PR",
+                    new Uri($"https://github.com/dono/app/pull/{pr.Numero}")),
+                Check = new CheckAgregadoDeCiDto { Consulta = consulta, Estado = Estado, ObtidoEm = DateTimeOffset.UtcNow }
             });
         }
     }

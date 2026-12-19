@@ -30,6 +30,8 @@ internal sealed class GitHubSimulado : HttpMessageHandler
     public Dictionary<string, string> Refs { get; } = new(StringComparer.Ordinal) { ["main"] = Base };
     // Com um remoto Git local, as refs vêm dele (o push real das publicações).
     public string? RemotoGit { get; set; }
+    // Atraso de propagação: as próximas N leituras da ref da branch devolvem este SHA antigo, seja qual for o real.
+    public Dictionary<string, (string Sha, int Vezes)> RefsDefasadas { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Dictionary<string, string>> PermissoesDoToken { get; } = new(StringComparer.Ordinal);
     public List<(string Metodo, string Caminho, string? Autorizacao, string? Corpo)> Requisicoes { get; } = new();
     public List<string> Revogados { get; } = new();
@@ -48,6 +50,8 @@ internal sealed class GitHubSimulado : HttpMessageHandler
     public Func<JsonObject, JsonObject>? AdulterarExecucoes { get; set; }
     // Roda no disparo, antes de o GitHub resolver a branch (ex.: a branch que anda depois da última leitura do D.A.N.T.E.).
     public Action? AoDisparar { get; set; }
+    // Altera a PR lida como Issue antes de devolvê-la (#416): proveniência ausente, inválida ou incompleta.
+    public Action<JsonObject>? AjustarPrComoIssue { get; set; }
     private readonly List<Falha> falhas = new();
 
     public IEnumerable<(string Metodo, string Caminho)> Escritas => Requisicoes
@@ -69,9 +73,10 @@ internal sealed class GitHubSimulado : HttpMessageHandler
 
     internal sealed record ExecucaoDeWorkflowSimulada(long Id, string Workflow, string Head, string Branch, string Evento);
 
-    // App: a GitHub App que criou a PR (performed_via_github_app da PR lida como Issue); nulo é PR criada sem App.
-    internal sealed record PrSimulado(int Numero, long Id, string Branch, string Head, string BaseRef, string Estado, string? Corpo = null,
-        long? App = null);
+    // Corpo: o texto da PR (a criação pelo POST guarda o enviado, com o marcador da aprovação); nulo nas PRs postas à mão.
+    // App: a App que criou a PR (performed_via_github_app), a do D.A.N.T.E. na criação pelo POST; nula se foi uma pessoa.
+    internal sealed record PrSimulado(int Numero, long Id, string Branch, string Head, string BaseRef, string Estado,
+        string? Corpo = null, long? App = null);
 
     // #417 (AD-132): chamado com o corpo do POST de criação de PR antes de qualquer efeito (e antes de uma falha simulada), para outra
     // via criar a PR da branch nesse intervalo.
@@ -188,7 +193,13 @@ internal sealed class GitHubSimulado : HttpMessageHandler
             case ("GET", ["git", "ref", "heads", ..]):
             {
                 var branch = string.Join('/', partes.Skip(3).Select(Uri.UnescapeDataString));
-                return ShaDaRef(branch) is { } sha
+                string? defasado = null;
+                if (RefsDefasadas.TryGetValue(branch, out var atraso) && atraso.Vezes > 0)
+                {
+                    RefsDefasadas[branch] = (atraso.Sha, atraso.Vezes - 1);
+                    defasado = atraso.Sha;
+                }
+                return (defasado ?? ShaDaRef(branch)) is { } sha
                     ? Json(HttpStatusCode.OK, new JsonObject
                     {
                         ["ref"] = $"refs/heads/{branch}", ["object"] = new JsonObject { ["type"] = "commit", ["sha"] = sha }
@@ -209,7 +220,7 @@ internal sealed class GitHubSimulado : HttpMessageHandler
                     json["repository_url"] = "https://api.github.com/repos/dono/app";
                     foreach (var (campo, valor) in PrComoIssueJson(comoIssue)) json[campo] = valor?.DeepClone();
                     json["pull_request"]!["merged_at"] = json["merged_at"]?.DeepClone();
-                    return Json(HttpStatusCode.OK, json);
+                    return Json(HttpStatusCode.OK, Ajustada(json));
                 }
                 return Issues.TryGetValue(int.Parse(n), out var issue) ? Json(HttpStatusCode.OK, IssueJson(issue))
                     : Json(HttpStatusCode.NotFound, new JsonObject());
@@ -357,16 +368,24 @@ internal sealed class GitHubSimulado : HttpMessageHandler
         ["pull_request"] = null
     };
 
-    // A PR lida pela API de Issues: o que a distingue aqui é performed_via_github_app, a App que a criou.
+    private JsonObject Ajustada(JsonObject comoIssue)
+    {
+        AjustarPrComoIssue?.Invoke(comoIssue);
+        return comoIssue;
+    }
+
+    // A PR lida pela API de Issues: o GitHub declara nela a App que a criou.
     private static JsonObject PrComoIssueJson(PrSimulado pr) => new()
     {
         ["id"] = pr.Id + 1,
         ["number"] = pr.Numero,
-        ["body"] = pr.Corpo,
         ["state"] = pr.Estado == "merged" ? "closed" : pr.Estado,
-        ["user"] = new JsonObject { ["id"] = 77, ["login"] = "dante[bot]", ["type"] = "Bot" },
-        ["pull_request"] = new JsonObject { ["url"] = $"https://api.github.com/repos/dono/app/pulls/{pr.Numero}" },
-        ["performed_via_github_app"] = pr.App is { } app ? new JsonObject { ["id"] = app, ["slug"] = "dante" } : null
+        ["body"] = pr.Corpo,
+        ["user"] = pr.App is null
+            ? new JsonObject { ["id"] = 5, ["login"] = "pessoa", ["type"] = "User" }
+            : new JsonObject { ["id"] = 77, ["login"] = "dante[bot]", ["type"] = "Bot" },
+        ["performed_via_github_app"] = pr.App is { } app ? new JsonObject { ["id"] = app, ["slug"] = "dante" } : null,
+        ["pull_request"] = new JsonObject { ["url"] = $"https://api.github.com/repos/dono/app/pulls/{pr.Numero}" }
     };
 
     private static JsonObject PrJson(PrSimulado pr) => new()

@@ -11,8 +11,8 @@ using static Dante.Tests.FilaDuravelPostgreSqlTests;
 
 namespace Dante.Tests;
 
-// #473 (AD-151): as ações que a esteira precisa para cuidar da PR já aberta existem como contrato; só a que ganhou executor (o disparo
-// do CI, #417) é executada.
+// #473 (AD-151): as ações que a esteira precisa para cuidar da PR já aberta nasceram como contrato. O avanço da branch ganhou executor
+// na #416 (AD-131), e o disparo do CI, na #417 (AD-132).
 public sealed class ContratosDaPrTests
 {
     private const string Canal = "telegram";
@@ -78,6 +78,10 @@ public sealed class ContratosDaPrTests
     [Fact]
     public void AutorizacaoPreviaAceitaAsDuasEONovoTetoNaoMudaOHashDeQuemNaoAsPede()
     {
+        // As duas ações dos contratos, por lista explícita (não pelo SemConsumidor, que muda conforme ganham executor).
+        Assert.Equal([CatalogoDeAcoes.DispararCi, CatalogoDeAcoes.AtualizarBranch], Contratos().Select(c => c.Acao));
+        Assert.Contains(CatalogoDeAcoes.DispararCi.Nome, AutorizacaoPrevia.AcoesAutorizaveis);
+        Assert.Contains(CatalogoDeAcoes.AtualizarBranch.Nome, AutorizacaoPrevia.AcoesAutorizaveis);
         Assert.All(CatalogoDeAcoes.SemConsumidor, a => Assert.Contains(a.Nome, AutorizacaoPrevia.AcoesAutorizaveis));
         var quando = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
         AutorizacaoPrevia Com(params string[] acoes)
@@ -89,6 +93,7 @@ public sealed class ContratosDaPrTests
         }
         Assert.DoesNotContain("disparar_ci", Com(CatalogoDeAcoes.PublicarBranch.Nome).Conteudo);
         Assert.True(Com(CatalogoDeAcoes.DispararCi.Nome).Cobre(CatalogoDeAcoes.DispararCi.Nome, "@app", quando));
+        Assert.True(Com(CatalogoDeAcoes.AtualizarBranch.Nome).Cobre(CatalogoDeAcoes.AtualizarBranch.Nome, "@app", quando));
         Assert.False(Com(CatalogoDeAcoes.PublicarBranch.Nome).Cobre(CatalogoDeAcoes.AtualizarBranch.Nome, "@app", quando));
     }
 
@@ -108,17 +113,15 @@ public sealed class ContratosDaPrTests
             pedido.Aprovar(Canal, Dono, pedido.Hash, DateTimeOffset.UtcNow);
             await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
             var resultado = await s.GetRequiredService<IConsumidorDeAcoesAprovadas>().ExecutarAsync(new(Canal, Dono), pedido.Id);
-            if (!CatalogoDeAcoes.SemConsumidor.Contains(acao))
-            {
-                // #417 (AD-132): o disparo do CI ganhou o executor do provedor de código; o contrato e o check do banco são os mesmos.
-                Assert.Contains(acao, CatalogoDeAcoes.DoProvedorDeCodigo);
-                Assert.NotEqual(ResultadoDaExecucaoDeAcao.SemExecutor, resultado!.Resultado);
-                continue;
-            }
-            Assert.Equal(ResultadoDaExecucaoDeAcao.SemExecutor, resultado!.Resultado);
-            Assert.Contains("não tem executor", Dante.Worker.Telegram.TelegramAprovacoesDeAcao.Execucao(resultado));
+            // As duas ganharam executor (#416, AD-131; #417, AD-132). Sem o repositório cadastrado nem o disparo declarado, a remontagem
+            // não reproduz o payload: o gateway cancela (Revogada) com o motivo da remontagem impossível, e nada começa (fail-closed).
+            Assert.DoesNotContain(acao, CatalogoDeAcoes.SemConsumidor);
+            Assert.Equal(ResultadoDaExecucaoDeAcao.Revogada, resultado!.Resultado);
+            Assert.Equal((EstadoDaAprovacaoDeAcao.Cancelada, AprovacoesDeAcaoAppService.MotivoDoPayloadIrreproduzivel),
+                (resultado.Aprovacao!.Estado, resultado.Aprovacao.Motivo));
             Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE " +
-                $"id = '{pedido.Id}' AND estado = {(int)EstadoDaAprovacaoDeAcao.Aprovada} AND iniciada_em IS NULL"));
+                $"id = '{pedido.Id}' AND estado = {(int)EstadoDaAprovacaoDeAcao.Cancelada} AND iniciada_em IS NULL AND " +
+                $"motivo = '{AprovacoesDeAcaoAppService.MotivoDoPayloadIrreproduzivel}'"));
         }
         var fora = await Assert.ThrowsAsync<PostgresException>(() => Executar(banco, "ALTER TABLE orquestracao.aprovacoes_de_acao DISABLE TRIGGER USER; " +
             "ALTER TABLE orquestracao.aprovacoes_de_acao DROP CONSTRAINT ck_aprovacoes_de_acao_payload; UPDATE orquestracao.aprovacoes_de_acao SET acao = 'github.merge'"));

@@ -12,7 +12,8 @@ public enum OperacaoDeEscritaDeCodigo
     AbrirPullRequest,
     ComentarRevisao,
     EncaminharParaRevisao,
-    DispararCi
+    DispararCi,
+    AtualizarBranch
 }
 
 // A aprovação que autoriza um comando: o ID do pedido no ledger e o hash do payload aprovado. O adapter confere, antes de
@@ -170,15 +171,6 @@ public sealed record AberturaDePullRequest : ComandoDeMutacaoDeCodigo
     public string Titulo { get; }
     public string Corpo { get; }
 
-    // O resultado gravado quando esta aprovação criou a PR (#417, AD-132), comprovado pelo próprio GitHub: a resposta da criação aponta
-    // a PR relida, ou, com a resposta perdida, a PR foi criada pela própria App; o marcador no corpo, editável, nunca basta sozinho, e a
-    // recusa explícita da criação nunca grava este texto. Só ele prova autoria: a PR que já existia ("Já aplicada: …") pode ser de outra
-    // via. O texto é distinto do que a abertura gravava antes da AD-132 ("PR #n aberta de … para …, sem merge."), gravado sem prova de
-    // criação: o registro antigo continua legível (começa por "PR #n"), mas não prova autoria.
-    public static string ResultadoDaCriacao(int numero, string branch, string branchDaBase) =>
-        $"PR #{CodigoValidator.ExigirNumero(numero, nameof(numero))} criada por esta aprovação (criação comprovada pelo GitHub), " +
-        $"de {branch} para {branchDaBase}, sem merge.";
-
     public override IReadOnlyDictionary<string, string> Parametros() => new Dictionary<string, string>
     {
         ["base_branch"] = BranchDaBase,
@@ -296,6 +288,57 @@ public sealed record DisparoDeCiDoPullRequest : ComandoDeMutacaoDeCodigo
     };
 }
 
+// Avanço direto da branch dante/… de uma PR aberta pelo D.A.N.T.E. (#416, AD-131): do head esperado (o último commit que o
+// próprio D.A.N.T.E. publicou nela) para Commit, que descende dele. Nunca --force: head diferente no GitHub, histórico
+// divergente ou reescrito recusam. Base é a da publicação original; Commits conta head..commit e Arquivos, base..commit. O
+// adapter relê a PR (aberta, mesmo ID, mesma branch), a branch remota e inspeciona de novo o intervalo imediatamente antes do
+// push.
+public sealed record AtualizacaoDeBranch : ComandoDeMutacaoDeCodigo
+{
+    public AtualizacaoDeBranch(RepositorioDeCodigo repositorio, AutorizacaoDeMutacao autorizacao, int issue, int pullRequest,
+        long idDoPullRequest, string branch, string head, string commit, string baseDoCommit, string branchDaBase, int commits,
+        int arquivos) : base(OperacaoDeEscritaDeCodigo.AtualizarBranch, repositorio, autorizacao)
+    {
+        Issue = CodigoValidator.ExigirNumero(issue, nameof(issue));
+        PullRequest = CodigoValidator.ExigirNumero(pullRequest, nameof(pullRequest));
+        IdDoPullRequest = CodigoValidator.ExigirPositivo(idDoPullRequest, nameof(idDoPullRequest));
+        Branch = CodigoValidator.ExigirBranchDoDante(branch);
+        Head = CodigoValidator.ExigirSha(head);
+        Commit = CodigoValidator.ExigirSha(commit);
+        if (Commit == Head) throw new ArgumentException("O commit novo é o próprio head; nada a avançar.", nameof(commit));
+        Base = CodigoValidator.ExigirSha(baseDoCommit);
+        BranchDaBase = CodigoValidator.ExigirBranch(branchDaBase, nameof(branchDaBase));
+        Commits = commits >= 1 ? commits : throw new ArgumentOutOfRangeException(nameof(commits));
+        Arquivos = arquivos >= 1 ? arquivos : throw new ArgumentOutOfRangeException(nameof(arquivos));
+    }
+
+    public int Issue { get; }
+    public int PullRequest { get; }
+    public long IdDoPullRequest { get; }
+    public string Branch { get; }
+    public string Head { get; }
+    public string Commit { get; }
+    public string Base { get; }
+    public string BranchDaBase { get; }
+    public int Commits { get; }
+    public int Arquivos { get; }
+
+    public override IReadOnlyDictionary<string, string> Parametros() => new Dictionary<string, string>
+    {
+        ["arquivos"] = Texto(Arquivos),
+        ["base"] = Base,
+        ["base_branch"] = BranchDaBase,
+        ["branch"] = Branch,
+        ["commit"] = Commit,
+        ["commits"] = Texto(Commits),
+        ["head"] = Head,
+        ["issue"] = Texto(Issue),
+        ["pull_request"] = Texto(PullRequest),
+        ["pull_request_id"] = Texto(IdDoPullRequest),
+        ["repositorio_id"] = IdDoRepositorio
+    };
+}
+
 // O que a mutação de fato fez, conferido no provedor depois da escrita (ou da falha):
 //   Aplicada     a escrita foi feita agora e o estado relido é o pedido
 //   JaAplicada   o estado pedido já existia (efeito desta mesma aprovação ou equivalente); nada foi escrito
@@ -330,3 +373,8 @@ public static class TransicoesDeStatus
 // O que o D.A.N.T.E. encontrou ao inspecionar localmente uma branch para publicação (#350): o commit dela, quantos
 // commits e arquivos há desde a base, e a primeira violação de contenção (nula quando pode publicar).
 public sealed record InspecaoDePublicacaoDto(string Commit, string Base, int Commits, int Arquivos, string? Violacao);
+
+// O que o D.A.N.T.E. encontrou ao inspecionar localmente o avanço de uma branch já publicada (#416): o commit da branch local,
+// o head esperado (ancestral dele, sobre a base), quantos commits há de head a commit, quantos arquivos de base a commit, e a
+// primeira violação (nula quando pode avançar).
+public sealed record InspecaoDeAtualizacaoDto(string Commit, string Base, string Head, int Commits, int Arquivos, string? Violacao);
