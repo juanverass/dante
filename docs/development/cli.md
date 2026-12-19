@@ -574,3 +574,10 @@ de cada seção aparecem no rodapé:
 | Aprovações | `a` aprovar (ações são executadas em seguida), `x` recusar |
 
 Editar um grupo ou agente existente continua no Telegram; correção com instrução, em `artefato-corrigir`.
+
+O painel acompanha os eventos ao vivo (#410, AD-135): com a conexão viva, o rodapé mostra "ao vivo" e a tela é consultada de novo só
+quando chega evento das suas execuções (e a cada 15 s por segurança). Se a conexão cai, a tela volta na hora à consulta a cada 3 s e
+reconecta sozinha; se nem a consulta responde, a tela esvazia, inclusive contas, esteira e hora da última atualização. Fora do painel,
+`dante supervisionar eventos [cursor]` escreve uma linha JSON por quadro, `{ cursor, eventos }`; passe o último cursor recebido para retomar
+sem perder nem repetir. Cada evento traz só sequência, tipo, código da execução, número da etapa, os estados de uma transição (`de`,
+`para`), o motivo de um pedido de cancelamento e a hora.

@@ -24,6 +24,8 @@ public sealed record EstadoDoPainel
     public string Contas { get; init; } = "";
     public string Aviso { get; init; } = "";
     public bool Conectado { get; init; } = true;
+    // Eventos ao vivo chegando (#410): sem eles, a tela vale só do instante da última consulta.
+    public bool AoVivo { get; init; }
     public DateTimeOffset? AtualizadoEm { get; init; }
 
     public LinhaDoPainel? Atual => Selecionada >= 0 && Selecionada < Linhas.Count ? Linhas[Selecionada] : null;
@@ -79,8 +81,9 @@ public static class TelaDoPainel
         }
         linhas.Add("");
         linhas.Add((estado.Conectado ? Alerta : Erro) + Caber(" " + Limpar(estado.Aviso), largura) + Normal);
-        linhas.Add(Fraco + Caber($" {secao.Teclas}  ↵ detalhe  1-5 seções  q sair" + (estado.AtualizadoEm is { } em
-            ? "  " + em.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : ""), largura) + Normal);
+        linhas.Add(Fraco + Caber($" {secao.Teclas}  ↵ detalhe  1-5 seções  q sair" + (estado.AoVivo ? "  ao vivo" : "") +
+            (estado.AtualizadoEm is { } em ? "  " + em.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : ""),
+            largura) + Normal);
         return linhas;
     }
 

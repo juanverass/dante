@@ -128,6 +128,153 @@ public sealed class PainelInterativoTests
         Assert.False(await painel.TratarAsync(Tecla('q'), default));
     }
 
+    // #410 (AD-135): ao vivo, a tela só é consultada com evento, reconexão ou a segurança; caída a conexão, consulta na hora e
+    // volta ao período curto. Se a consulta falhar, a tela esvazia: nada de dado velho apresentado como atual.
+    [Fact]
+    public async Task ComEventosConsultaSoQuandoPrecisaECaidaNaoMostraDadoVelho()
+    {
+        var worker = new WorkerFalso();
+        worker.Responder("execucoes", new[] { new { codigo = "E1", estado = "EmExecucao" } });
+        var relogio = new EventosAoVivoTests.RelogioFalso(DateTimeOffset.UnixEpoch);
+        var eventos = new EventosDoPainel((_, _, _) => throw new IOException());
+        var painel = new PainelInterativo(worker.EnviarAsync, new TerminalFalso(), eventos: eventos, relogio: relogio);
+        await painel.TratarAsync(Tecla('4'), default);
+        int Consultas() => worker.Comandos.Count(c => c[0] == "esteira");
+        var antes = Consultas();
+
+        // Sem conexão ainda: período curto.
+        await painel.AoTempoAsync(default);
+        Assert.Equal(antes, Consultas());
+        relogio.Avancar(PainelInterativo.Atualizacao);
+        await painel.AoTempoAsync(default);
+        Assert.Equal(antes + 1, Consultas());
+
+        // Conectou: consulta uma vez (o que mudou fora dela não veio por evento) e depois só com evento.
+        await eventos.ReceberAsync(Quadro(5), default);
+        await painel.AoTempoAsync(default);
+        Assert.Equal(antes + 2, Consultas());
+        Assert.True(painel.Estado.AoVivo);
+        Assert.Contains(TelaDoPainel.Desenhar(painel.Estado, 100, 30), l => l.Contains("ao vivo"));
+        relogio.Avancar(PainelInterativo.Atualizacao * 3);
+        await painel.AoTempoAsync(default);
+        Assert.Equal(antes + 2, Consultas());
+        await eventos.ReceberAsync(Quadro(6), default);
+        await painel.AoTempoAsync(default);
+        Assert.Equal(antes + 2, Consultas());
+        await eventos.ReceberAsync(Quadro(7, new { sequencia = 7 }), default);
+        await painel.AoTempoAsync(default);
+        Assert.Equal(antes + 3, Consultas());
+        Assert.Equal(7, eventos.Cursor);
+        relogio.Avancar(PainelInterativo.SegurancaAoVivo);
+        await painel.AoTempoAsync(default);
+        Assert.Equal(antes + 4, Consultas());
+
+        // Caiu junto com o Worker: consulta na hora, falha, e a tela esvazia e deixa de dizer ao vivo.
+        eventos.Cair();
+        worker.Fora = true;
+        await painel.AoTempoAsync(default);
+        Assert.False(painel.Estado.AoVivo);
+        Assert.False(painel.Estado.Conectado);
+        Assert.Empty(painel.Estado.Linhas);
+        var tela = TelaDoPainel.Desenhar(painel.Estado, 100, 30);
+        Assert.DoesNotContain(tela, l => l.Contains("ao vivo") || l.Contains("E1"));
+        Assert.Contains(tela, l => l.Contains("Sem resposta do Worker"));
+
+        // Caída só a conexão de eventos: a consulta imediata traz o dado atual, e segue o período curto.
+        worker.Fora = false;
+        await eventos.ReceberAsync(Quadro(7), default);
+        await painel.AoTempoAsync(default);
+        Assert.Single(painel.Estado.Linhas);
+        var vivo = Consultas();
+        eventos.Cair();
+        await painel.AoTempoAsync(default);
+        Assert.Equal(vivo + 1, Consultas());
+        relogio.Avancar(PainelInterativo.Atualizacao);
+        await painel.AoTempoAsync(default);
+        Assert.Equal(vivo + 2, Consultas());
+    }
+
+    // Sem resposta do Worker, nada do cabeçalho anterior fica: nem a ocupação das contas e o estado da esteira, nem a hora da
+    // última atualização.
+    [Fact]
+    public async Task QuedaLimpaOCabecalhoEAHoraDaUltimaAtualizacao()
+    {
+        var worker = new WorkerFalso();
+        var painel = new PainelInterativo(worker.EnviarAsync, new TerminalFalso());
+        worker.Responder("esteira", new { habilitada = false, contas = new[] { new { conta = "Claude", sessoesAtivas = 2, sessoesSimultaneas = 3 } } });
+        await painel.AtualizarAsync(default);
+        Assert.Contains("Claude", painel.Estado.Contas);
+        Assert.NotNull(painel.Estado.AtualizadoEm);
+        var hora = painel.Estado.AtualizadoEm!.Value.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Contains(TelaDoPainel.Desenhar(painel.Estado, 100, 30), l => l.Contains("esteira desligada") && l.Contains("2/3"));
+
+        worker.Fora = true;
+        await painel.AtualizarAsync(default);
+        Assert.Equal("", painel.Estado.Contas);
+        Assert.Null(painel.Estado.AtualizadoEm);
+        var tela = TelaDoPainel.Desenhar(painel.Estado, 100, 30);
+        Assert.DoesNotContain(tela, l => l.Contains("Claude") || l.Contains("esteira desligada") || l.Contains(hora));
+        Assert.Contains(tela, l => l.Contains("Sem resposta do Worker"));
+    }
+
+    // Navegando sem parar (uma tecla atrás da outra, nunca o prazo vencendo), a queda da conexão ainda tira o "ao vivo" e
+    // leva à consulta na hora.
+    [Fact]
+    public async Task TeclasSeguidasNaoEscondemAQuedaDaConexao()
+    {
+        var worker = new WorkerFalso();
+        worker.Responder("projetos", Enumerable.Range(1, 5).Select(i => new { alias = $"p{i}" }).ToArray());
+        var queda = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var eventos = new EventosDoPainel(async (_, receber, token) =>
+        {
+            await receber(Quadro(1), token);
+            await queda.Task.WaitAsync(token);
+            throw new IOException("caiu");
+        }, TimeSpan.FromMinutes(5));
+        int Consultas() => worker.Comandos.Count(c => c[0] == "esteira");
+        var terminal = new TerminalDeTeclasSeguidas(eventos, queda, Consultas);
+        var painel = new PainelInterativo(worker.EnviarAsync, terminal, eventos: eventos);
+
+        using var limite = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await painel.ExecutarAsync(limite.Token);
+        Assert.Equal(TerminalDeTeclasSeguidas.Total, terminal.Teclas);
+        // Ao vivo antes da queda; da primeira tela depois dela em diante, nenhuma diz ao vivo, e a consulta veio na hora.
+        Assert.True(terminal.TelaDaQueda > 0);
+        Assert.Contains(terminal.Telas[..terminal.TelaDaQueda], t => t.Any(l => l.Contains("ao vivo")));
+        Assert.All(terminal.Telas[terminal.TelaDaQueda..], t => Assert.DoesNotContain(t, l => l.Contains("ao vivo")));
+        Assert.True(terminal.ConsultasDepoisDaQueda > terminal.ConsultasNaQueda);
+        Assert.False(painel.Estado.AoVivo);
+    }
+
+    [Fact]
+    public async Task EventosReconectamComOUltimoCursorRecebido()
+    {
+        var pedidos = new List<string[]>();
+        using var fim = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var eventos = new EventosDoPainel(async (args, receber, token) =>
+        {
+            pedidos.Add(args);
+            if (pedidos.Count == 1)
+            {
+                await receber(Quadro(9), token);
+                await receber(Quadro(12, new { sequencia = 12 }), token);
+                throw new IOException("caiu");
+            }
+            if (pedidos.Count == 2) return new RespostaDaSupervisao(3, Erro: "Eventos ao vivo indisponíveis.");
+            await fim.CancelAsync();
+            throw new OperationCanceledException(token);
+        }, TimeSpan.FromMilliseconds(10));
+
+        await eventos.ExecutarAsync(fim.Token);
+        Assert.Equal([[], ["12"], ["12"]], pedidos);
+        Assert.False(eventos.AoVivo);
+        Assert.True(eventos.ConsumirNovidade());
+        Assert.False(eventos.ConsumirNovidade());
+        await Assert.ThrowsAsync<InvalidDataException>(() => eventos.ReceberAsync(ProtocoloDaSupervisao.Dados(new { eventos = 1 }), default));
+    }
+
+    private static JsonElement Quadro(long cursor, params object[] eventos) => ProtocoloDaSupervisao.Dados(new { cursor, eventos });
+
     internal static ConsoleKeyInfo Tecla(char c) => new(c, char.IsAsciiLetter(c) ? Enum.Parse<ConsoleKey>(char.ToUpperInvariant(c).ToString())
         : ConsoleKey.D0 + (c - '0'), false, false, false);
 
@@ -141,6 +288,44 @@ public sealed class PainelInterativoTests
         public string? Perguntar(string pergunta) => Responder is { } r ? r(pergunta) : Respostas.Dequeue();
         public void Desenhar(IReadOnlyList<string> linhas) { }
         public void MostrarTexto(string titulo, string texto) => Textos.Add(texto);
+    }
+
+    // Sempre com tecla na hora: setas para baixo, a queda no meio, e "q" no fim.
+    private sealed class TerminalDeTeclasSeguidas(EventosDoPainel eventos, TaskCompletionSource queda, Func<int> consultas)
+        : ITerminalDoPainel
+    {
+        public const int Total = 12;
+        private const int Queda = 5;
+        public int Teclas { get; private set; }
+        public List<IReadOnlyList<string>> Telas { get; } = [];
+        public int TelaDaQueda { get; private set; } = -1;
+        public int ConsultasNaQueda { get; private set; } = -1;
+        public int ConsultasDepoisDaQueda { get; private set; } = -1;
+        public (int Largura, int Altura) Tamanho => (100, 30);
+
+        public async Task<ConsoleKeyInfo?> TeclaAsync(TimeSpan prazo, CancellationToken cancellationToken)
+        {
+            Teclas++;
+            if (Teclas == 1) await Esperar(() => eventos.AoVivo, cancellationToken);
+            if (Teclas == Queda)
+            {
+                queda.TrySetResult();
+                await Esperar(() => !eventos.AoVivo, cancellationToken);
+                TelaDaQueda = Telas.Count;
+                ConsultasNaQueda = consultas();
+            }
+            if (Teclas == Queda + 1) ConsultasDepoisDaQueda = consultas();
+            return Teclas >= Total ? Tecla('q') : new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false);
+        }
+
+        private static async Task Esperar(Func<bool> condicao, CancellationToken cancellationToken)
+        {
+            while (!condicao()) await Task.Delay(10, cancellationToken);
+        }
+
+        public string? Perguntar(string pergunta) => null;
+        public void Desenhar(IReadOnlyList<string> linhas) => Telas.Add(linhas);
+        public void MostrarTexto(string titulo, string texto) { }
     }
 
     private sealed class WorkerFalso
