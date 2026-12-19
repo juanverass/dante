@@ -13,16 +13,20 @@ public sealed class AprovacaoDeAcaoRepository(OrquestracaoDbContext context)
         CancellationToken cancellationToken = default) =>
         await DbSet.Where(x => x.IdExecucao == idExecucao).OrderBy(x => x.CriadaEm).ToListAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<AprovacaoDeAcao>> ListarEmAbertoDoDonoAsync(string canal, long idDoDono,
+    public async Task<IReadOnlyList<AprovacaoDeAcao>> ListarEmAbertoDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
         CancellationToken cancellationToken = default) =>
-        await DbSet.Where(x => x.CanalDoDono == canal && x.IdDoDono == idDoDono &&
-                (x.Estado == EstadoDaAprovacaoDeAcao.Pendente || x.Estado == EstadoDaAprovacaoDeAcao.Aprovada))
+        await DbSet.Where(DoDono(identidades))
+            .Where(x => x.Estado == EstadoDaAprovacaoDeAcao.Pendente || x.Estado == EstadoDaAprovacaoDeAcao.Aprovada)
             .OrderBy(x => x.CriadaEm).ToListAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<AprovacaoDeAcao>> ListarRecentesDoDonoAsync(string canal, long idDoDono, int limite,
-        CancellationToken cancellationToken = default) =>
-        await DbSet.Where(x => x.CanalDoDono == canal && x.IdDoDono == idDoDono)
+    public async Task<IReadOnlyList<AprovacaoDeAcao>> ListarRecentesDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
+        int limite, CancellationToken cancellationToken = default) =>
+        await DbSet.Where(DoDono(identidades))
             .OrderByDescending(x => x.CriadaEm).ThenBy(x => x.Id).Take(limite).ToListAsync(cancellationToken);
+
+    private static System.Linq.Expressions.Expression<Func<AprovacaoDeAcao, bool>> DoDono(
+        IReadOnlyCollection<IdentidadeDeCanal> identidades) =>
+        FiltroDeIdentidades.De<AprovacaoDeAcao>(identidades, x => x.CanalDoDono, x => x.IdDoDono);
 
     public async Task<IReadOnlyList<AprovacaoDeAcao>> ListarVencidasAsync(DateTimeOffset agora, int limite,
         CancellationToken cancellationToken = default) =>

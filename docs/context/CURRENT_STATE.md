@@ -1621,6 +1621,11 @@ retomada pela continuidade. Várias escritas simultâneas exigem `ParalelismoAut
 homelab. Evidência viva em 17/12/2026, Claude Code 2.1.351 com assinatura Max: escrita só na worktree sob o sandbox de SO e leitura
 de cota real.
 
+Credencial curta do Claude (AD-141): antes de despachar uma escrita cujo access token não cobre o prazo da sessão mais a margem, o
+Worker renova o login no host com `claude auth login` e o refresh token só no ambiente desse processo, uma troca por conta de cada
+vez e só sem escrita ativa da conta, porque a troca revoga o access token que as sessões em andamento usam. Enquanto não renova, o passo espera, e a esteira e o `dante tui` mostram "Aguardando renovação de
+credencial". Uma renovação que falha só é tentada de novo depois de 15 min.
+
 ### Autorização prévia por projeto (#369, AD-97)
 
 O dono pode confirmar, por hash, uma autorização com repositório, política, grupos, ações, número de Issues, paralelismo e prazo
@@ -1640,6 +1645,11 @@ Com `Orquestracao:Esteira:Habilitada=true` e uma autorização prévia confirmad
 conduz em paralelo até a PR com CI aprovado e `status:review`. O que só uma pessoa resolve para a Issue, com o motivo. `dante
 supervisionar esteira` mostra projetos, contas e Issues. Desligada por padrão e não ativada no homelab. O merge é do dono. Um CI vermelho
 depois da PR não é corrigido sozinho.
+
+Recuperação (#450, AD-142): com `Orquestracao:Esteira:{RodadasAdicionais, RetomadasDeEscrita}`, a esteira continua na mesma worktree uma
+execução bloqueada no limite de rodadas ou uma escrita encerrada antes do fim, com limite por execução. Ausentes, nada é recuperado.
+Publicação que ficou incerta é conferida no provedor e segue se a branch está no commit aprovado, e Issue encerrada por fim de sessão
+volta ao andamento quando há vaga (#454, AD-144).
 
 ### Painel de terminal (#369, AD-100)
 

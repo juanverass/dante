@@ -12,7 +12,8 @@ internal sealed record PlanoDoSandbox(
     string Estado,
     bool ComRede,
     string? CacheNuGet,
-    string? DiretorioDoPostgreSql);
+    string? DiretorioDoPostgreSql,
+    bool ComFerramentas = false);
 
 // Argumentos do bubblewrap (#341), na forma comprovada no spike #335:
 // - todos os namespaces (usuário, PID, rede, IPC, UTS, cgroup), sem namespace de usuário aninhado; sem rede além de lo;
@@ -21,7 +22,9 @@ internal sealed record PlanoDoSandbox(
 // - raízes de trabalho no mesmo caminho do host, graváveis só em Escrita; diretório Git comum sempre só leitura;
 // - --remount-ro de /, /home e /run depois de todas as montagens: pontos de montagem criados pelo bwrap não viram área
 //   gravável; graváveis ficam só as raízes (em Escrita), o HOME da sessão, /tmp e /dev/shm privados;
-// - um init fixo (sem interpolação) sobe a ponte de rede quando há egress e faz exec do agente com "$@".
+// - um init fixo (sem interpolação) sobe a ponte de rede quando há egress e faz exec do agente com "$@";
+// - em LeituraIsolada (#401, AD-105), nenhuma raiz nem Git: só o diretório vazio próprio da sessão em /trabalho e, quando
+//   há ferramentas concedidas, os sockets desta sessão só leitura em /run/dante-mcp com o repassador em /opt/dante/ponte.
 internal static class MontagemDoBubblewrap
 {
     // Arquivos de /etc do host necessários para TLS, .NET e resolução local; montados só se existirem.
@@ -59,22 +62,32 @@ internal static class MontagemDoBubblewrap
             a.AddRange(["--ro-bind", Path.Combine(plano.Estado, "etc", arquivo), "/etc/" + arquivo]);
         a.AddRange(["--bind", Path.Combine(plano.Estado, "home"), AmbienteDoSandbox.Home]);
         a.AddRange(["--ro-bind", plano.Executavel, AmbienteDoSandbox.DiretorioDoAgente + "/" + plano.NomeDoExecutavel]);
-        var vinculo = plano.Modo == ModoDoSandbox.Escrita ? "--bind" : "--ro-bind";
-        foreach (var raiz in new[] { plano.DiretorioDeTrabalho }.Concat(plano.RaizesAdicionais))
-            a.AddRange([vinculo, raiz, raiz]);
-        // Depois das raízes: o arquivo .git de cada worktree (aponta o diretório Git) e o diretório Git comum ficam só
-        // leitura mesmo dentro de uma raiz gravável; um ponto de montagem também não pode ser apagado nem renomeado.
-        foreach (var raiz in new[] { plano.DiretorioDeTrabalho }.Concat(plano.RaizesAdicionais))
-            a.AddRange(["--ro-bind-try", raiz + "/.git", raiz + "/.git"]);
-        foreach (var git in plano.DiretoriosGitComuns) a.AddRange(["--ro-bind", git, git]);
+        if (plano.Modo == ModoDoSandbox.LeituraIsolada)
+        {
+            if (plano.DiretorioDeTrabalho != AmbienteDoSandbox.DiretorioIsolado || plano.RaizesAdicionais.Count > 0 ||
+                plano.DiretoriosGitComuns.Count > 0)
+                throw new AgentProcessStartException("Leitura isolada não monta repositório; sessão recusada.");
+            a.AddRange(["--bind", Path.Combine(plano.Estado, "trabalho"), AmbienteDoSandbox.DiretorioIsolado]);
+        }
+        else
+        {
+            var vinculo = plano.Modo == ModoDoSandbox.Escrita ? "--bind" : "--ro-bind";
+            foreach (var raiz in new[] { plano.DiretorioDeTrabalho }.Concat(plano.RaizesAdicionais))
+                a.AddRange([vinculo, raiz, raiz]);
+            // Depois das raízes: o arquivo .git de cada worktree (aponta o diretório Git) e o diretório Git comum ficam só
+            // leitura mesmo dentro de uma raiz gravável; um ponto de montagem também não pode ser apagado nem renomeado.
+            foreach (var raiz in new[] { plano.DiretorioDeTrabalho }.Concat(plano.RaizesAdicionais))
+                a.AddRange(["--ro-bind-try", raiz + "/.git", raiz + "/.git"]);
+            foreach (var git in plano.DiretoriosGitComuns) a.AddRange(["--ro-bind", git, git]);
+        }
         if (plano.CacheNuGet is not null) a.AddRange(["--ro-bind", plano.CacheNuGet, AmbienteDoSandbox.Home + "/.nuget/packages"]);
         if (plano.DiretorioDoPostgreSql is not null)
             a.AddRange(["--ro-bind", plano.DiretorioDoPostgreSql, AmbienteDoSandbox.DiretorioDoPostgreSql]);
-        if (plano.ComRede)
-        {
+        if (plano.ComRede || plano.ComFerramentas)
             a.AddRange(["--ro-bind", Path.Combine(plano.Estado, "ponte"), AmbienteDoSandbox.DiretorioDaPonte]);
-            a.AddRange(["--ro-bind", Path.Combine(plano.Estado, "egress"), AmbienteDoSandbox.DiretorioDoEgress]);
-        }
+        if (plano.ComRede) a.AddRange(["--ro-bind", Path.Combine(plano.Estado, "egress"), AmbienteDoSandbox.DiretorioDoEgress]);
+        if (plano.ComFerramentas)
+            a.AddRange(["--ro-bind", Path.Combine(plano.Estado, "mcp"), AmbienteDoSandbox.DiretorioDasFerramentas]);
         // /home e /run são tmpfs próprios do sandbox: sem remontá-los, o agente gravaria ali (sem chegar ao host), e a
         // única área gravável fora das raízes tem de ser o HOME, o /tmp e o /dev/shm privados da sessão.
         a.AddRange(["--remount-ro", "/home", "--remount-ro", "/run", "--remount-ro", "/",

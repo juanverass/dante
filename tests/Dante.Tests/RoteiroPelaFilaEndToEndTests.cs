@@ -527,13 +527,13 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         }
 
         // Grupo com um agente versionado Claude implementador e um Codex revisor (#343). Devolve a resposta da criação.
-        public async Task<string> GrupoComClaudeAsync(bool ativar)
+        public async Task<string> GrupoComClaudeAsync(bool ativar, int rodadas = 0)
         {
             Assert.Contains("criado (v1)", await Send("/agente criar claude-dev driver=claude model=opus modo=auto maximo=auto " +
                 "escrita=sim capacidades=implementar repos=@first\nImplemente com testes.", 1));
             Assert.Contains("criado (v1)", await Send(CriarRev, 2));
-            var criado = await Send("/grupo criar eng roteiro=implementar:dev,revisar:rev,aprovar rodadas=0 repos=@first\n" +
-                "dev=claude-dev escrita: implementa\nrev=codex-rev: revisa", 3);
+            var criado = await Send($"/grupo criar eng roteiro=implementar:dev,revisar:rev,{(rodadas > 0 ? "corrigir:dev," : "")}aprovar " +
+                $"rodadas={rodadas} repos=@first\ndev=claude-dev escrita: implementa\nrev=codex-rev: revisa", 3);
             if (!ativar || !criado.Contains("Grupo eng criado (v1)", StringComparison.Ordinal)) return criado;
             var comando = criado.Split('\n').Single(l => l.StartsWith("Para usá-la", StringComparison.Ordinal));
             Assert.Contains("v1 ativada", await Send(comando[comando.IndexOf("/grupo ativar", StringComparison.Ordinal)..], 4));

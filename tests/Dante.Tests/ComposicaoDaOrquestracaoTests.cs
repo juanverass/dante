@@ -1,4 +1,5 @@
 using Dante.Application;
+using Dante.Application.Execucoes;
 using Dante.Infrastructure;
 using Dante.Infrastructure.Data;
 using Dante.Infrastructure.Data.Orquestracao;
@@ -61,6 +62,12 @@ public sealed class ComposicaoDaOrquestracaoTests
         Assert.Equal(60, ligada.BuildServiceProvider().GetRequiredService<EsteiraContinua>() is null ? 0
             : ligada.BuildServiceProvider().GetRequiredService<OpcoesDaEsteira>().SelecaoSegundos);
         Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RitmoSegundos", "0")));
+        // Recuperação (#450): nenhuma sem escolha do host.
+        Assert.Equal(new LimitesDeRecuperacao(0, 0), ligada.BuildServiceProvider().GetRequiredService<LimitesDeRecuperacao>());
+        Assert.Equal(new LimitesDeRecuperacao(3, 2), Compor(("Orquestracao:Esteira:RodadasAdicionais", "3"),
+            ("Orquestracao:Esteira:RetomadasDeEscrita", "2")).BuildServiceProvider().GetRequiredService<LimitesDeRecuperacao>());
+        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RodadasAdicionais", "6")));
+        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RetomadasDeEscrita", "-1")));
         Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddWorker(new ConfigurationBuilder()
             .AddInMemoryCollection([KeyValuePair.Create<string, string?>("Orquestracao:Esteira:Habilitada", "true")]).Build()));
     }

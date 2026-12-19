@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Dante.Infrastructure.Data;
+using Dante.Infrastructure.Data.Modulos;
 using Dante.Infrastructure.Data.Orquestracao;
 namespace Dante.Infrastructure.Banco;
 
@@ -18,22 +19,41 @@ public sealed class AdministracaoDoBanco(DanteDbContext context, OrquestracaoDbC
         CancellationToken cancellationToken = default) =>
         MigrarOrquestracaoAsync(destino, ambiente, BarreiraDeDestinoDaMigracao.ExpressaoDaSentinela, cancellationToken);
 
-    internal async Task<int> MigrarOrquestracaoAsync(DestinoDaMigracao destino, Func<string, string?> ambiente,
+    internal Task<int> MigrarOrquestracaoAsync(DestinoDaMigracao destino, Func<string, string?> ambiente,
+        string expressaoDaSentinela, CancellationToken cancellationToken) =>
+        MigrarComDestinoConfirmadoAsync(orquestracao ?? throw new InvalidOperationException("Ledger de orquestração não configurado."),
+            destino, ambiente, expressaoDaSentinela, cancellationToken);
+
+    // Módulo de persistência (AD-102): schema e histórico próprios, com a mesma barreira de destino da orquestração.
+    // O contexto administrativo usa a mesma conexão configurada do Brain e é descartado no fim; migrar um módulo nunca
+    // toca o Brain, o ledger nem outro módulo.
+    public Task<int> MigrarModuloAsync(ModuloDePersistencia modulo, DestinoDaMigracao destino, Func<string, string?> ambiente,
+        CancellationToken cancellationToken = default) =>
+        MigrarModuloAsync(modulo, destino, ambiente, BarreiraDeDestinoDaMigracao.ExpressaoDaSentinela, cancellationToken);
+
+    internal async Task<int> MigrarModuloAsync(ModuloDePersistencia modulo, DestinoDaMigracao destino, Func<string, string?> ambiente,
         string expressaoDaSentinela, CancellationToken cancellationToken)
     {
-        var ledger = orquestracao ?? throw new InvalidOperationException("Ledger de orquestração não configurado.");
-        BarreiraDeDestinoDaMigracao.ConferirConexao(ambiente, ledger.Database.GetConnectionString(), destino);
-        await ledger.Database.OpenConnectionAsync(cancellationToken);
+        var conexao = context.Database.GetConnectionString() ?? throw new InvalidOperationException("Banco não configurado.");
+        await using var contexto = modulo.CriarContexto(conexao);
+        return await MigrarComDestinoConfirmadoAsync(contexto, destino, ambiente, expressaoDaSentinela, cancellationToken);
+    }
+
+    internal static async Task<int> MigrarComDestinoConfirmadoAsync(DbContext alvo, DestinoDaMigracao destino,
+        Func<string, string?> ambiente, string expressaoDaSentinela, CancellationToken cancellationToken)
+    {
+        BarreiraDeDestinoDaMigracao.ConferirConexao(ambiente, alvo.Database.GetConnectionString(), destino);
+        await alvo.Database.OpenConnectionAsync(cancellationToken);
         try
         {
-            var conexao = (NpgsqlConnection)ledger.Database.GetDbConnection();
+            var conexao = (NpgsqlConnection)alvo.Database.GetDbConnection();
             var pid = await BarreiraDeDestinoDaMigracao.ConferirSessaoAsync(conexao, destino, expressaoDaSentinela, cancellationToken);
-            await ledger.Database.MigrateAsync(cancellationToken);
+            await alvo.Database.MigrateAsync(cancellationToken);
             if (conexao.State != System.Data.ConnectionState.Open || conexao.ProcessID != pid)
                 throw new InvalidOperationException("A sessão conferida não foi a que concluiu a migração.");
             return pid;
         }
-        finally { await ledger.Database.CloseConnectionAsync(); }
+        finally { await alvo.Database.CloseConnectionAsync(); }
     }
 
     public async Task<bool> VerificarSaudeAsync(CancellationToken cancellationToken = default)

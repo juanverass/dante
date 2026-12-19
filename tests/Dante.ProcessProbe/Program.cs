@@ -54,6 +54,15 @@ internal static class Program
                 Console.WriteLine("ready");
                 await Task.Delay(args.Length > 1 ? int.Parse(args[1]) : Timeout.Infinite);
                 return 0;
+            // Fecha a própria entrada e continua vivo: a próxima escrita de quem o iniciou encontra o pipe quebrado.
+            case "fechar-entrada" when OperatingSystem.IsLinux():
+                // O .NET guarda uma cópia do descritor: fecha todos os que apontam para o mesmo pipe.
+                var pipe = new FileInfo("/proc/self/fd/0").LinkTarget;
+                foreach (var descritor in Directory.GetFiles("/proc/self/fd").Where(f => new FileInfo(f).LinkTarget == pipe).ToArray())
+                    new Microsoft.Win32.SafeHandles.SafeFileHandle(int.Parse(Path.GetFileName(descritor)), ownsHandle: true).Dispose();
+                Console.WriteLine("ready");
+                await Task.Delay(Timeout.Infinite);
+                return 0;
             case "interactive":
                 // Echoes each stdin line until "exit"/"fail" or EOF; proves streaming and repeated input.
                 Console.WriteLine("ready");

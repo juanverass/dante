@@ -58,8 +58,11 @@ public sealed class LiberacaoDoRoteiroAppService(
                 return;
             }
             if (execucao.Terminal) return;
+            // A chave foi gravada com a identidade que criou o roteiro; com identidades ligadas (#402), a liberação pode vir
+            // de outra interface do mesmo dono, então o prefixo é o do dono gravado na execução.
+            var criador = new ProprietarioDaExecucao(execucao.Canal, execucao.IdDoUsuarioNoCanal);
             var inicial = trabalhos.SingleOrDefault(t => t.DisponivelEm == DateTimeOffset.MaxValue &&
-                t.ChaveDeDeduplicacao.StartsWith(ChaveDoRoteiroComClaim.Prefixo(dono, claim.Alvo!, issue), StringComparison.Ordinal));
+                t.ChaveDeDeduplicacao.StartsWith(ChaveDoRoteiroComClaim.Prefixo(criador, claim.Alvo!, issue), StringComparison.Ordinal));
             if (inicial is null || !await fila.LiberarAguardandoClaimAsync(inicial.Id, token)) return;
             await eventos.AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao,
                 TipoDeEventoDeOrquestracao.RoteiroLiberadoAposClaim, dados, fila.Agora), token);

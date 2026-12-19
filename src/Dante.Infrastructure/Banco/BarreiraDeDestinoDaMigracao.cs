@@ -15,7 +15,7 @@ public sealed record DestinoDaMigracao(string Host, int Porta, string Database, 
     public override string ToString() => $"{Host}:{Porta.ToString(CultureInfo.InvariantCulture)}/{Database}";
 }
 
-// Barreira fail-closed do `--orquestracao migrate` (#369, E4.3). O comando só migra quando três conferências passam:
+// Barreira fail-closed do `--orquestracao migrate` (#369, E4.3), também para cada módulo de persistência (AD-102). O comando só migra quando três conferências passam:
 // 1. confirmação explícita: --destino host:porta/database, --usuario e --cluster, cada um uma vez, sem argumento extra;
 //    a porta 5432 do banco canônico é recusada nesta versão;
 // 2. conexão (no cliente, antes de conectar): ConnectionStrings__Dante vem do ambiente do processo e é exatamente a
@@ -33,7 +33,7 @@ public static partial class BarreiraDeDestinoDaMigracao
     // Expressão SQL da sentinela no servidor. Só os testes a trocam (internal), nunca configuração ou argumento.
     internal const string ExpressaoDaSentinela = "current_setting('cluster_name')";
 
-    public const string Uso = "--orquestracao migrate --destino host:porta/database --usuario <papel> --cluster <cluster_name>";
+    public const string Uso = "--orquestracao migrate [--modulo <automacao|conversas|catalogo|comunicacao>] --destino host:porta/database --usuario <papel> --cluster <cluster_name>";
 
     // Variáveis que o Npgsql usa como padrão quando a connection string omite a chave: qualquer uma presente recusa.
     internal static readonly string[] VariaveisDoLibpq =

@@ -25,6 +25,8 @@ internal sealed class GitHubSimulado : HttpMessageHandler
 
     public Dictionary<int, IssueSimulada> Issues { get; } = new();
     public List<PrSimulado> Prs { get; } = new();
+    // Quantas listas de PR ainda saem vazias, como no atraso de leitura depois da criação.
+    public int AtrasarPrs { get; set; }
     public Dictionary<string, string> Refs { get; } = new(StringComparer.Ordinal) { ["main"] = Base };
     // Com um remoto Git local, as refs vêm dele (o push real das publicações).
     public string? RemotoGit { get; set; }
@@ -67,6 +69,12 @@ internal sealed class GitHubSimulado : HttpMessageHandler
     public void Falhar(string metodo, string prefixo, HttpStatusCode? status = null, bool depoisDeAplicar = false, int vezes = 1,
         int pular = 0) =>
         falhas.Add(new Falha(metodo, prefixo, depoisDeAplicar, status, vezes, pular));
+
+    // O provedor voltou: nenhuma falha pendente.
+    public void Normalizar()
+    {
+        lock (trava) falhas.Clear();
+    }
 
     // performed_via_github_app (#371): null, como o GitHub declara quando nenhuma App agiu; com viaApp, a App que agiu
     // em nome do ator (o conector da #370).
@@ -201,6 +209,7 @@ internal sealed class GitHubSimulado : HttpMessageHandler
             case ("GET", ["pulls"]):
             {
                 var head = Uri.UnescapeDataString(consulta.Split('&').First(p => p.StartsWith("head=", StringComparison.Ordinal))[5..]);
+                if (AtrasarPrs > 0 && AtrasarPrs-- > 0) return Json(HttpStatusCode.OK, new JsonArray());
                 return Json(HttpStatusCode.OK, new JsonArray(Prs.Where(p => $"dono:{p.Branch}" == head).Select(p => (JsonNode)PrJson(p)).ToArray()));
             }
             case ("GET", ["pulls", var n]):

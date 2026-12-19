@@ -264,8 +264,7 @@ public sealed class BarreiraDoBootstrapTests(Xunit.Abstractions.ITestOutputHelpe
         {
             var bin = Directory.CreateDirectory(Path.Combine(raiz.FullName, "bin")).FullName;
             var codex = Path.Combine(bin, "codex");
-            File.WriteAllText(codex, ScriptDoCodex($"exec {Dotnet} exec --runtimeconfig '{Runtime}' '{Probe}' fake-codex \"$@\""));
-            if (OperatingSystem.IsLinux()) File.SetUnixFileMode(codex, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ScriptExecutavelDeTeste.Criar(codex, ScriptDoCodex($"exec {Dotnet} exec --runtimeconfig '{Runtime}' '{Probe}' fake-codex \"$@\""));
             var start = ComandoDaLeitura(raiz.FullName, sobStrace, repeticoes);
             var relogio = Stopwatch.StartNew();
             var (codigo, saida, stderr) = await ExecutarLeituraAsync(start, raiz.FullName, TimeSpan.FromMinutes(3),
@@ -296,8 +295,7 @@ public sealed class BarreiraDoBootstrapTests(Xunit.Abstractions.ITestOutputHelpe
         {
             var bin = Directory.CreateDirectory(Path.Combine(raiz.FullName, "bin")).FullName;
             var codex = Path.Combine(bin, "codex");
-            File.WriteAllText(codex, ScriptDoCodex("/usr/bin/sleep 60 &\nprintf '%s' \"$!\" > \"$HOME/filho\"\nwait"));
-            if (OperatingSystem.IsLinux()) File.SetUnixFileMode(codex, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            ScriptExecutavelDeTeste.Criar(codex, ScriptDoCodex("/usr/bin/sleep 60 &\nprintf '%s' \"$!\" > \"$HOME/filho\"\nwait"));
             var start = ComandoDaLeitura(raiz.FullName, sobStrace, 1);
             var relogio = Stopwatch.StartNew();
             using var cancelamento = new CancellationTokenSource();

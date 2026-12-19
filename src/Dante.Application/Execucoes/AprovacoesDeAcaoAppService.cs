@@ -20,6 +20,7 @@ public sealed class AprovacoesDeAcaoAppService(
     IUnitOfWorkDaOrquestracao unidade,
     IAutorizacaoPreviaRepository autorizacoes,
     IIssueDaEsteiraRepository issuesDaEsteira,
+    IEventoDeOrquestracaoRepository eventos,
     TimeProvider? relogio = null,
     IEnumerable<IObservadorDeAcaoProtegida>? observadores = null) : IAprovacoesDeAcaoAppService
 {
@@ -58,7 +59,8 @@ public sealed class AprovacoesDeAcaoAppService(
         {
             // Execução de outro dono é indistinguível de inexistente.
             if (!dono.EDono(raiz.Canal, raiz.IdDoUsuarioNoCanal)) throw new InvalidOperationException("Execução não encontrada.");
-            solicitante = SolicitanteDaAcao.Dono(dono.Canal, dono.IdDoUsuario);
+            // Identidade ligada (#402): o solicitante dono é o dono gravado na raiz, como o banco exige.
+            solicitante = SolicitanteDaAcao.Dono(raiz.Canal, raiz.IdDoUsuarioNoCanal);
         }
         else
         {
@@ -98,7 +100,7 @@ public sealed class AprovacoesDeAcaoAppService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(dono);
-        var lista = await aprovacoes.ListarEmAbertoDoDonoAsync(dono.Canal, dono.IdDoUsuario, cancellationToken);
+        var lista = await aprovacoes.ListarEmAbertoDoDonoAsync(dono.Identidades, cancellationToken);
         var dtos = new List<AprovacaoDeAcaoDto>(lista.Count);
         foreach (var aprovacao in lista) dtos.Add(await DtoAsync(aprovacao, cancellationToken));
         return dtos;
@@ -109,7 +111,7 @@ public sealed class AprovacoesDeAcaoAppService(
     {
         ArgumentNullException.ThrowIfNull(dono);
         ArgumentOutOfRangeException.ThrowIfLessThan(limite, 1);
-        var lista = await aprovacoes.ListarRecentesDoDonoAsync(dono.Canal, dono.IdDoUsuario, Math.Min(limite, 200),
+        var lista = await aprovacoes.ListarRecentesDoDonoAsync(dono.Identidades, Math.Min(limite, 200),
             cancellationToken);
         var dtos = new List<AprovacaoDeAcaoDto>(lista.Count);
         foreach (var aprovacao in lista) dtos.Add(await DtoAsync(aprovacao, cancellationToken));
@@ -146,8 +148,9 @@ public sealed class AprovacoesDeAcaoAppService(
         else
         {
             // Hash diferente do exibido: InvalidOperationException do domínio, com a mensagem para a pessoa.
-            aprovacao.Aprovar(decisor.Canal, decisor.IdDoUsuario, hashConfirmado, agora);
+            aprovacao.Aprovar(aprovacao.CanalDoDono, aprovacao.IdDoDono, hashConfirmado, agora);
             desfecho = DesfechoDaDecisaoDeAcao.Aprovada;
+            await RegistrarInterfaceAsync(aprovacao, decisor, agora, cancellationToken);
         }
         return await GravarDecisaoAsync(aprovacao, desfecho, cancellationToken);
     }
@@ -173,7 +176,9 @@ public sealed class AprovacoesDeAcaoAppService(
             return new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.NaoEncontrada, null);
         if (aprovacao.Estado != EstadoDaAprovacaoDeAcao.Pendente)
             return new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.JaDecidida, await DtoAsync(aprovacao, cancellationToken));
-        aprovacao.Recusar(decisor.Canal, decisor.IdDoUsuario, ProtecaoDeSegredos.Redigir(motivo), relogio.GetUtcNow());
+        var agora = relogio.GetUtcNow();
+        aprovacao.Recusar(aprovacao.CanalDoDono, aprovacao.IdDoDono, ProtecaoDeSegredos.Redigir(motivo), agora);
+        await RegistrarInterfaceAsync(aprovacao, decisor, agora, cancellationToken);
         return await GravarDecisaoAsync(aprovacao, DesfechoDaDecisaoDeAcao.Recusada, cancellationToken);
     }
 
@@ -347,6 +352,25 @@ public sealed class AprovacoesDeAcaoAppService(
         {
             return false;
         }
+    }
+
+    // Um dono, várias interfaces (#402, AD-106): o banco exige que o decisor gravado seja o dono da raiz, então quem decide
+    // pelo dono a partir de outra interface ligada grava o dono, e a interface por onde a decisão veio fica no evento da
+    // execução, gravado na mesma transação da decisão (some com ela se outra decisão vencer).
+    private async Task RegistrarInterfaceAsync(AprovacaoDeAcao aprovacao, ProprietarioDaExecucao decisor, DateTimeOffset agora,
+        CancellationToken cancellationToken)
+    {
+        var execucao = await execucoes.ObterPorIdAsync(aprovacao.IdExecucao, cancellationToken) ??
+            throw new InvalidOperationException("Execução não encontrada.");
+        var dados = JsonSerializer.Serialize(new Dictionary<string, string?>
+        {
+            ["acao"] = aprovacao.Acao,
+            ["aprovacao"] = aprovacao.Id.ToString("D"),
+            ["decisao"] = aprovacao.Estado.ToString(),
+            ["autor"] = decisor.Autor
+        });
+        await eventos.AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao, TipoDeEventoDeOrquestracao.SolicitacaoResolvida,
+            dados, agora), cancellationToken);
     }
 
     private async Task<AprovacaoDeAcao?> DoDonoAsync(ProprietarioDaExecucao dono, Guid id, CancellationToken cancellationToken) =>

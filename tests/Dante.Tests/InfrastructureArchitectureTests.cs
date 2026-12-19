@@ -9,12 +9,16 @@ namespace Dante.Tests;
 public sealed class InfrastructureArchitectureTests
 {
     // Cada contexto tem migrations e snapshot próprios, na sua pasta: Brain em Data/Migrations e o ledger de execuções
-    // (AD-66 ledger, AD-68 agentes, AD-67 fila, AD-71 worktrees) em Data/Orquestracao/Migrations. Nenhuma migration fica
-    // sem contexto.
+    // (AD-66 ledger, AD-68 agentes, AD-67 fila, AD-71 worktrees) em Data/Orquestracao/Migrations, e cada módulo da AD-102
+    // em Data/<Modulo>/Migrations. Nenhuma migration fica sem contexto.
     [Theory]
     [InlineData(typeof(DanteDbContext), 14, "Dante.Infrastructure.Data.Migrations", "Data/Migrations")]
-    [InlineData(typeof(Dante.Infrastructure.Data.Orquestracao.OrquestracaoDbContext), 15,
+    [InlineData(typeof(Dante.Infrastructure.Data.Orquestracao.OrquestracaoDbContext), 17,
         "Dante.Infrastructure.Data.Orquestracao.Migrations", "Data/Orquestracao/Migrations")]
+    [InlineData(typeof(Dante.Infrastructure.Data.Automacao.AutomacaoDbContext), 1, "Dante.Infrastructure.Data.Automacao.Migrations", "Data/Automacao/Migrations")]
+    [InlineData(typeof(Dante.Infrastructure.Data.Conversas.ConversasDbContext), 1, "Dante.Infrastructure.Data.Conversas.Migrations", "Data/Conversas/Migrations")]
+    [InlineData(typeof(Dante.Infrastructure.Data.Catalogo.CatalogoDbContext), 1, "Dante.Infrastructure.Data.Catalogo.Migrations", "Data/Catalogo/Migrations")]
+    [InlineData(typeof(Dante.Infrastructure.Data.Comunicacao.ComunicacaoDbContext), 1, "Dante.Infrastructure.Data.Comunicacao.Migrations", "Data/Comunicacao/Migrations")]
     public void MigrationsESnapshotPertencemSomenteAInfrastructure(Type contexto, int quantidade, string ns, string pasta)
     {
         var assembly = typeof(DanteDbContext).Assembly;

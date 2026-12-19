@@ -19,6 +19,9 @@ internal static class WorkerComposition
 {
     public static IServiceCollection AddWorker(this IServiceCollection services, IConfiguration configuration)
     {
+        // Um dono, várias interfaces (#402, AD-106): só da configuração do host, lida aqui; inválida ou com a mesma identidade
+        // de canal em dois donos, impede a partida. Os adaptadores (Telegram, supervisão) resolvem o dono canônico por ela.
+        services.AddSingleton(ConfiguracaoDeIdentidades.Ler(configuration));
         // Sandbox de SO (AD-78/AD-79): só com SandboxDeSo:Habilitado=true explícito. Sem ele, nada muda: o lançador não
         // atende sandbox e a escrita é só a do sandbox da própria CLI (Codex). Antes da fila: a reconciliação dos scopes
         // órfãos do sandbox roda antes de qualquer trabalho ser reivindicado.
@@ -31,6 +34,14 @@ internal static class WorkerComposition
         if (OrquestracaoHabilitada(configuration)) services.AddSingleton<TelegramAgentes>();
         // Grupos de agentes (AD-69, #308): mesma condição; sem ela, /grupos e /grupo respondem indisponível.
         if (OrquestracaoHabilitada(configuration)) services.AddSingleton<TelegramGrupos>();
+        // Módulos de persistência independentes (AD-102): mesma condição; cada um tem o próprio ponto de registro.
+        if (OrquestracaoHabilitada(configuration))
+        {
+            Automacao.ComposicaoDeAutomacao.AddModuloDeAutomacao(services, configuration);
+            Conversas.ComposicaoDeConversas.AddModuloDeConversas(services, configuration);
+            Catalogo.ComposicaoDeCatalogo.AddModuloDeCatalogo(services, configuration);
+            Comunicacao.ComposicaoDeComunicacao.AddModuloDeComunicacao(services, configuration);
+        }
         // Acompanhamento e controle de execuções (#305): mesma condição; sem ele, /execucoes, /execucao e /aguardando
         // respondem que não está habilitado, e /cancel segue só com os jobs em memória.
         if (OrquestracaoHabilitada(configuration)) services.AddSingleton<TelegramExecucoes>();
@@ -90,6 +101,7 @@ internal static class WorkerComposition
         if (OrquestracaoHabilitada(configuration))
         {
             services.AddSingleton(esteira);
+            services.AddSingleton(LimitesDeRecuperacao(configuration));
             services.AddSingleton<EsteiraContinua>();
             if (esteira.Habilitada) services.AddHostedService(provider => provider.GetRequiredService<EsteiraContinua>());
         }
@@ -242,6 +254,15 @@ internal static class WorkerComposition
             Inteiro(secao["SelecaoSegundos"]) ?? padrao.SelecaoSegundos);
         opcoes.Validar();
         return opcoes;
+    }
+
+    // Orquestracao:Esteira:{RodadasAdicionais, RetomadasDeEscrita} (#450, AD-142); ausentes, nada é recuperado.
+    internal static LimitesDeRecuperacao LimitesDeRecuperacao(IConfiguration configuration)
+    {
+        var secao = configuration.GetSection("Orquestracao:Esteira");
+        var limites = new LimitesDeRecuperacao(Inteiro(secao["RodadasAdicionais"]) ?? 0, Inteiro(secao["RetomadasDeEscrita"]) ?? 0);
+        limites.Validar();
+        return limites;
     }
 
     // Orquestracao:Entrega:{AutorNome, AutorEmail}: obrigatórias para entregar; nunca herdadas do Git do host.

@@ -397,6 +397,9 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests : IDisposable
 
         public Task<string?> ObservarAsync(ComandoDeMutacaoDeCodigo comando, CancellationToken cancellationToken = default) =>
             real.ObservarAsync(comando, cancellationToken);
+
+        public Task<bool?> EfeitoConfirmadoAsync(ComandoDeMutacaoDeCodigo comando, CancellationToken cancellationToken = default) =>
+            real.EfeitoConfirmadoAsync(comando, cancellationToken);
     }
 
     // Escreve de verdade e então "cai" antes de devolver o desfecho.
@@ -411,5 +414,8 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests : IDisposable
 
         public Task<string?> ObservarAsync(ComandoDeMutacaoDeCodigo comando, CancellationToken cancellationToken = default) =>
             real.ObservarAsync(comando, cancellationToken);
+
+        public Task<bool?> EfeitoConfirmadoAsync(ComandoDeMutacaoDeCodigo comando, CancellationToken cancellationToken = default) =>
+            real.EfeitoConfirmadoAsync(comando, cancellationToken);
     }
 }

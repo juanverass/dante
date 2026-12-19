@@ -13,6 +13,8 @@ public enum TipoDePassoDaEsteira
     AprovarArtefato,
     CorrigirArtefato,
     ConferirCi,
+    // Causa que a esteira resolve sozinha, dentro do limite do host (#450, AD-142): a mesma execução continua.
+    Recuperar,
     Entregar,
     // Só uma pessoa resolve; a esteira para esta Issue e libera a vaga do projeto.
     ChamarPessoa,
@@ -23,7 +25,22 @@ public enum TipoDePassoDaEsteira
 public sealed record PassoDaEsteira(TipoDePassoDaEsteira Tipo, string Motivo, DefinicaoDeAcao? Acao = null, Guid? Aprovacao = null);
 
 // Última situação de uma ação da execução, e quantos pedidos dela já terminaram sem efeito.
-public sealed record SituacaoDaAcao(Guid Id, EstadoDaAprovacaoDeAcao Estado, string? Motivo, int SemEfeito);
+public sealed record SituacaoDaAcao(Guid Id, EstadoDaAprovacaoDeAcao Estado, string? Motivo, int SemEfeito)
+{
+    // Só de um Incerto que se confere por leitura (#454, AD-144); nulo nos demais.
+    public ConferenciaDoEfeito? Conferencia { get; init; }
+}
+
+// O que o provedor mostra agora sobre um efeito incerto.
+public enum ConferenciaDoEfeito
+{
+    // Exatamente o estado aprovado: o efeito aconteceu.
+    Confirmado,
+    // Ainda não aparece (ou não deu para ler), e a janela de conferência não acabou.
+    Pendente,
+    // Não apareceu na janela.
+    NaoConfirmado
+}
 
 // Fatos de uma Issue em andamento, todos do ledger e lidos agora: depois de um reinício, a decisão é a mesma.
 public sealed record FatosDaEsteira
@@ -39,6 +56,10 @@ public sealed record FatosDaEsteira
     public bool PodeCorrigir { get; init; }
     // Nulo: ainda não conferido para o head da PR.
     public bool? CiAprovado { get; init; }
+    // O passo voltou à fila esperando a renovação da credencial do provider no host (AD-141): nenhum agente trabalha.
+    public bool AguardandoCredencial { get; init; }
+    // O que ainda pode ser recuperado numa execução parada; nulo quando nada pode.
+    public RecuperacaoPossivelDto? Recuperacao { get; init; }
 }
 
 // O próximo passo de uma Issue sob a autorização prévia (#369, AD-99). Função pura sobre o ledger, sem estado próprio: a ordem é a
@@ -54,6 +75,9 @@ public static class DecisaoDaEsteira
     public static PassoDaEsteira Decidir(FatosDaEsteira fatos)
     {
         ArgumentNullException.ThrowIfNull(fatos);
+        if (fatos is { Recuperacao: { } recuperacao, Execucao: EstadoDaExecucao.Falhou or EstadoDaExecucao.Bloqueada or EstadoDaExecucao.Interrompida } &&
+            fatos.Concedidas.Contains(AutorizacaoPrevia.DecidirArtefato))
+            return new(TipoDePassoDaEsteira.Recuperar, Juntar(recuperacao.Descricao, fatos.MotivoDaExecucao));
         switch (fatos.Execucao)
         {
             case EstadoDaExecucao.Falhou or EstadoDaExecucao.Cancelada:
@@ -67,7 +91,8 @@ public static class DecisaoDaEsteira
                 new(TipoDePassoDaEsteira.LiberarRoteiro, "claim executado", Aprovacao: fatos.Acoes[CatalogoDeAcoes.ReivindicarIssue.Nome].Id);
         }
         if (fatos.Execucao != EstadoDaExecucao.Concluida)
-            return fatos.ArtefatoPendente ? Artefato(fatos) : Aguardar("agentes trabalhando");
+            return fatos.ArtefatoPendente ? Artefato(fatos)
+                : Aguardar(fatos.AguardandoCredencial ? ControleDeContas.AguardandoRenovacao : "agentes trabalhando");
         foreach (var acao in AposAprovacao)
             if (Pendencia(fatos, acao) is { } pendencia) return pendencia;
         if (fatos.CiAprovado is null) return new(TipoDePassoDaEsteira.ConferirCi, "PR aberta");
@@ -103,6 +128,10 @@ public static class DecisaoDaEsteira
             EstadoDaAprovacaoDeAcao.Pendente => concedida ? new(TipoDePassoDaEsteira.Agir, acao.Descricao, acao, situacao.Id)
                 : Aguardar($"{acao.Nome} espera a sua aprovação"),
             EstadoDaAprovacaoDeAcao.EmExecucao => Aguardar($"{acao.Nome} em execução"),
+            // O registro incerto não muda nem é refeito: o provedor é que mostra a ação cumprida.
+            EstadoDaAprovacaoDeAcao.Incerto when situacao.Conferencia == ConferenciaDoEfeito.Confirmado => null,
+            EstadoDaAprovacaoDeAcao.Incerto when situacao.Conferencia == ConferenciaDoEfeito.Pendente =>
+                Aguardar($"conferindo no provedor o efeito de {acao.Nome}"),
             EstadoDaAprovacaoDeAcao.Incerto => Pessoa(Juntar($"{acao.Nome} com efeito incerto; nada é repetido", situacao.Motivo)),
             EstadoDaAprovacaoDeAcao.Recusada => Pessoa($"você recusou {acao.Nome}"),
             _ => situacao.SemEfeito < MaximoSemEfeito ? new(TipoDePassoDaEsteira.Agir, acao.Descricao, acao)

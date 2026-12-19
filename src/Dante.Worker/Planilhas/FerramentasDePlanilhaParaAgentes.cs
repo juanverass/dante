@@ -1,4 +1,8 @@
-using System.Reflection;
+using System.Collections.Concurrent;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Dante.Application.Planilhas;
 using Dante.Worker.Sessions;
 
@@ -11,8 +15,106 @@ public sealed class FerramentasDePlanilhaParaAgentes(
     IServiceScopeFactory scopes,
     IConfiguration configuration,
     ILogger<FerramentasDePlanilhaParaAgentes> logger,
-    (string Command, IReadOnlyList<string> Prefix)? comando = null) : IProvedorDeFerramentas
+    (string Command, IReadOnlyList<string> Prefix)? comando = null) : IProvedorDeFerramentas, IDisposable
 {
+    private sealed class Canal(NamedPipeServerStream pipe)
+    {
+        public NamedPipeServerStream Pipe { get; } = pipe;
+        public CancellationTokenSource Cancelamento { get; } = new();
+    }
+
+    private readonly ConcurrentDictionary<string, Canal> canais = new();
+    private bool descartado;
+
+    // Sessão em leitura isolada (#401, AD-105): além do servidor comum, um canal exclusivo da sessão (pipe aleatório, só
+    // do mesmo usuário, uma conexão) por onde o processo servidor confinado manda só tools/call. A credencial cifrada, o
+    // cadastro e a rede do Google ficam no Worker; a origem da auditoria é fixada aqui. As demais sessões não mudam.
+    public async Task<IReadOnlyList<AgentToolServer>> ForSessionAsync(string sessionId, SessionStartRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var servidores = await ForAsync(request.OwnerUserId, request.Agent, cancellationToken);
+        if (servidores.Count == 0 || request.RegisteredAgent?.LeituraIsolada != true) return servidores;
+        if (descartado) return [];
+        var nome = ServidorMcpDePlanilhas.PrefixoDoPipe + Guid.NewGuid().ToString("N");
+        var pipe = new NamedPipeServerStream(nome, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 4096, 4096);
+        var canal = new Canal(pipe);
+        if (!canais.TryAdd(sessionId, canal))
+        {
+            pipe.Dispose();
+            canal.Cancelamento.Dispose();
+            return [];
+        }
+        var agente = request.Agent.ToString().ToLowerInvariant();
+        _ = AtenderAsync(canal, new OrigemDaSolicitacao("mcp", $"telegram:{request.OwnerUserId}", agente));
+        return servidores.Select(servidor => servidor with
+        {
+            Confinado = ServidorConfinadoDoWorker.Para(comando, [ServidorMcpDePlanilhas.Argumento, "--pipe", nome], [nome])
+        }).ToArray();
+    }
+
+    public void EndSession(string sessionId)
+    {
+        if (!canais.TryRemove(sessionId, out var canal)) return;
+        canal.Cancelamento.Cancel();
+        canal.Pipe.Dispose();
+    }
+
+    public void Dispose()
+    {
+        descartado = true;
+        foreach (var sessao in canais.Keys.ToArray()) EndSession(sessao);
+    }
+
+    // Lado do Worker do canal: cada linha é {nome, argumentos}; a resposta é o resultado MCP da ferramenta, executada com a
+    // origem do canal. Linha acima do limite é descartada sem acumular e respondida com erro.
+    private async Task AtenderAsync(Canal canal, OrigemDaSolicitacao origem)
+    {
+        var ct = canal.Cancelamento.Token;
+        try
+        {
+            using (var conectar = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                conectar.CancelAfter(TimeSpan.FromMinutes(2));
+                await canal.Pipe.WaitForConnectionAsync(conectar.Token);
+            }
+            using var leitor = new StreamReader(canal.Pipe, Encoding.UTF8, false, 4096, true);
+            await using var escritor = new StreamWriter(canal.Pipe, new UTF8Encoding(false), 4096, true) { AutoFlush = true };
+            var servidor = new ServidorMcpDePlanilhas(scopes, origem);
+            while (await Brain.ServidorMcpDoBrain.LerOuDescartarLinhaAsync(leitor, ServidorMcpDePlanilhas.MaximoDaChamada, ct) is { } lida)
+            {
+                JsonObject resultado;
+                if (lida.Excedida) resultado = ServidorMcpDePlanilhas.Conteudo("Pedido acima do limite.", erro: true);
+                else
+                {
+                    JsonObject? chamada;
+                    try { chamada = JsonNode.Parse(lida.Texto!) as JsonObject; }
+                    catch (JsonException) { chamada = null; }
+                    try
+                    {
+                        resultado = chamada?["nome"] is JsonValue nomeDaFerramenta && nomeDaFerramenta.TryGetValue<string>(out var ferramenta)
+                            ? await servidor.ChamarAsync(ferramenta, chamada["argumentos"] as JsonObject ?? [], ct)
+                            : ServidorMcpDePlanilhas.Conteudo("Pedido inválido.", erro: true);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        // Uma falha inesperada responde só àquele pedido, como no servidor stdio.
+                        resultado = ServidorMcpDePlanilhas.Conteudo($"Falha interna ({exception.GetType().Name}).", erro: true);
+                    }
+                }
+                await escritor.WriteLineAsync(resultado.ToJsonString().AsMemory(), ct);
+                if (lida.Abortada) return;
+            }
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException)
+        {
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning("Canal de planilhas da sessão isolada encerrado com falha ({ErrorType}).", exception.GetType().Name);
+        }
+    }
+
     public async Task<IReadOnlyList<AgentToolServer>> ForAsync(long ownerUserId, AgentKind agent,
         CancellationToken cancellationToken = default)
     {
@@ -29,7 +131,7 @@ public sealed class FerramentasDePlanilhaParaAgentes(
             return [];
         }
 
-        var (command, prefix) = comando ?? Executavel();
+        var (command, prefix) = comando ?? ServidorConfinadoDoWorker.DoProcesso();
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["HOME"] = Environment.GetEnvironmentVariable("HOME") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
@@ -44,15 +146,5 @@ public sealed class FerramentasDePlanilhaParaAgentes(
                 [.. prefix, ServidorMcpDePlanilhas.Argumento, "--origem", $"telegram:{ownerUserId}", "--agente", agent.ToString().ToLowerInvariant()],
                 environment, ServidorMcpDePlanilhas.FerramentasDeLeitura)
         ];
-    }
-
-    // O apphost (Dante.Worker) roda direto; sob "dotnet Dante.Worker.dll", a dll vai como primeiro argumento.
-    private static (string Command, IReadOnlyList<string> Prefix) Executavel()
-    {
-        var processo = Environment.ProcessPath ?? throw new InvalidOperationException("Executável do Worker desconhecido.");
-        var entrada = Assembly.GetEntryAssembly()?.Location;
-        return Path.GetFileNameWithoutExtension(processo).Equals("dotnet", StringComparison.OrdinalIgnoreCase) && entrada is { Length: > 0 }
-            ? (processo, [entrada])
-            : (processo, []);
     }
 }

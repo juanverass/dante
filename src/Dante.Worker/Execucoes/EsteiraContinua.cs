@@ -87,7 +87,7 @@ public sealed class EsteiraContinua(
         {
             var avanco = await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().AvancarAsync(id, cancellationToken));
             if (avanco.Mudou) logger.LogInformation("Esteira: {Passo}: {Motivo}.", avanco.Passo, avanco.Motivo);
-            if (avanco.Passo == TipoDePassoDaEsteira.LiberarRoteiro) sinal.Sinalizar();
+            if (avanco.Passo is TipoDePassoDaEsteira.LiberarRoteiro or TipoDePassoDaEsteira.Recuperar) sinal.Sinalizar();
             if (avanco.RepetirApos is { } espera) proximas[id] = relogio.GetUtcNow() + espera;
             if (!avanco.Mudou || avanco.RepetirApos is not null) return;
         }
@@ -96,6 +96,14 @@ public sealed class EsteiraContinua(
     private async Task EscolherAsync(Guid id, string alias, ProprietarioDaExecucao dono, CancellationToken cancellationToken)
     {
         if (!Vez(id)) return;
+        // O que já tem trabalho guardado vem antes de Issue nova. Uma por volta: a vaga já mudou.
+        if (await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().ReabrirRecuperavelAsync(id, cancellationToken)) is { } reaberta)
+        {
+            logger.LogInformation("Esteira em {Alias}: {Motivo}.", alias, reaberta);
+            selecoes[alias] = new(alias, reaberta, relogio.GetUtcNow());
+            proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
+            return;
+        }
         var escolha = await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().EscolherAsync(id, cancellationToken));
         var motivo = escolha.Motivo;
         if (escolha is { Issue: { } issue, Grupo: { } grupo, Objetivo: { } objetivo })

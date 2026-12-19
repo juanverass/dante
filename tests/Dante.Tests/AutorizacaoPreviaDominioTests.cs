@@ -56,6 +56,27 @@ public sealed class AutorizacaoPreviaDominioTests
         Assert.False(Nova(issues: [7]).AdmiteIssue(8));
     }
 
+    // #452 (AD-143).
+    [Fact]
+    public void TrocaEntraNoHashSemMudarODeQuemNaoTroca()
+    {
+        AutorizacaoPrevia Troca(Guid? substitui, int[]? refazer = null, int[]? issues = null) => new("@app", "cli-local", 990, new string('b', 64),
+            [Grupo], AutorizacaoPrevia.AcoesAutorizaveis, issues ?? [7, 8], 2, 5, Quando, Quando + TimeSpan.FromDays(7), substitui, refazer);
+        var anterior = new Guid("1f0c9a52-0000-4000-8000-000000000002");
+        // O texto canônico das autorizações que já existem no banco.
+        Assert.Equal("{\"acoes\":[\"dante.decidir_artefato\"],\"alias\":\"@app\",\"canal\":\"cli-local\",\"criadaEm\":\"2026-12-17T12:00:00.000000Z\"," +
+            "\"dono\":990,\"formato\":\"1\",\"grupos\":[\"" + Grupo + "\"],\"issues\":[7],\"maximoDeIssues\":5,\"paralelismo\":2," +
+            "\"politica\":\"" + new string('b', 64) + "\",\"validaAte\":\"2026-12-24T12:00:00.000000Z\"}",
+            Nova(acoes: [AutorizacaoPrevia.DecidirArtefato], issues: [7]).Conteudo);
+        Assert.Equal(5, new[] { Troca(null), Troca(anterior), Troca(Guid.NewGuid()), Troca(anterior, [7]), Troca(anterior, [7, 8]) }
+            .Select(a => a.Hash).Distinct().Count());
+        foreach (var invalida in new Action[]
+                 {
+                     () => Troca(null, [7]), () => Troca(anterior, [9]), () => Troca(Guid.Empty), () => Troca(anterior, [0], [])
+                 })
+            Assert.ThrowsAny<ArgumentException>(invalida);
+    }
+
     [Fact]
     public void PrioridadeOrdenaSemAutorizar()
     {

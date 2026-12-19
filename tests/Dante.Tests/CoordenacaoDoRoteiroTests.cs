@@ -543,7 +543,10 @@ public sealed class CoordenacaoDoRoteiroTests : IDisposable
         await gerenciador.CriarOuAdotarAsync(w);
         var vazia = await gerenciador.ResumirAlteracoesAsync(w, 1000);
         Assert.True(vazia.Vazias);
+        Assert.True((await gerenciador.ResumirAlteracoesAsync(w, 0)).Vazias);
         File.AppendAllText(Path.Combine(w.Caminho, "README.md"), "linha nova\n");
+        // Sem arquivo novo e com o diff cortado inteiro, ainda há alterações.
+        Assert.False((await gerenciador.ResumirAlteracoesAsync(w, 0)).Vazias);
         File.WriteAllText(Path.Combine(w.Caminho, "novo.txt"), "conteúdo\n");
         var resumo = await gerenciador.ResumirAlteracoesAsync(w, 1000);
         Assert.Contains("+linha nova", resumo.Diff);
@@ -695,6 +698,9 @@ internal sealed class RoteirosFalso : IRoteirosAppService
     public Task<bool> SubstituirObjetivoAsync(ProprietarioDaExecucao proprietario, string codigo, string objetivo, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<ResultadoDaDecisaoDto> RevisarNovamenteAsync(ProprietarioDaExecucao proprietario, string codigo, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<ResultadoDaDecisaoDto> RefazerRevisaoAsync(ProprietarioDaExecucao proprietario, string codigo, string hashDoArtefato, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<RecuperacaoPossivelDto?> ObterRecuperacaoAsync(Guid idExecucao, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<string?> RecuperarAsync(Guid idExecucao, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<bool> EscritaRetomadaAsync(Guid idEtapa, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<string?> RecusaDaRevisaoRefeitaAsync(Guid idEtapa, string hashAtual, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task RegistrarValidacaoAsync(PosseDoTrabalho posse, Guid idEtapa, ResultadoDaValidacaoDto resultado, int tentativa,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();

@@ -82,6 +82,18 @@ public interface IRoteirosAppService
     // é mais a autorizada. Nulo quando confere ou quando a etapa não é refeita.
     Task<string?> RecusaDaRevisaoRefeitaAsync(Guid idEtapa, string hashAtual, CancellationToken cancellationToken = default);
 
+    // Recuperação de uma execução parada sob autorização prévia (#450, AD-142): o que ainda é possível agora, pelo ledger e pelos
+    // limites do host, ou nulo. Só lê; a worktree é conferida em RecuperarAsync.
+    Task<RecuperacaoPossivelDto?> ObterRecuperacaoAsync(Guid idExecucao, CancellationToken cancellationToken = default);
+
+    // Executa a recuperação na mesma execução e na mesma worktree, e a registra. Nulo quando recuperou; senão, o motivo da recusa, sem
+    // nada gravado. Exige a autorização prévia da Issue em vigor, com a decisão do artefato concedida. Não aprova nada: o
+    // resultado passa por validação e revisão novas.
+    Task<string?> RecuperarAsync(Guid idExecucao, CancellationToken cancellationToken = default);
+
+    // A etapa continua uma escrita cuja sessão terminou antes do fim: quem a executa parte do que já está na worktree.
+    Task<bool> EscritaRetomadaAsync(Guid idEtapa, CancellationToken cancellationToken = default);
+
     // Resultado do build e dos testes de um artefato (#369, AD-98), sob posse da etapa de escrita que o produziu.
     Task RegistrarValidacaoAsync(PosseDoTrabalho posse, Guid idEtapa, ResultadoDaValidacaoDto resultado, int tentativa,
         CancellationToken cancellationToken = default);

@@ -1,4 +1,5 @@
 using Dante.Application.Execucoes;
+using Dante.Domain.Execucoes;
 
 namespace Dante.Application.IntegracaoDeCodigo;
 
@@ -40,4 +41,11 @@ public interface IMutacoesDeCodigoAppService
     // mutação de código.
     Task<ExecucaoDeAcaoDto?> ExecutarAprovadaAsync(ProprietarioDaExecucao dono, Guid idAprovacao,
         CancellationToken cancellationToken = default);
+
+    // O efeito de uma mutação que ficou Incerta está no provedor, exatamente como foi aprovado (#454, AD-144). Só lê.
+    // Nulo se não deu para ler.
+    Task<bool?> EfeitoConfirmadoAsync(AprovacaoDeAcao aprovacao, CancellationToken cancellationToken = default);
+
+    // Por que o trabalho de uma Issue já reivindicada não pode continuar agora (fechada, outro status); nulo se pode. Só lê.
+    Task<string?> ImpedimentoDaIssueAsync(string alias, int issue, CancellationToken cancellationToken = default);
 }

@@ -12,6 +12,9 @@ internal static class AmbienteDoSandbox
     internal const string DiretorioDaPonte = "/opt/dante/ponte";
     internal const string DiretorioDoEgress = "/run/dante-egress";
     internal const string DiretorioDoPostgreSql = "/run/pg";
+    // Leitura isolada (#401, AD-105): sockets da ponte de ferramentas desta sessão e o diretório vazio próprio do agente.
+    internal const string DiretorioDasFerramentas = "/run/dante-mcp";
+    internal const string DiretorioIsolado = "/trabalho";
     internal const int PortaDaPonte = 3128;
 
     // Variáveis que só o D.A.N.T.E. define: o perfil e o repositório não as sobrescrevem.

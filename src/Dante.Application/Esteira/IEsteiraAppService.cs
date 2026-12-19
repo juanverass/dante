@@ -16,9 +16,13 @@ public interface IEsteiraAppService
     // A próxima Issue que a autorização admite agora, ou o motivo de não haver. Só lê.
     Task<EscolhaDaEsteiraDto> EscolherAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
 
+    // Com vaga na autorização, devolve ao andamento uma Issue que a esteira encerrou porque a sessão acabou antes do fim, se a execução
+    // dela ainda pode ser recuperada (#454, AD-144). O motivo quando reabriu uma; nulo quando não há o que reabrir.
+    Task<string?> ReabrirRecuperavelAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
+
     // Um passo da Issue assumida: decide pelo ledger e executa no máximo um efeito.
     Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default);
 
-    // O dono resolveu a pendência de uma Issue parada. Nulo se não é dele; InvalidOperationException se não está parada.
+    // O dono resolveu a pendência de uma Issue parada, ou quer de volta uma encerrada que ainda é recuperável. Nulo se não é dele; InvalidOperationException se não pode voltar.
     Task<IssueDaEsteiraDto?> RetomarAsync(ProprietarioDaExecucao dono, string codigo, CancellationToken cancellationToken = default);
 }

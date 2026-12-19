@@ -6,8 +6,10 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 
 // Sandbox de sistema operacional aplicado de fora ao processo inteiro de uma CLI de agente (#341, spike #335):
 // bubblewrap dentro do scope systemd da AD-63. O modo vem do papel da sessão (escrita ou leitura), nunca do prompt nem do
-// conteúdo da worktree: em Escrita, só as worktrees são graváveis; em Leitura, nada é.
-public enum ModoDoSandbox { Leitura, Escrita }
+// conteúdo da worktree: em Escrita, só as worktrees são graváveis; em Leitura, nada é. Em LeituraIsolada (#401, AD-105) não
+// há repositório: o agente vê só o runtime mínimo e um diretório vazio próprio da sessão, e é o único modo que recebe as
+// ferramentas do D.A.N.T.E. pela ponte por sessão.
+public enum ModoDoSandbox { Leitura, Escrita, LeituraIsolada }
 
 // Como o host entrega a credencial do provider ao sandbox. Nenhuma: o processo não recebe credencial. Claude: só o
 // access token OAuth do host, sem refresh token; renovar é papel do host, antes da sessão, nunca do agente.

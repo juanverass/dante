@@ -53,6 +53,25 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM orquestracao.eventos WHERE dados::text LIKE '%CS1002%'"));
     }
 
+    // O caso da E19 do piloto: a entrega só edita e apaga arquivos que já existiam, e precisa da validação como qualquer outra.
+    [PostgreSqlFact]
+    public async Task EntregaSemArquivoNovoTambemEhValidada()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco);
+        var validacao = new ValidacaoFalsa(_ => null);
+        a.Validacao = validacao;
+        await a.IniciarAsync();
+        await a.GrupoAtivoAsync(rodadas: 0);
+        await a.Send("/grupo eng @first edite o arquivo", 10);
+        var driver = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        File.AppendAllText(Path.Combine(driver.StartOptions!.WorkingDirectory, "README.md"), "editado\n");
+        Concluir(driver, "Pronto.");
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão da rodada 0"), driver);
+        Assert.Contains("ambiente isolado: aprovado", revisor.Calls.Single(c => c.StartsWith("turn:")));
+        Assert.Single(validacao.Hashes);
+    }
+
     [PostgreSqlFact]
     public async Task ValidacaoQueNuncaPassaParaDeCorrigirEORevisorSabe()
     {
@@ -75,6 +94,40 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Equal(3L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.eventos WHERE tipo = {(int)TipoDeEventoDeOrquestracao.ArtefatoValidado}"));
     }
 
+    // #450: a vaga cobriu uma sessão só. Com o token curto, a sessão de correção não é aberta, e a falha diz a causa que a esteira
+    // sabe recuperar, em vez de uma recusa genérica.
+    [PostgreSqlFact]
+    public async Task CredencialQueEncurtaDentroDoPassoNaoAbreOutraSessaoEFicaRecuperavel()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco);
+        var credencial = new CredencialQueEncurta();
+        a.Contas = new ControleDeContas(new Dictionary<Dante.Domain.Agentes.AgentKind, OpcoesDaConta>
+        {
+            [Dante.Domain.Agentes.AgentKind.Claude] = new(), [Dante.Domain.Agentes.AgentKind.Codex] = new()
+        }, new CotasFalsas(), credencial);
+        a.Validacao = new ValidacaoFalsa(_ => "Failed: Teste.X");
+        await a.IniciarAsync();
+        await a.GrupoAtivoAsync(rodadas: 0);
+        var codigo = Regex.Match(await a.Send("/grupo eng @first crie o arquivo", 10), @"E\d+").Value;
+        var unica = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        File.WriteAllText(Path.Combine(unica.StartOptions!.WorkingDirectory, "a.txt"), "errado\n");
+        credencial.Curta = true;
+        Concluir(unica, "Pronto.");
+        await a.MensagemAsync(m => m.Contains(codigo) && m.Contains("falhou"));
+        var execucao = await ExecucaoAsync(a.Provider, long.Parse(codigo[1..]));
+        Assert.Equal(EstadoDaExecucao.Falhou, execucao.Estado);
+        Assert.True(FimDeSessaoRecuperavel.Parece(execucao.Erro));
+        Assert.Single(a.Drivers.Created);
+    }
+
+    private sealed class CredencialQueEncurta : Dante.Application.Agentes.ICredencialDoAgente
+    {
+        public volatile bool Curta;
+        public Dante.Application.Agentes.CredencialInsuficiente? Conferir(Dante.Domain.Agentes.AgentKind agente) => Curta
+            ? new("O access token do Claude vence em 12 min, menos que os 50 min que a sessão exige.", null) : null;
+    }
+
     // Aprova ou reprova pelo conteúdo de a.txt: nulo aprova; texto é a saída da etapa que falhou.
     private sealed class ValidacaoFalsa(Func<string, string?> falha) : IValidacaoDoArtefato
     {
@@ -86,7 +139,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             CancellationToken cancellationToken = default)
         {
             Hashes.Enqueue(hashDoArtefato);
-            var saida = falha(File.ReadAllText(Path.Combine(worktree.Caminho, "a.txt")));
+            var arquivo = Path.Combine(worktree.Caminho, "a.txt");
+            var saida = falha(File.Exists(arquivo) ? File.ReadAllText(arquivo) : "");
             return Task.FromResult(saida is null ? new ResultadoDaValidacaoDto(SituacaoDaValidacao.Aprovada, hashDoArtefato)
                 : new ResultadoDaValidacaoDto(SituacaoDaValidacao.Reprovada, hashDoArtefato, "compilar", "Código 1.", saida));
         }

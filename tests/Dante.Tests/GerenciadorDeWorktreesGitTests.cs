@@ -230,8 +230,7 @@ public sealed class GerenciadorDeWorktreesGitTests : IDisposable
         var antes = RepositorioGitDeTeste.Impressao(repo.Caminho);
         var falso = Path.Combine(temp.Raiz, "git-falso");
         // Delega ao git real, exceto o subcomando pedido, que falha como o Git falharia (disco, trava, permissão).
-        File.WriteAllText(falso, "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = \"$DANTE_GIT_FALHA\" ]; then echo 'fatal: falha simulada' >&2; exit 128; fi; done\nexec git \"$@\"\n");
-        File.SetUnixFileMode(falso, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ScriptExecutavelDeTeste.Criar(falso, "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = \"$DANTE_GIT_FALHA\" ]; then echo 'fatal: falha simulada' >&2; exit 128; fi; done\nexec git \"$@\"\n");
         var gerenciador = new GerenciadorDeWorktreesGit(new OpcoesDeWorktrees { Raiz = temp.RaizDasWorktrees },
             new CatalogoFixo(repo), executavel: falso);
         var w = await gerenciador.PlanejarAsync(repo, 1, "dev");
@@ -261,6 +260,23 @@ public sealed class GerenciadorDeWorktreesGitTests : IDisposable
             Environment.SetEnvironmentVariable("DANTE_GIT_FALHA", null);
         }
         Assert.Equal(antes, RepositorioGitDeTeste.Impressao(repo.Caminho));
+    }
+
+    [Fact]
+    public async Task GitQueNaoIniciaGuardaACausaSemExporNaMensagem()
+    {
+        // #458: a falha ao iniciar o Git (ETXTBSY, ENOENT, permissão) chega ao diagnóstico como InnerException;
+        // a mensagem exibida continua genérica.
+        var repo = temp.Criar("dante");
+        var inexistente = Path.Combine(temp.Raiz, "git-inexistente");
+        var semGit = new GerenciadorDeWorktreesGit(new OpcoesDeWorktrees { Raiz = temp.RaizDasWorktrees },
+            new CatalogoFixo(repo), executavel: inexistente);
+
+        var recusa = await Assert.ThrowsAsync<WorktreeInvalidaException>(() => semGit.PlanejarAsync(repo, 1, "dev"));
+
+        Assert.Equal("Não foi possível executar o Git.", recusa.Message);
+        Assert.IsType<System.ComponentModel.Win32Exception>(recusa.InnerException);
+        Assert.DoesNotContain(inexistente, recusa.Message);
     }
 
     [Fact]

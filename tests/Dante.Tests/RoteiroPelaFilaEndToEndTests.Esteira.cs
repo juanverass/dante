@@ -165,7 +165,10 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         public IEnumerable<string> Implementados => A.Drivers.Created.Where(d => d.Calls.Any(c => c.StartsWith("turn:Tarefa do grupo")))
             .Select(d => Path.GetFileName(d.StartOptions!.WorkingDirectory));
 
-        public static async Task<EsteiraDeTeste> CriarAsync(Banco banco)
+        // Lidos a cada escopo, como numa troca de configuração com reinício.
+        public LimitesDeRecuperacao Limites { get; set; } = new();
+
+        public static async Task<EsteiraDeTeste> CriarAsync(Banco banco, int rodadas = 0)
         {
             var e = new EsteiraDeTeste { banco = banco };
             e.Politica();
@@ -178,7 +181,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             }, e.Cotas);
             e.A.Validacao = e.Validacao;
             await e.A.IniciarAsync();
-            await e.A.GrupoComClaudeAsync(ativar: true);
+            await e.A.GrupoComClaudeAsync(ativar: true, rodadas);
             await e.ReiniciarAsync();
             return e;
         }
@@ -193,6 +196,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
 
         // Relógio da esteira adiantado a cada volta: as esperas dela não atrasam o teste.
         private RelogioManual Relogio { get; } = new(DateTimeOffset.UtcNow);
+
+        // Relógio do ledger: o do sistema até o teste fixar um instante.
+        public RelogioDoLedger Ledger { get; } = new();
 
         public async Task VoltaAsync()
         {
@@ -228,6 +234,26 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
 
         public FakeSessionDriver[] Implementando() => Vivos("turn:Tarefa do grupo");
         public FakeSessionDriver[] Revisando() => Vivos("turn:Revisão");
+
+        // Um passo de escrita do começo ao fim, com o conteúdo de a.txt.
+        public async Task<FakeSessionDriver> EscreverAsync(string turno, string conteudo)
+        {
+            await AteAsync(() => Vivos(turno).Length == 1);
+            var claude = Vivos(turno).Single();
+            File.WriteAllText(Path.Combine(claude.StartOptions!.WorkingDirectory, "a.txt"), conteudo);
+            Concluir(claude, "Feito.");
+            await AteAsync(() => claude.Disposed);
+            return claude;
+        }
+
+        public async Task RevisarAsync(string veredito, string texto)
+        {
+            await AteAsync(() => Revisando().Length == 1);
+            var revisor = Revisando().Single();
+            await EntregarAsync(revisor, veredito, texto, veredito == "requer_correcoes" ? [texto] : []);
+            Concluir(revisor, "ok");
+            await AteAsync(() => revisor.Disposed);
+        }
 
         private FakeSessionDriver[] Vivos(string turno) =>
             A.Drivers.Created.Where(d => !d.Disposed && d.Calls.Any(c => c.StartsWith(turno))).ToArray();
@@ -310,7 +336,10 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             services.AddSingleton<IBaseDoRepositorio>(p => new BaseDoRepositorioGitHub(conexoes, p.GetRequiredService<IRepositoriosDeCodigo>(),
                 tokens, p.GetRequiredService<PublicacaoDeBranchesGit>()));
             services.AddScoped<IMutacoesDeCodigo>(p => new MutacoesDeCodigoGitHub(conexoes, Cadastro(p), api, http, tokens,
-                p.GetRequiredService<PublicacaoDeBranchesGit>(), p.GetService<IConferenciaDeMutacaoAutorizada>()));
+                p.GetRequiredService<PublicacaoDeBranchesGit>(), p.GetService<IConferenciaDeMutacaoAutorizada>(),
+                esperar: (_, _) => Task.CompletedTask));
+            services.Replace(ServiceDescriptor.Singleton<TimeProvider>(Ledger));
+            services.Replace(ServiceDescriptor.Transient(_ => Limites));
             services.Replace(ServiceDescriptor.Singleton<IUsageQuotaReader>(Cotas));
             services.Replace(ServiceDescriptor.Singleton<IValidacaoDoArtefato>(Validacao));
             services.Replace(ServiceDescriptor.Singleton<IRepositoriosDeCi>(Ci));
@@ -323,6 +352,17 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             await A.DisposeAsync();
             Directory.Delete(pasta, true);
         }
+    }
+
+    private sealed class RelogioDoLedger : TimeProvider
+    {
+        private long fixado;
+
+        public override DateTimeOffset GetUtcNow() =>
+            Interlocked.Read(ref fixado) is var ticks and > 0 ? new(ticks, TimeSpan.Zero) : base.GetUtcNow();
+
+        public void Fixar(DateTimeOffset instante) => Interlocked.Exchange(ref fixado, instante.UtcTicks);
+        public void Soltar() => Interlocked.Exchange(ref fixado, 0);
     }
 
     private sealed class ValidacaoDeclarada : IValidacaoDoArtefato

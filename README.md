@@ -1384,6 +1384,11 @@ Sem `--destino`, `--usuario` e `--cluster` o comando é recusado (código 2) ant
 na própria sessão que migra (database, usuário e `cluster_name` do servidor) e a porta 5432 é recusada nesta versão
 ([AD-90](docs/context/ARCHITECTURE_DECISIONS.md)).
 
+Os módulos de persistência `automacao`, `conversas`, `catalogo` e `comunicacao` migram cada um sozinho, com a mesma
+confirmação: `--orquestracao migrate --modulo <nome> --destino … --usuario … --cluster …`
+([AD-102](docs/context/decisoes/AD-102.md)). O comando não exige `Orquestracao__Habilitada`; o Worker só compõe os
+módulos com a chave ligada.
+
 A connection string sozinha não liga o ledger. Sem banco, com a chave ausente ou com o banco fora do ar, o Worker
 funciona como antes. Detalhes na [AD-66](docs/context/ARCHITECTURE_DECISIONS.md).
 
