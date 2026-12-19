@@ -33,10 +33,13 @@ public sealed class EsteiraAppService(
     IUnitOfWorkDaOrquestracao unidade,
     IValidacaoDoArtefato? validacao = null,
     IEspacoDoHost? espaco = null,
-    OpcoesDaOrdemDaEsteira? ordem = null) : IEsteiraAppService
+    OpcoesDaOrdemDaEsteira? ordem = null,
+    IDisparosDeCi? disparos = null) : IEsteiraAppService
 {
     // Sem nenhuma execução do CI depois disso, ninguém o disparou: alguns projetos só têm disparo manual.
     private static readonly TimeSpan EsperaPeloInicioDoCi = TimeSpan.FromMinutes(20);
+    // Antes de disparar o CI manual (#417), o tempo de um CI automático aparecer no head: com ele, nada é disparado.
+    internal static readonly TimeSpan EsperaPeloCiAutomatico = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan EsperaMaximaDoCi = TimeSpan.FromHours(3);
     private static readonly TimeSpan ReconsultaDoCi = TimeSpan.FromMinutes(1);
     // Quanto um efeito incerto é conferido no provedor antes de virar decisão do dono.
@@ -306,16 +309,27 @@ public sealed class EsteiraAppService(
 
         var pendente = roteiro.PedidoPendente;
         var ciAprovado = (bool?)null;
+        var ciADisparar = false;
         var conferindo = false;
+        // Publicações e avanços incertos que o provedor já confirmou nesta volta.
+        var confirmadas = new HashSet<Guid>();
         var passo = DecisaoDaEsteira.Decidir(await FatosAsync());
         if (passo.Tipo == TipoDePassoDaEsteira.ConferirCi)
         {
-            var (aprovado, motivo, repetir) = await ConferirCiAsync(issue, dono, acoes, cancellationToken);
-            if (aprovado is null && repetir is null) return await PararAsync(issue, motivo, cancellationToken);
-            if (aprovado is null) return (await AnotarAsync(issue, motivo, cancellationToken)) with { RepetirApos = repetir };
-            ciAprovado = aprovado;
-            passo = DecisaoDaEsteira.Decidir(await FatosAsync());
-            if (passo.Tipo == TipoDePassoDaEsteira.ChamarPessoa) passo = passo with { Motivo = motivo };
+            var (aprovado, motivo, repetir, semCi) = await ConferirCiAsync(issue, dono, acoes, HeadPublicado(), cancellationToken);
+            // Nenhum CI no head publicado e o disparo declarado no host: sob a autorização que inclui a ação, a esteira o dispara
+            // (#417, AD-132). Sem ela, segue a conferência de antes, e a falta de CI para com o motivo.
+            ciADisparar = semCi && disparos?.Obter(issue.Alias) is not null;
+            var comDisparo = ciADisparar ? DecisaoDaEsteira.Decidir(await FatosAsync()) : null;
+            if (comDisparo is { Tipo: not TipoDePassoDaEsteira.ConferirCi }) passo = comDisparo;
+            else
+            {
+                if (aprovado is null && repetir is null) return await PararAsync(issue, motivo, cancellationToken);
+                if (aprovado is null) return (await AnotarAsync(issue, motivo, cancellationToken)) with { RepetirApos = repetir };
+                ciAprovado = aprovado;
+                passo = DecisaoDaEsteira.Decidir(await FatosAsync());
+                if (passo.Tipo == TipoDePassoDaEsteira.ChamarPessoa) passo = passo with { Motivo = motivo };
+            }
         }
         // Sem disco, ler a worktree, commitar ou publicar falharia por causa do host. O que só fala com o provedor segue: é encaminhar a
         // Issue que deixa a worktree dela sair do disco (#469, AD-148).
@@ -327,7 +341,7 @@ public sealed class EsteiraAppService(
             {
                 case TipoDePassoDaEsteira.Aguardar:
                     var anotado = await AnotarAsync(issue, passo.Motivo, cancellationToken);
-                    return conferindo ? anotado with { RepetirApos = ReconsultaDoCi } : anotado;
+                    return conferindo || ciADisparar ? anotado with { RepetirApos = ReconsultaDoCi } : anotado;
                 case TipoDePassoDaEsteira.Revalidar:
                     // Dura minutos: quem marca o ritmo a roda fora da volta. Aqui só aparece o motivo.
                     return (await AnotarAsync(issue, passo.Motivo, cancellationToken)) with { Passo = passo.Tipo };
@@ -376,7 +390,10 @@ public sealed class EsteiraAppService(
         {
             var ativos = await fila.ListarAtivosAsync([execucao.Id], cancellationToken);
             var situacoes = new Dictionary<string, SituacaoDaAcao>();
-            foreach (var g in acoes.GroupBy(a => a.Acao))
+            // O disparo do CI que conta é só o do head publicado (#417).
+            var headPublicado = HeadPublicado();
+            foreach (var g in acoes.Where(a => a.Acao != CatalogoDeAcoes.DispararCi.Nome ||
+                         PayloadDaAcao.Parametro(a.Payload, "head") == headPublicado).GroupBy(a => a.Acao))
             {
                 var ultima = g.OrderBy(a => a.CriadaEm).Last();
                 situacoes[g.Key] = new SituacaoDaAcao(ultima.Id, ultima.Estado, ultima.Motivo, g.Count(a => a.Estado is
@@ -403,24 +420,54 @@ public sealed class EsteiraAppService(
                 PodeCorrigir = pendente is not null && roteiro.Passos.Any(p => p.Tipo == TipoDePassoDoRoteiro.Corrigir) &&
                     pendente.Rodada < roteiro.RodadasDeRevisaoMaximas,
                 CiAprovado = ciAprovado,
+                CiADisparar = ciADisparar,
                 Recuperacao = autorizacao.Cobre(AutorizacaoPrevia.DecidirArtefato, issue.Alias, fila.Agora)
                     ? await roteiros.ObterRecuperacaoAsync(execucao.Id, cancellationToken) : null
             };
         }
 
-        // Só a publicação e o avanço da branch da PR (#416): o provedor diz se a branch está exatamente no commit aprovado. A PR já
-        // aberta pela execução prova a publicação, nunca o avanço. O resto do que é incerto é do dono.
+        // A publicação e o avanço da branch da PR (#416): o provedor diz se a branch está exatamente no commit aprovado. A PR já aberta
+        // pela execução prova a publicação, nunca o avanço. O disparo do CI (#417): ele só é decidido quando nenhuma execução aparece
+        // no head, então só a janela falta; a execução que aparecer encerra a dúvida pela conferência do CI, e nada é disparado de
+        // novo. O resto do que é incerto é do dono.
         async Task<ConferenciaDoEfeito?> ConferenciaAsync(AprovacaoDeAcao acao)
         {
+            if (acao.Estado != EstadoDaAprovacaoDeAcao.Incerto) return null;
+            if (acao.Acao == CatalogoDeAcoes.DispararCi.Nome) return Janela(acao);
             var publicacao = acao.Acao == CatalogoDeAcoes.PublicarBranch.Nome;
-            if (acao.Estado != EstadoDaAprovacaoDeAcao.Incerto || !publicacao && acao.Acao != CatalogoDeAcoes.AtualizarBranch.Nome) return null;
+            if (!publicacao && acao.Acao != CatalogoDeAcoes.AtualizarBranch.Nome) return null;
             if (publicacao && acoes.Any(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada))
                 return ConferenciaDoEfeito.Confirmado;
             // O prazo vale também para o provedor que não responde (nulo): sem ele, a Issue ocuparia a vaga sem chamar ninguém.
-            if (await mutacoes.EfeitoConfirmadoAsync(acao, cancellationToken) == true) return ConferenciaDoEfeito.Confirmado;
-            return fila.Agora - (acao.EncerradaEm ?? acao.CriadaEm) >= JanelaDeConferencia
-                ? ConferenciaDoEfeito.NaoConfirmado : ConferenciaDoEfeito.Pendente;
+            if (await mutacoes.EfeitoConfirmadoAsync(acao, cancellationToken) == true)
+            {
+                confirmadas.Add(acao.Id);
+                return ConferenciaDoEfeito.Confirmado;
+            }
+            return Janela(acao);
         }
+
+        // O último commit que esta execução publicou na branch da PR: o da publicação, seguido pelos avanços (#416). Nulo sem PR aberta;
+        // ledger que não sustenta a cadeia fica no commit da abertura, e outro head chama o dono.
+        string? HeadPublicado()
+        {
+            if (acoes.LastOrDefault(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada)
+                is not { } aberta) return null;
+            var daAbertura = PayloadDaAcao.Parametro(aberta.Payload, "commit");
+            if (PayloadDaAcao.Parametro(aberta.Payload, "branch") is not { } branch) return daAbertura;
+            try
+            {
+                return CadeiaDePublicacao.De(acoes.Where(a => a.Alvo == issue.Alias), branch, confirmadas) is { } cadeia &&
+                       cadeia.Commits.Contains(daAbertura!) ? cadeia.Head : daAbertura;
+            }
+            catch (InvalidOperationException)
+            {
+                return daAbertura;
+            }
+        }
+
+        ConferenciaDoEfeito Janela(AprovacaoDeAcao acao) => fila.Agora - (acao.EncerradaEm ?? acao.CriadaEm) >= JanelaDeConferencia
+            ? ConferenciaDoEfeito.NaoConfirmado : ConferenciaDoEfeito.Pendente;
     }
 
     public async Task<RevalidacaoDto?> PrepararRevalidacaoAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default)
@@ -467,7 +514,7 @@ public sealed class EsteiraAppService(
     private static bool UsaDisco(PassoDaEsteira passo) => passo.Tipo switch
     {
         TipoDePassoDaEsteira.Agir => !ReferenceEquals(passo.Acao, CatalogoDeAcoes.AbrirPullRequest) &&
-            !ReferenceEquals(passo.Acao, CatalogoDeAcoes.EncaminharParaRevisao),
+            !ReferenceEquals(passo.Acao, CatalogoDeAcoes.EncaminharParaRevisao) && !ReferenceEquals(passo.Acao, CatalogoDeAcoes.DispararCi),
         TipoDePassoDaEsteira.LiberarRoteiro or TipoDePassoDaEsteira.AprovarArtefato or TipoDePassoDaEsteira.CorrigirArtefato or
             TipoDePassoDaEsteira.Revalidar or TipoDePassoDaEsteira.Recuperar => true,
         _ => false
@@ -528,38 +575,52 @@ public sealed class EsteiraAppService(
         else if (ReferenceEquals(acao, CatalogoDeAcoes.EncaminharParaRevisao))
             await mutacoes.SolicitarEncaminhamentoParaRevisaoAsync(dono, execucao.Id, issue.Alias, issue.Issue,
                 issue.PullRequest ?? throw new InvalidOperationException("A PR da execução não está registrada."), cancellationToken);
+        else if (ReferenceEquals(acao, CatalogoDeAcoes.DispararCi))
+            await mutacoes.SolicitarDisparoDeCiAsync(dono, execucao.Id, issue.Alias,
+                issue.PullRequest ?? throw new InvalidOperationException("A PR da execução não está registrada."), cancellationToken);
         else throw new InvalidOperationException("Ação fora da esteira.");
 
         async Task<string> BranchAsync() => (await reservas.ListarDaExecucaoAsync(execucao.Id, cancellationToken))
             .Single(r => r.Principal && r.Alias == issue.Alias).Branch;
     }
 
-    // Só o CI do commit publicado por esta execução, e completo. Aprovado nulo com espera: continua; sem espera: uma pessoa.
-    private async Task<(bool? Aprovado, string Motivo, TimeSpan? Repetir)> ConferirCiAsync(IssueDaEsteira issue, ProprietarioDaExecucao dono,
-        IReadOnlyList<AprovacaoDeAcao> acoes, CancellationToken cancellationToken)
+    // Só o CI do commit publicado por esta execução, e completo. Aprovado nulo com espera: continua; sem espera: uma pessoa. SemCi: o
+    // head é o publicado, nenhuma execução apareceu nele depois da espera por um CI automático, e ainda há tempo para uma (#417).
+    private async Task<(bool? Aprovado, string Motivo, TimeSpan? Repetir, bool SemCi)> ConferirCiAsync(IssueDaEsteira issue, ProprietarioDaExecucao dono,
+        IReadOnlyList<AprovacaoDeAcao> acoes, string? headPublicado, CancellationToken cancellationToken)
     {
         var abertura = acoes.Last(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada);
         if (issue.PullRequest is null)
         {
             // Aberta por uma execução manual do dono, ou o processo caiu antes de registrar: o número está no desfecho gravado.
-            if (NumeroDaPr(abertura.Resultado) is not { } numero) return (null, "o número da PR não está no ledger", null);
+            if (NumeroDaPr(abertura.Resultado) is not { } numero) return (null, "o número da PR não está no ledger", null, false);
             issue.RegistrarPullRequest(numero, fila.Agora);
             await unidade.SalvarAlteracoesAsync(cancellationToken);
         }
         var situacao = await ci.ConsultarPullRequestAsync(new(dono.IdDoUsuario, issue.PullRequest!.Value, issue.Alias), cancellationToken);
-        var desde = fila.Agora - (abertura.EncerradaEm ?? abertura.CriadaEm);
+        // A espera pelo CI conta de quando o head atual foi para a PR: a abertura ou o último avanço.
+        var doHead = acoes.LastOrDefault(a => a.Acao == CatalogoDeAcoes.AtualizarBranch.Nome &&
+            a.Estado is EstadoDaAprovacaoDeAcao.Executada or EstadoDaAprovacaoDeAcao.Incerto &&
+            PayloadDaAcao.Parametro(a.Payload, "commit") == headPublicado) ?? abertura;
+        var desde = fila.Agora - (doHead.EncerradaEm ?? doHead.CriadaEm);
         var espera = situacao.RepetirApos is { } pedido && pedido > ReconsultaDoCi ? pedido : ReconsultaDoCi;
-        if (situacao.PullRequest is { } pr && !string.Equals(pr.ShaDoHead, PayloadDaAcao.Parametro(abertura.Payload, "commit"), StringComparison.OrdinalIgnoreCase))
-            return (null, $"a PR #{pr.Numero} tem commits que não são desta execução", null);
+        if (situacao.PullRequest is { } pr && !string.Equals(pr.ShaDoHead, headPublicado, StringComparison.OrdinalIgnoreCase))
+            return (null, $"a PR #{pr.Numero} tem commits que não são desta execução", null, false);
         var estado = situacao.Check?.Estado;
-        if (estado == EstadoDoCheckDeCi.Sucesso && situacao.Check!.Completo) return (true, "CI aprovado", null);
+        if (estado == EstadoDoCheckDeCi.Sucesso && situacao.Check!.Completo) return (true, "CI aprovado", null, false);
         if (estado is EstadoDoCheckDeCi.Falha or EstadoDoCheckDeCi.Cancelado or EstadoDoCheckDeCi.Expirado)
-            return (false, $"CI da PR #{issue.PullRequest}: {estado}", null);
+            return (false, $"CI da PR #{issue.PullRequest}: {estado}", null, false);
+        var semCi = SemCi(estado, situacao.PullRequest is not null, desde);
         if (estado is EstadoDoCheckDeCi.SemExecucao or EstadoDoCheckDeCi.SemWorkflowConfigurado or null && desde > EsperaPeloInicioDoCi)
-            return (null, $"nenhum CI começou na PR #{issue.PullRequest}; dispare-o e retome", null);
-        return desde > EsperaMaximaDoCi ? (null, $"o CI da PR #{issue.PullRequest} não terminou", null)
-            : (null, $"aguardando o CI da PR #{issue.PullRequest}", espera);
+            return (null, $"nenhum CI começou na PR #{issue.PullRequest}; dispare-o e retome", null, semCi);
+        return desde > EsperaMaximaDoCi ? (null, $"o CI da PR #{issue.PullRequest} não terminou", null, false)
+            : (null, $"aguardando o CI da PR #{issue.PullRequest}", espera, semCi);
     }
+
+    // O CI manual só é disparado quando o provedor afirma que nenhuma execução existe no head lido agora (não quando não soube dizer),
+    // depois de um CI automático ter tido tempo de aparecer e antes do fim da espera pelo CI (#417, AD-132).
+    internal static bool SemCi(EstadoDoCheckDeCi? estado, bool headLido, TimeSpan desde) =>
+        estado == EstadoDoCheckDeCi.SemExecucao && headLido && desde >= EsperaPeloCiAutomatico && desde <= EsperaMaximaDoCi;
 
     // ---- apoio ----
 
@@ -606,7 +667,8 @@ public sealed class EsteiraAppService(
         return new(TipoDePassoDaEsteira.ChamarPessoa, motivo, true);
     }
 
-    // O desfecho é texto do próprio adapter: "PR #12 aberta de…" ou "Já aplicada: PR #12 já aberta de…".
+    // O desfecho é texto do próprio adapter: "PR #12 criada por esta aprovação…", o anterior à AD-132 "PR #12 aberta de…" ou
+    // "Já aplicada: PR #12 já aberta de…".
     private static int? NumeroDaPr(string? resultado) => resultado is not null && Pr.Match(resultado) is { Success: true } m
         ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : null;
 

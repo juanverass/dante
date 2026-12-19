@@ -206,7 +206,8 @@ public static class CatalogoDeAcoes
             new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub.")
         ]);
 
-    // Disparo do CI manual da PR do próprio D.A.N.T.E., no head publicado (#473, AD-151). O workflow permitido é o que o host declara.
+    // Disparo do CI manual da PR do próprio D.A.N.T.E., no head publicado (#473, AD-151). O workflow permitido é o que o host declara;
+    // o executor é o adapter de escrita do GitHub (#417, AD-132).
     public static readonly DefinicaoDeAcao DispararCi = new(PrefixoDoProvedorDeCodigo + "disparar_ci",
         ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: true,
         "Disparo do CI manual no head da PR aberta pelo D.A.N.T.E.",
@@ -285,14 +286,14 @@ public static class CatalogoDeAcoes
         EnviarMensagem, ExecutarConector, EscreverPlanilha
     ];
 
-    // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352; o avanço da branch da PR, #416).
+    // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352; o disparo do CI manual, #417; o avanço da
+    // branch da PR, #416).
     public static IReadOnlyList<DefinicaoDeAcao> DoProvedorDeCodigo { get; } =
-        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, AtualizarBranch];
+        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch];
 
-    // Só contrato (#473, AD-151; #407, AD-113): ninguém as executa até a Issue do consumidor tirá-las daqui (a do GitHub para
-    // DoProvedorDeCodigo; o avanço da branch passou com a #416, AD-131).
-    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } =
-        [DispararCi, EnviarMensagem, ExecutarConector, EscreverPlanilha];
+    // Só contrato (#473, AD-151; #407, AD-113): ninguém as executa até a Issue do consumidor tirá-las daqui. As do GitHub já passaram para
+    // DoProvedorDeCodigo: o avanço da branch com a #416 (AD-131), e o disparo do CI com a #417 (AD-132).
+    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [EnviarMensagem, ExecutarConector, EscreverPlanilha];
 
     // As ações da plataforma (#407, AD-113), fora do provedor de código.
     public static IReadOnlyList<DefinicaoDeAcao> DaPlataforma { get; } = [EnviarMensagem, ExecutarConector, EscreverPlanilha];

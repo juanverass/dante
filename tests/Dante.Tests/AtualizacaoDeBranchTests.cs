@@ -503,6 +503,48 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
         Assert.Equal((c3, c4), (depois["head"], depois["commit"]));
     }
 
+    // #417 (AD-132): depois de um avanço, o head publicado é o dele, e é nele que o CI é disparado. Com o avanço incerto, só se o GitHub
+    // mostra a branch no commit; com a PR ainda no commit da abertura, nada.
+    [Theory]
+    [InlineData("executado", true)]
+    [InlineData("incerto_confirmado", true)]
+    [InlineData("incerto_sem_efeito", false)]
+    [InlineData("incerto_ilegivel", false)]
+    [InlineData("pr_atrasada", false)]
+    public async Task DisparoDoCiUsaOHeadDoUltimoAvanco(string caso, bool permitido)
+    {
+        var (git, c1) = Publicada();
+        var c2 = git.Commitar(Branch, ("src/b.txt", "b"));
+        github.Prs[0] = github.Prs[0] with { Head = caso == "pr_atrasada" ? c1 : c2 };
+        var avanco = caso is "executado" or "pr_atrasada" ? Avanco(c1, c2, git) : Incerta(Avanco(c1, c2, git));
+        var pedido = Pedido(git, [Publicacao(c1, git), Abertura(c1), Entrega(c1, c2), avanco]);
+        pedido.EfeitoNoProvedor = caso switch { "incerto_confirmado" => true, "incerto_sem_efeito" => false, _ => null };
+
+        if (permitido)
+        {
+            var parametros = await pedido.SolicitarDisparoAsync();
+            Assert.Equal((c2, Branch, "dante-ci.yml"), (parametros["head"], parametros["branch"], parametros["workflow"]));
+        }
+        else
+        {
+            var recusa = await Assert.ThrowsAsync<InvalidOperationException>(() => pedido.SolicitarDisparoAsync());
+            Assert.Contains("não está no head que o D.A.N.T.E. publicou", recusa.Message);
+            Assert.Null(pedido.Solicitacao);
+        }
+        Assert.Empty(github.Escritas);
+    }
+
+    // #417 (AD-132): o registro que a abertura gravava antes de exigir a evidência do GitHub não libera escrita na branch.
+    [Fact]
+    public async Task AberturaDeBuildAnteriorNaoLiberaOAvanco()
+    {
+        var (git, c1) = Publicada();
+        var c2 = git.Commitar(Branch, ("src/b.txt", "b"));
+        var pedido = Pedido(git, [Publicacao(c1, git), Abertura(c1, $"PR #500 aberta de {Branch} para main, sem merge."), Entrega(c1, c2)]);
+        Assert.Contains("não foi aberta pelo D.A.N.T.E.", (await Assert.ThrowsAsync<InvalidOperationException>(() => pedido.SolicitarAsync())).Message);
+        Assert.Null(pedido.Solicitacao);
+    }
+
     // Ainda sem aparecer, o push pode ter acontecido: nada é pedido de novo, nem como commit de outra pessoa.
     [Fact]
     public async Task AvancoIncertoSemEfeitoVisivelNaoEhReenviado()
@@ -887,12 +929,13 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
             TimeProvider.System);
         var adapter = Falso<IMutacoesDeCodigo>.Criar((m, _) =>
         {
+            if (m.Name == nameof(IMutacoesDeCodigo.EfeitoConfirmadoAsync)) return Task.FromResult(pedido.EfeitoNoProvedor);
             pedido.ChamadasAoAdapter++;
             throw new NotSupportedException(m.Name);
         });
         pedido.Servico = new MutacoesDeCodigoAppService(execucoes.Servico, ledgerFalso.Servico, gateway.Servico,
             Falso<ISelecaoDeCandidatasAppService>.Criar(naoUsado).Servico, repositorios.Servico, provedor, Publicacao(git),
-            adapter.Servico);
+            adapter.Servico, new DisparosDeCiConfigurados([new DisparoDeCi("@app", "dante-ci.yml", "dante/")]));
         return pedido;
     }
 
@@ -901,6 +944,14 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
         public MutacoesDeCodigoAppService Servico { get; set; } = null!;
         public SolicitacaoDeAcaoDto? Solicitacao { get; set; }
         public int ChamadasAoAdapter { get; set; }
+        // O que o provedor responde sobre um push incerto; nulo é ilegível.
+        public bool? EfeitoNoProvedor { get; set; }
+
+        public async Task<IReadOnlyDictionary<string, string>> SolicitarDisparoAsync()
+        {
+            await Servico.SolicitarDisparoDeCiAsync(new ProprietarioDaExecucao(Canal, Dono), execucao.Id, "@app", 500);
+            return JsonSerializer.Deserialize<Dictionary<string, string>>(Solicitacao!.ParametrosJson)!;
+        }
 
         public async Task<IReadOnlyDictionary<string, string>> SolicitarAsync(int pullRequest = 500)
         {

@@ -173,6 +173,29 @@ DANTE_CI_GITHUB_TOKEN=<fine-grained token só com os repositórios e permissões
 Credencial com o valor em vez da referência, conexão sem repositório, alias fora do formato do cadastro ou id
 repetido são recusados ao compor o provedor. Sem a seção, o provedor existe e toda chamada responde `NaoConfigurada`.
 
+### Disparo do CI manual (#417, AD-132)
+
+A consulta continua só leitura. Disparar o CI manual de uma PR é a ação protegida `github.disparar_ci`, executada pelo adapter de
+escrita do GitHub com a GitHub App da conexão de código, nunca pela credencial desta conexão. Ela só existe onde o dono do host a
+declara, um disparo por repositório:
+
+```bash
+IntegracaoDeCi__Disparos__dante__Repositorio=@dante
+IntegracaoDeCi__Disparos__dante__Workflow=dante-ci.yml
+IntegracaoDeCi__Disparos__dante__PrefixoDaBranch=dante/
+IntegracaoDeCodigo__Conexoes__<id>__Escrita=…,disparar_ci
+```
+
+| Item | Regra |
+| --- | --- |
+| `Repositorio` | alias do cadastro; dois disparos para o mesmo alias são recusados |
+| `Workflow` | só o nome do arquivo em `.github/workflows`, `.yml` ou `.yaml`, sem diretório |
+| `PrefixoDaBranch` | começo obrigatório da branch da PR, sempre `dante/…` |
+| `disparar_ci` na conexão de código | libera a operação; o token dela pede `actions: write`, `contents: read` (só para ler a ref da branch), `pull_requests: read` e `metadata: read`, e a instalação da App precisa da permissão Actions |
+
+Sem a declaração, sem a operação na conexão ou sem a permissão na App, nada é disparado: a esteira para a Issue com o motivo,
+como antes. Projeto com CI automático não declara disparo; e, mesmo declarado, uma execução já presente no head impede o disparo.
+
 ### Antes de qualquer requisição
 
 Toda chamada confere, nesta ordem e sem rede:
