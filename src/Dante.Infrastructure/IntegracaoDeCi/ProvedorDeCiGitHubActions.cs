@@ -135,6 +135,20 @@ internal sealed class ProvedorDeCiGitHubActions(ConexoesDeCiAutorizadas conexoes
             SanitizacaoDeTextoDeCi.Sanitizar(log.Value.Texto, limiteEmBytes, log.Value.InicioCortado));
     }
 
+    // No Actions, o job é um check run com o mesmo ID, e o endereço de um job só existe no repositório dele. Só leitura; sem a permissão de
+    // Checks, o GitHub recusa e a resposta é nula.
+    public async Task<IReadOnlyList<string>?> ObterAnotacoesDoJobAsync(IdentidadeDoJobDeCi job, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        var (credencial, caminho) = Autorizar(job.Execucao.Repositorio);
+        var (codigo, dados) = await TentarAsync(() => api.ObterAsync(
+            Endereco($"{caminho}/check-runs/{job.IdDoJob}/annotations?per_page=20"), credencial, async (resposta, token) =>
+                ((HttpStatusCode?)resposta.StatusCode, resposta.IsSuccessStatusCode ? await LerJsonAsync(resposta, token) : default), cancellationToken));
+        if (codigo is not HttpStatusCode.OK || dados.ValueKind != JsonValueKind.Array) return null;
+        return dados.EnumerateArray().Select(a => a.ValueKind == JsonValueKind.Object ? MapeamentoDoGitHubActions.TextoOpcional(a, "message") : null)
+            .OfType<string>().Select(m => SanitizacaoDeTextoDeCi.Sanitizar(m, 2048).Texto).Where(m => m.Length > 0).ToArray();
+    }
+
     // Portas 1 e 2 do comentário da classe, depois a leitura da credencial. Nada de rede antes daqui.
     private (string Credencial, string Caminho) Autorizar(RepositorioDeCi repositorio)
     {

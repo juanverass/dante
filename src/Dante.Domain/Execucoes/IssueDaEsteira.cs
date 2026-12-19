@@ -16,15 +16,18 @@ public enum EstadoDaIssueDaEsteira
 
 // Issue que a esteira assumiu sob uma autorização prévia (#369, AD-97), com a execução que a resolve. É o vínculo que o
 // gateway exige para aprovar por autorização prévia e o registro que conta o limite de Issues: uma Issue entra uma vez por
-// autorização, então uma falha nunca vira repetição automática. O vínculo só muda quando o dono troca a autorização (AD-143); no
+// autorização, então uma falha nunca vira repetição automática; na operação permanente, volta quando uma pessoa a devolve à fila. O vínculo só muda quando o dono troca a autorização (AD-143); no
 // resto, só o acompanhamento muda.
 public sealed class IssueDaEsteira : EntidadeBase
 {
+    // Motivo de quem parou só porque a autorização acabou: a próxima operação do projeto a devolve ao andamento (AD-154).
+    public const string SemAutorizacao = "a autorização prévia venceu ou foi revogada";
+
     private IssueDaEsteira()
     {
     }
 
-    public IssueDaEsteira(AutorizacaoPrevia autorizacao, Execucao execucao, int issue, DateTimeOffset quando)
+    public IssueDaEsteira(AutorizacaoPrevia autorizacao, Execucao execucao, int issue, DateTimeOffset quando, int tentativa = 1)
     {
         ArgumentNullException.ThrowIfNull(autorizacao);
         ArgumentNullException.ThrowIfNull(execucao);
@@ -33,6 +36,9 @@ public sealed class IssueDaEsteira : EntidadeBase
             throw new InvalidOperationException($"A autorização prévia não cobre a Issue #{issue}.");
         if (execucao.Canal != autorizacao.CanalDoDono || execucao.IdDoUsuarioNoCanal != autorizacao.IdDoDono || !execucao.Raiz)
             throw new InvalidOperationException("A execução não é do dono da autorização prévia.");
+        if (tentativa < 1 || (tentativa > 1 && !autorizacao.EhPermanente))
+            throw new InvalidOperationException($"A autorização prévia assume a Issue #{issue} uma vez só.");
+        Tentativa = tentativa;
         IdAutorizacao = autorizacao.Id;
         IdExecucao = execucao.Id;
         Alias = autorizacao.Alias;
@@ -44,6 +50,8 @@ public sealed class IssueDaEsteira : EntidadeBase
     public Guid IdExecucao { get; private set; }
     public string Alias { get; private set; } = "";
     public int Issue { get; private set; }
+    // Vez da Issue sob a mesma autorização. Passa de 1 só na operação permanente, quando um autorizador a devolve à fila no GitHub (AD-154).
+    public int Tentativa { get; private set; } = 1;
     public EstadoDaIssueDaEsteira Estado { get; private set; } = EstadoDaIssueDaEsteira.EmAndamento;
     public string? Motivo { get; private set; }
     public int? PullRequest { get; private set; }
@@ -96,7 +104,7 @@ public sealed class IssueDaEsteira : EntidadeBase
     public void Transferir(AutorizacaoPrevia nova, DateTimeOffset quando)
     {
         ArgumentNullException.ThrowIfNull(nova);
-        if (Estado == EstadoDaIssueDaEsteira.Entregue || nova.Substitui != IdAutorizacao || nova.Alias != Alias || !nova.Vigente(quando) ||
+        if (Estado == EstadoDaIssueDaEsteira.Entregue || (nova.Substitui != IdAutorizacao && !nova.EhPermanente) || nova.Alias != Alias || !nova.Vigente(quando) ||
             !nova.AdmiteIssue(Issue) || nova.Refazer.Contains(Issue))
             throw new InvalidOperationException($"A Issue #{Issue} não pode seguir sob a nova autorização.");
         IdAutorizacao = nova.Id;

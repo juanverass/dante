@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Globalization;
 using System.Text.Json;
 using Dante.Domain.Execucoes;
@@ -21,6 +22,11 @@ public static class ChaveDoRoteiroComClaim
 
     public static string De(ProprietarioDaExecucao dono, string alias, int issue, Guid pedido) =>
         Prefixo(dono, alias, issue) + pedido.ToString("N");
+
+    // Cada vez da Issue sob a mesma autorização tem a própria chave; a primeira é a de sempre.
+    public static string De(ProprietarioDaExecucao dono, string alias, int issue, Guid pedido, int tentativa) =>
+        De(dono, alias, issue, tentativa == 1 ? pedido
+            : new Guid(SHA256.HashData([.. pedido.ToByteArray(), .. BitConverter.GetBytes(tentativa)]).AsSpan(0, 16)));
 }
 
 public sealed class LiberacaoDoRoteiroAppService(

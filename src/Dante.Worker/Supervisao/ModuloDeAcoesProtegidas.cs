@@ -27,7 +27,10 @@ internal sealed class ModuloDeAcoesProtegidas : IModuloDaSupervisao
         Alteracao("recusar", 1, (c, t) => DecidirAcaoAsync(c.Servicos, c.Dono, Id(c.Argumentos[0]), null, t)),
         Alteracao("executar", 1, (c, t) => ExecutarAcaoAsync(c.Servicos, c.Dono, Id(c.Argumentos[0]), t)),
         Leitura("ci", 3, (c, t) => CiAsync(c.Servicos, c.Uid, Alias(c.Argumentos[0]), Numero(c.Argumentos[1]),
-            Hash(c.Argumentos[2], completo: true), t))
+            Hash(c.Argumentos[2], completo: true), t)),
+        // Por que o CI falhou no commit atual (#239): só leitura.
+        Leitura("ci-diagnostico", 2, async (c, t) => Ok(await c.Servicos.GetRequiredService<IDiagnosticoDeCiAppService>()
+            .DiagnosticarPullRequestAsync(new(c.Uid, Numero(c.Argumentos[1]), Alias(c.Argumentos[0])), t)))
     ];
 
     private static Task<RespostaDaSupervisao> PublicarOuPrAsync(ChamadaDaSupervisao c, CancellationToken t) =>

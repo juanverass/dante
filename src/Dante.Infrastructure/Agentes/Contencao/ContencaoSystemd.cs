@@ -170,7 +170,7 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
     // Limites aceitos do sandbox (#341): prazo, memória sem swap, número de tarefas e coleta da unidade que terminou em
     // falha (prazo ou OOM). Valores só numéricos ou fixos.
     internal static bool PropriedadeValida(string? propriedade) => propriedade is not null &&
-        System.Text.RegularExpressions.Regex.IsMatch(propriedade, "^(RuntimeMaxSec=[0-9]{1,6}s|MemoryMax=[0-9]{1,15}|MemorySwapMax=0|TasksMax=[0-9]{1,6}|CollectMode=inactive-or-failed)$");
+        System.Text.RegularExpressions.Regex.IsMatch(propriedade, "^(RuntimeMaxSec=[0-9]{1,6}s|MemoryMax=[0-9]{1,15}|MemorySwapMax=0|TasksMax=[0-9]{1,6}|CollectMode=inactive-or-failed|OOMPolicy=continue)$");
 
     // Só o resumo é público no argv. A mensagem é revelada pelo lançador após validar o bootstrap.
     // Bash em modo privilegiado (-p) ignora BASH_ENV e funções exportadas, sem elevar privilégios.

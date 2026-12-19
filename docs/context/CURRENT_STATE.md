@@ -1651,6 +1651,8 @@ execução bloqueada no limite de rodadas ou uma escrita encerrada antes do fim,
 Publicação que ficou incerta é conferida no provedor e segue se a branch está no commit aprovado, e Issue encerrada por fim de sessão
 volta ao andamento quando há vaga (#454, AD-144).
 
+Estouro de memória numa sessão mata só o processo que estourou: o agente vê o código 137 e corrige na mesma sessão (#487, AD-156).
+
 ### Painel de terminal (#369, AD-100)
 
 `dante tui` mostra e gerencia projetos, grupos, agentes, execuções e aprovações do Worker local, pelos comandos da supervisão. Só no host

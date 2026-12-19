@@ -132,7 +132,13 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         var claude = e.Implementando().Single();
         File.WriteAllText(Path.Combine(claude.StartOptions!.WorkingDirectory, "a.txt"), "x\n");
         Concluir(claude, "Feito.");
+        await e.AteAsync(() => claude.Disposed);
+        // Pausada, o passo em curso termina e o revisor não começa (#480); retomada, sim.
+        for (var i = 0; i < 3; i++) await e.VoltaAsync();
+        Assert.Empty(e.Revisando());
+        await e.AutorizacoesAsync(s => s.RetomarAsync(DonoDaEsteira, autorizacao));
         await e.AteAsync(() => e.Revisando().Length == 1);
+        await e.AutorizacoesAsync(s => s.PausarAsync(DonoDaEsteira, autorizacao, null));
         await EntregarAsync(e.Revisando().Single(), "aprovado", "ok", []);
         Concluir(e.Revisando().Single(), "ok");
         await e.AteAsync(async () => await Escalar(banco, "SELECT count(*) FROM orquestracao.pedidos_de_aprovacao") == 1);
@@ -157,7 +163,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
 
         public Ambiente A { get; private set; } = null!;
         public GitHubSimulado GitHub { get; } = new();
-        public CotasFalsas Cotas { get; } = new();
+        public CotasFalsas Cotas { get; }
         public CiFalso Ci { get; } = new();
         public ValidacaoDeclarada Validacao { get; } = new();
         public EspacoFalso Espaco { get; } = new();
@@ -165,6 +171,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         public string Ponta { get; private set; } = "";
         public IEnumerable<string> Implementados => A.Drivers.Created.Where(d => d.Calls.Any(c => c.StartsWith("turn:Tarefa do grupo")))
             .Select(d => Path.GetFileName(d.StartOptions!.WorkingDirectory));
+
+        // A cota é lida no relógio do ledger: fixá-lo adiante não a torna velha.
+        public EsteiraDeTeste() => Cotas = new(Ledger);
 
         // Lidos a cada escopo, como numa troca de configuração com reinício.
         public LimitesDeRecuperacao Limites { get; set; } = new();
@@ -289,13 +298,13 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         public async Task<IReadOnlyList<IssueDaEsteiraDto>> IssuesAsync(Guid autorizacao) =>
             (await AutorizacoesAsync(s => s.ListarAsync(DonoDaEsteira))).Single(a => a.Id == autorizacao).IssuesAssumidas;
 
-        public void Politica(int versao = 1)
+        public void Politica(int versao = 1, bool labelPorIssue = true)
         {
             Directory.CreateDirectory(Path.Combine(pasta, "politicas"));
             File.WriteAllText(Path.Combine(pasta, "politicas", "first.json"), new JsonObject
             {
                 ["versao"] = versao, ["repositorio"] = "dono/app",
-                ["labelsExigidas"] = new JsonArray("status:ready", "esteira:autorizada"), ["labelsBloqueantes"] = new JsonArray("type:epic"),
+                ["labelsExigidas"] = labelPorIssue ? new JsonArray("status:ready", "esteira:autorizada") : new JsonArray("status:ready"), ["labelsBloqueantes"] = new JsonArray("type:epic"),
                 ["autorizadores"] = new JsonArray(GitHubSimulado.Autorizador),
                 ["prioridades"] = new JsonArray("prioridade:alta", "prioridade:media")
             }.ToJsonString());

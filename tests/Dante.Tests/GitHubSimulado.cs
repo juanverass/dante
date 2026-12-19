@@ -186,10 +186,17 @@ internal sealed class GitHubSimulado : HttpMessageHandler
                     .OrderBy(i => i.Numero).Select(i => (JsonNode)IssueJson(i)).ToArray()));
             }
             case ("GET", ["issues", var n]):
+                // Como no GitHub, uma PR também é lida por aqui, marcada como PR.
+                if (Prs.FirstOrDefault(p => p.Numero == int.Parse(n)) is { } comoIssue)
+                {
+                    var json = PrJson(comoIssue);
+                    json["repository_url"] = "https://api.github.com/repos/dono/app";
+                    foreach (var (campo, valor) in PrComoIssueJson(comoIssue)) json[campo] = valor?.DeepClone();
+                    json["pull_request"]!["merged_at"] = json["merged_at"]?.DeepClone();
+                    return Json(HttpStatusCode.OK, Ajustada(json));
+                }
                 return Issues.TryGetValue(int.Parse(n), out var issue) ? Json(HttpStatusCode.OK, IssueJson(issue))
-                    : Prs.FirstOrDefault(p => p.Numero == int.Parse(n)) is { } comoIssue
-                        ? Json(HttpStatusCode.OK, Ajustada(PrComoIssueJson(comoIssue)))
-                        : Json(HttpStatusCode.NotFound, new JsonObject());
+                    : Json(HttpStatusCode.NotFound, new JsonObject());
             case ("GET", ["issues", var n, "events"]):
                 return Json(HttpStatusCode.OK, Issues[int.Parse(n)].Eventos.DeepClone());
             case ("GET", ["issues", var n, "comments"]):

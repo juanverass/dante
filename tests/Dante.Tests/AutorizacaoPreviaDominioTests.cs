@@ -1,3 +1,5 @@
+using Dante.Application.Esteira;
+using Dante.Application.Execucoes;
 using Dante.Application.IntegracaoDeCodigo;
 using Dante.Domain.Execucoes;
 
@@ -28,7 +30,7 @@ public sealed class AutorizacaoPreviaDominioTests
         Assert.True(a.Cobre(claim, "@app", Quando));
         Assert.False(a.Cobre(claim, "@outro", Quando));
         Assert.False(a.Cobre(CatalogoDeAcoes.ComentarRevisao.Nome, "@app", Quando));
-        Assert.False(a.Cobre(claim, "@app", a.ValidaAte));
+        Assert.False(a.Cobre(claim, "@app", a.ValidaAte!.Value));
         a.Pausar("cli-local", 990, null);
         Assert.False(a.Cobre(claim, "@app", Quando));
         a.Retomar("cli-local", 990, Quando);
@@ -75,6 +77,89 @@ public sealed class AutorizacaoPreviaDominioTests
                      () => Troca(null, [7]), () => Troca(anterior, [9]), () => Troca(Guid.Empty), () => Troca(anterior, [0], [])
                  })
             Assert.ThrowsAny<ArgumentException>(invalida);
+    }
+
+    // #480 (AD-154).
+    [Fact]
+    public void OperacaoPermanenteNaoVenceNemEnumeraESoACapacidadeMuda()
+    {
+        AutorizacaoPrevia Operacao(int demandas = 4, int sessoes = 2, IEnumerable<string>? acoes = null) => AutorizacaoPrevia.Permanente("@app",
+            "cli-local", 990, new string('b', 64), [Grupo], acoes ?? [AutorizacaoPrevia.DecidirArtefato], demandas, sessoes, Quando);
+        var a = Operacao();
+        Assert.Equal("{\"acoes\":[\"dante.decidir_artefato\"],\"alias\":\"@app\",\"canal\":\"cli-local\",\"criadaEm\":\"2026-12-17T12:00:00.000000Z\"," +
+            "\"dono\":990,\"formato\":\"3\",\"grupos\":[\"" + Grupo + "\"],\"issues\":[],\"paralelismo\":4,\"politica\":\"" + new string('b', 64) +
+            "\",\"sessoes\":2}", a.Conteudo);
+        Assert.Throws<InvalidOperationException>(() => a.AlterarCapacidade("cli-local", 990, 1, 1));
+        a.Confirmar("cli-local", 990, a.Hash[..12], Quando);
+        var daquiADezAnos = Quando.AddYears(10);
+        Assert.True(a.Cobre(AutorizacaoPrevia.DecidirArtefato, "@app", daquiADezAnos) && a.AdmiteIssue(98765));
+        Assert.False(a.Cobre(CatalogoDeAcoes.PublicarBranch.Nome, "@app", Quando));
+
+        var (conteudo, hash) = (a.Conteudo, a.Hash);
+        a.AlterarCapacidade("cli-local", 990, 1, 1);
+        Assert.Equal((1, 1, conteudo, hash), (a.Paralelismo, a.Sessoes, a.Conteudo, a.Hash));
+        Assert.Throws<InvalidOperationException>(() => a.AlterarCapacidade("cli-local", 991, 2, 2));
+        foreach (var (demandas, sessoes) in new[] { (0, 1), (17, 1), (1, 0), (1, 17) })
+        {
+            Assert.Throws<ArgumentException>(() => a.AlterarCapacidade("cli-local", 990, demandas, sessoes));
+            Assert.Throws<ArgumentException>(() => Operacao(demandas, sessoes));
+        }
+        Assert.Throws<ArgumentException>(() => Operacao(acoes: ["github.merge"]));
+        a.Pausar("cli-local", 990, null);
+        Assert.False(a.Vigente(daquiADezAnos));
+        a.AlterarCapacidade("cli-local", 990, 3, 2);
+        a.Retomar("cli-local", 990, daquiADezAnos);
+        a.Revogar("cli-local", 990, null, daquiADezAnos);
+        Assert.Throws<InvalidOperationException>(() => a.AlterarCapacidade("cli-local", 990, 2, 2));
+
+        // Com prazo, a capacidade continua sendo a do hash.
+        var comPrazo = Nova();
+        comPrazo.Confirmar("cli-local", 990, comPrazo.Hash, Quando);
+        Assert.Throws<InvalidOperationException>(() => comPrazo.AlterarCapacidade("cli-local", 990, 1, 1));
+    }
+
+    [Fact]
+    public void FreioReduzORitmoDepoisDeParadasSeguidasESeSoltaComUmaEntrega()
+    {
+        var operacao = AutorizacaoPrevia.Permanente("@app", "cli-local", 990, new string('b', 64), [Grupo],
+            AutorizacaoPrevia.AcoesAutorizaveis, 4, 2, Quando);
+        operacao.Confirmar("cli-local", 990, operacao.Hash, Quando);
+        var issues = new List<IssueDaEsteira>();
+        IssueDaEsteira Assumir(int minuto)
+        {
+            var execucao = new Execucao(issues.Count + 1, TipoDeExecucao.Avulsa, "cli-local", 990, "{}", null, Quando);
+            issues.Add(new IssueDaEsteira(operacao, execucao, issues.Count + 1, Quando.AddMinutes(minuto)));
+            return issues[^1];
+        }
+        for (var i = 0; i < 4; i++) Assumir(i).AguardarPessoa("CI", Quando.AddMinutes(i));
+        Assert.Null(FreioDaOperacao.Motivo(issues, Quando.AddMinutes(5)));
+        Assumir(4).EncerrarSemEntrega("falhou", Quando.AddMinutes(5));
+        Assert.Contains("uma tentativa por hora", FreioDaOperacao.Motivo(issues, Quando.AddMinutes(64)));
+        Assert.Null(FreioDaOperacao.Motivo(issues, Quando.AddMinutes(65)));
+        // Uma tentativa de cada vez, mesmo com capacidade para mais.
+        var tentativa = Assumir(66);
+        Assert.NotNull(FreioDaOperacao.Motivo(issues, Quando.AddMinutes(200)));
+        tentativa.Entregar(Quando.AddMinutes(201));
+        Assert.Null(FreioDaOperacao.Motivo(issues, Quando.AddMinutes(201)));
+    }
+
+    [Fact]
+    public void SessoesDoProjetoSeguemOLimiteLidoACadaPassoSemDerrubarNenhuma()
+    {
+        var sessoes = new SessoesPorProjeto();
+        var primeira = sessoes.Ocupar("@app", 2);
+        var segunda = sessoes.Ocupar("@app", 2);
+        Assert.Throws<ContaIndisponivelException>(() => sessoes.Ocupar("@app", 2));
+        // Outro projeto tem o próprio limite.
+        sessoes.Ocupar("@outro", 1).Dispose();
+        // Reduzido para 1 com duas abertas: elas seguem, e só abre outra quando sobrar lugar.
+        primeira.Dispose();
+        primeira.Dispose();
+        Assert.Equal(1, sessoes.Ativas("@app"));
+        Assert.Throws<ContaIndisponivelException>(() => sessoes.Ocupar("@app", 1));
+        segunda.Dispose();
+        sessoes.Ocupar("@app", 1).Dispose();
+        Assert.Equal(0, sessoes.Ativas("@app"));
     }
 
     [Fact]

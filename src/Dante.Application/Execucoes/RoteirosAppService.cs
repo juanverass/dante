@@ -100,7 +100,7 @@ public sealed partial class RoteirosAppService(
             if (!string.Equals(novo.Contexto.RepositoryAlias, autorizacao.Alias, StringComparison.OrdinalIgnoreCase) ||
                 !autorizacao.GruposAutorizados.Contains(new GrupoAutorizado(roteiro.NomeDoGrupo, roteiro.HashDaVersaoDoGrupo)))
                 throw new InvalidOperationException("O repositório ou a versão do grupo não é a da autorização prévia.");
-            await issuesDaEsteira.AdicionarAsync(new IssueDaEsteira(autorizacao, execucao, origem.Issue, agora), cancellationToken);
+            await issuesDaEsteira.AdicionarAsync(new IssueDaEsteira(autorizacao, execucao, origem.Issue, agora, origem.Tentativa), cancellationToken);
         }
         await unidade.SalvarAlteracoesAsync(cancellationToken);
         return new RoteiroCriadoDto(new ExecucaoNaFilaDto(execucao.Numero, execucao.Codigo, execucao.Id, true), alterado);

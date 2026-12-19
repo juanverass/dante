@@ -54,8 +54,10 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         var claude = e.Implementando().Single();
         File.WriteAllText(Path.Combine(claude.StartOptions!.WorkingDirectory, "a.txt"), "a\n");
         Concluir(claude, "Feito.");
+        // O motivo fica gravado desde a devolução. O estado não serve: cada volta adianta a espera, e o trabalho pode ser visto já
+        // reivindicado de novo todas as vezes.
         await e.AteAsync(async () => await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE " +
-            $"estado = {(int)EstadoDoTrabalho.Pendente} AND ultimo_erro LIKE 'Sem espaço%'") == 1);
+            "ultimo_erro LIKE 'Sem espaço%'") == 1);
         for (var i = 0; i < 8; i++) { await e.VoltaAsync(); await Task.Delay(50); }
         Assert.Empty(e.Revisando());
         Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE tentativas > 1"));

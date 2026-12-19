@@ -166,19 +166,20 @@ public sealed class EsteiraContinua(
     private async Task EscolherAsync(Guid id, string alias, ProprietarioDaExecucao dono, CancellationToken cancellationToken)
     {
         if (!Vez(id)) return;
-        // O que já tem trabalho guardado vem antes de Issue nova. Uma por volta: a vaga já mudou.
-        if (await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().ReabrirRecuperavelAsync(id, cancellationToken)) is { } reaberta)
+        await EmEscopoAsync(async s =>
         {
-            logger.LogInformation("Esteira em {Alias}: {Motivo}.", alias, reaberta);
-            selecoes[alias] = new(alias, reaberta, relogio.GetUtcNow());
-            proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
-            return;
-        }
+            await s.GetRequiredService<IEsteiraAppService>().EncerrarCanceladasAsync(id, cancellationToken);
+            return true;
+        });
+        // Retomada e Issue nova disputam a vaga numa escolha só (AD-147). Uma por volta: a vaga já mudou.
         var escolha = await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().EscolherAsync(id, cancellationToken));
+        // Trocada ou pausada durante a volta: o motivo dela esconderia o da autorização em vigor até a próxima seleção (#487).
+        if (escolha.ForaDeVigor) return;
         var motivo = escolha.Motivo;
-        if (escolha is { Issue: { } issue, Grupo: { } grupo, Objetivo: { } objetivo })
+        if (escolha.Reaberta) proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
+        else if (escolha is { Issue: { } issue, Grupo: { } grupo, Objetivo: { } objetivo })
         {
-            motivo = await CriarAsync(id, alias, dono, issue, grupo, objetivo, cancellationToken);
+            motivo = $"{motivo}: {await CriarAsync(id, alias, dono, issue, escolha.Tentativa, grupo, objetivo, cancellationToken)}";
             // Criada ou recusada, a próxima Issue espera uma volta: a vaga e a cota já mudaram.
             proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
         }
@@ -187,16 +188,16 @@ public sealed class EsteiraContinua(
         selecoes[alias] = new(alias, motivo, relogio.GetUtcNow());
     }
 
-    private async Task<string> CriarAsync(Guid idAutorizacao, string alias, ProprietarioDaExecucao dono, int issue,
+    private async Task<string> CriarAsync(Guid idAutorizacao, string alias, ProprietarioDaExecucao dono, int issue, int tentativa,
         Dante.Application.Grupos.ResolucaoDeGrupoDto grupo, string objetivo, CancellationToken cancellationToken)
     {
         var contexto = await EmEscopoAsync(s => Task.FromResult(new AgentContextResolver(s.GetRequiredService<IWorkspaceGeral>(),
             s.GetRequiredService<ICatalogoDeRepositorios>()).ResolveContext(dono.IdDoUsuario, AgentKind.Codex, alias)));
         if (!contexto.Succeeded || contexto.Context is null) return $"o repositório {alias} não está disponível no Worker";
-        // Uma chave por autorização e Issue: se o processo cair entre criar e ver o resultado, a volta seguinte acha a mesma execução.
+        // Uma chave por autorização, Issue e vez dela: se o processo cair entre criar e ver o resultado, a volta seguinte acha a mesma execução.
         var criada = await executor.CriarAsync(grupo, objetivo, contexto.Context, dono,
-            ChaveDoRoteiroComClaim.De(dono, alias, issue, idAutorizacao), jobs.LastNumber, aguardarClaim: true, cancellationToken,
-            new OrigemNaEsteira(idAutorizacao, issue));
+            ChaveDoRoteiroComClaim.De(dono, alias, issue, idAutorizacao, tentativa), jobs.LastNumber, aguardarClaim: true, cancellationToken,
+            new OrigemNaEsteira(idAutorizacao, issue, tentativa));
         return criada.Codigo is { } codigo ? $"Issue #{issue} assumida em {codigo} com {grupo.Nome}"
             : $"Issue #{issue} não assumida: {criada.Recusa}";
     }
