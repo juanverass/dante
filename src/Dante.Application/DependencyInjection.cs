@@ -21,6 +21,7 @@ public static class DependencyInjection
         ServicosDeAgentes.Registrar(services);
         ServicosDeIntegracaoDeCi.Registrar(services);
         ServicosDeIntegracaoDeCodigo.Registrar(services);
+        ServicosDeConectores.Registrar(services);
         return services;
     }
 

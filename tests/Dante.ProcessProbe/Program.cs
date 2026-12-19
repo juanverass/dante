@@ -21,6 +21,8 @@ internal static class Program
                 return await SandboxOrfaoDoProbe.RunAsync(args);
             case "fake-mcp-aprovacao":
                 return FakeMcpComAprovacao.Run(args);
+            case "mcp-conector":
+                return await FakeMcpConector.RunAsync(args);
             case "echo":
                 Console.WriteLine(args[1]);
                 Console.Error.WriteLine("probe stderr");
