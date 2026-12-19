@@ -52,7 +52,8 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     public static IReadOnlyList<string> AcoesAutorizaveis { get; } = new[]
     {
         DecidirArtefato, CatalogoDeAcoes.ReivindicarIssue.Nome, CatalogoDeAcoes.EntregarArtefatoDoRoteiro.Nome,
-        CatalogoDeAcoes.PublicarBranch.Nome, CatalogoDeAcoes.AbrirPullRequest.Nome, CatalogoDeAcoes.EncaminharParaRevisao.Nome
+        CatalogoDeAcoes.PublicarBranch.Nome, CatalogoDeAcoes.AbrirPullRequest.Nome, CatalogoDeAcoes.EncaminharParaRevisao.Nome,
+        CatalogoDeAcoes.DispararCi.Nome, CatalogoDeAcoes.AtualizarBranch.Nome
     }.Order(StringComparer.Ordinal).ToArray();
 
     private readonly List<string> acoes = [];

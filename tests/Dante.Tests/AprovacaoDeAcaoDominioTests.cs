@@ -56,8 +56,11 @@ public sealed class AprovacaoDeAcaoDominioTests
         Assert.All(CatalogoDeAcoes.Todas.Where(a => a.Nome.StartsWith(CatalogoDeAcoes.PrefixoDoCoordenacao, StringComparison.Ordinal)),
             a => Assert.False(a.ExigeAprovacao(modoExigeAprovacao: true)));
         // #350: as mutações do provedor de código entram protegidas, todas EfeitoExterno e Sempre, sem autorização prévia.
-        Assert.Equal([CatalogoDeAcoes.EntregarArtefatoDoRoteiro, .. CatalogoDeAcoes.DoProvedorDeCodigo], CatalogoDeAcoes.Protegidas);
-        Assert.All(CatalogoDeAcoes.DoProvedorDeCodigo, a => Assert.Equal(
+        Assert.Equal([CatalogoDeAcoes.EntregarArtefatoDoRoteiro, .. CatalogoDeAcoes.DoProvedorDeCodigo, .. CatalogoDeAcoes.SemConsumidor],
+            CatalogoDeAcoes.Protegidas);
+        Assert.Empty(CatalogoDeAcoes.DoProvedorDeCodigo.Intersect(CatalogoDeAcoes.SemConsumidor));
+        Assert.DoesNotContain(CatalogoDeAcoes.Todas, a => a.Nome.Contains("merge") || a.Nome.Contains("mesclar"));
+        Assert.All(CatalogoDeAcoes.DoProvedorDeCodigo.Concat(CatalogoDeAcoes.SemConsumidor), a => Assert.Equal(
             (ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, true, true),
             (a.Risco, a.Politica, a.ExigeRepositorio, a.Nome.StartsWith(CatalogoDeAcoes.PrefixoDoProvedorDeCodigo, StringComparison.Ordinal))));
         var entrega = CatalogoDeAcoes.EntregarArtefatoDoRoteiro;

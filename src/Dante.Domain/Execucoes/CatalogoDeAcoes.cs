@@ -25,7 +25,8 @@ public enum PoliticaDeAprovacao
 // Forma de um parâmetro de ação. Texto: uma linha, sem caractere de controle. TextoLongo: várias linhas (\n). HashSha256:
 // 64 hexadecimais minúsculos. ShaDeCommit: 40 (SHA-1) ou 64 (SHA-256) hexadecimais minúsculos. NomeDeBranch: nome de ref
 // local seguro (sem "..", "//", "@{", espaço, ponta "/" ou ".", nem ".lock"). Email: endereço simples, sem espaço nem <>.
-// Inteiro: decimal positivo sem zero à esquerda (número ou ID no provedor de código, #350).
+// Inteiro: decimal positivo sem zero à esquerda (número ou ID no provedor de código, #350). ArquivoDeWorkflow: nome de arquivo .yml
+// ou .yaml, sem diretório (#473).
 public enum TipoDeParametroDaAcao
 {
     Texto,
@@ -34,7 +35,8 @@ public enum TipoDeParametroDaAcao
     ShaDeCommit,
     NomeDeBranch,
     Email,
-    Inteiro
+    Inteiro,
+    ArquivoDeWorkflow
 }
 
 // Todo parâmetro declarado é obrigatório: o payload aprovado é sempre completo, nunca completado depois.
@@ -198,15 +200,50 @@ public static class CatalogoDeAcoes
             new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub.")
         ]);
 
+    // Disparo do CI manual da PR do próprio D.A.N.T.E., no head publicado (#473, AD-151). O workflow permitido é o que o host declara.
+    public static readonly DefinicaoDeAcao DispararCi = new(PrefixoDoProvedorDeCodigo + "disparar_ci",
+        ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: true,
+        "Disparo do CI manual no head da PR aberta pelo D.A.N.T.E.",
+        [
+            new("branch", TipoDeParametroDaAcao.NomeDeBranch, 200, "Branch da PR, no mesmo repositório."),
+            new("head", TipoDeParametroDaAcao.ShaDeCommit, 64, "Head esperado da PR."),
+            new("pull_request", TipoDeParametroDaAcao.Inteiro, 10, "Número da PR."),
+            new("pull_request_id", TipoDeParametroDaAcao.Inteiro, 19, "ID da PR no GitHub."),
+            new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub."),
+            new("workflow", TipoDeParametroDaAcao.ArquivoDeWorkflow, 100, "Arquivo do workflow declarado no host.")
+        ]);
+
+    // Avanço direto da branch de uma PR do próprio D.A.N.T.E. (#473, AD-151): do head esperado para um commit que descende dele, sem
+    // --force. Reescrever histórico e mesclar na branch padrão continuam fora do catálogo.
+    public static readonly DefinicaoDeAcao AtualizarBranch = new(PrefixoDoProvedorDeCodigo + "atualizar_branch",
+        ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: true,
+        "Avanço direto da branch da PR aberta pelo D.A.N.T.E., sem --force.",
+        [
+            new("arquivos", TipoDeParametroDaAcao.Inteiro, 10, "Arquivos alterados entre a base e o commit novo."),
+            new("base", TipoDeParametroDaAcao.ShaDeCommit, 64, "SHA da branch padrão no GitHub, ancestral do commit novo."),
+            new("base_branch", TipoDeParametroDaAcao.NomeDeBranch, 200, "Branch padrão no GitHub."),
+            new("branch", TipoDeParametroDaAcao.NomeDeBranch, 200, "Branch da PR, no mesmo repositório."),
+            new("commit", TipoDeParametroDaAcao.ShaDeCommit, 64, "Commit novo, descendente do head esperado."),
+            new("commits", TipoDeParametroDaAcao.Inteiro, 10, "Commits entre o head esperado e o novo."),
+            new("head", TipoDeParametroDaAcao.ShaDeCommit, 64, "Head esperado da PR."),
+            new("issue", TipoDeParametroDaAcao.Inteiro, 10, "Número da Issue do trabalho."),
+            new("pull_request", TipoDeParametroDaAcao.Inteiro, 10, "Número da PR."),
+            new("pull_request_id", TipoDeParametroDaAcao.Inteiro, 19, "ID da PR no GitHub."),
+            new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub.")
+        ]);
+
     public static IReadOnlyList<DefinicaoDeAcao> Todas { get; } =
     [
         EstadoDaExecucao, EntregarResultado, ConsultarAgente, ProporPlano, EntregarSintese, EntregarArtefatoDoRoteiro,
-        ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao
+        ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch
     ];
 
     // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352).
     public static IReadOnlyList<DefinicaoDeAcao> DoProvedorDeCodigo { get; } =
         [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao];
+
+    // Só contrato (#473, AD-151): ninguém as executa até a Issue do consumidor passá-las para DoProvedorDeCodigo.
+    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [DispararCi, AtualizarBranch];
 
     // As únicas ações que podem ter pedido de aprovação gravado (a lista do check do banco).
     public static IReadOnlyList<DefinicaoDeAcao> Protegidas { get; } = Todas.Where(a => a.Protegida).ToArray();
