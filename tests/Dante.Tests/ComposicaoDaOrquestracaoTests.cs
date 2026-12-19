@@ -118,9 +118,12 @@ public sealed class ComposicaoDaOrquestracaoTests
                      typeof(Dante.Application.Execucoes.IAprovacoesDeAcaoAppService),
                      typeof(Dante.Application.Execucoes.IConsumidorDeAcoesAprovadas),
                      typeof(Dante.Application.Execucoes.IControleDeExecucoesAppService),
-                     typeof(Dante.Application.Execucoes.IAcompanhamentoDeExecucoesAppService)
+                     typeof(Dante.Application.Execucoes.IAcompanhamentoDeExecucoesAppService),
+                     typeof(Dante.Application.Execucoes.IEventosAoVivoAppService)
                  })
             Assert.NotNull(escopo.ServiceProvider.GetRequiredService(servico));
+        // Eventos ao vivo (#410): a transmissão do socket é composta com a supervisão.
+        Assert.NotNull(provider.GetRequiredService<Dante.Worker.Supervisao.TransmissaoDeEventos>());
     }
 
     [Fact]
