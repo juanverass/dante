@@ -75,7 +75,7 @@ BuscaDoBrain/
 
 | Complexos | Simples |
 | --- | --- |
-| `AuditoriaDoBrain`, `BuscaDoBrain`, `ConversaDoBrain`, `DocumentosFonte`, `QualidadeDoBrain`, `ConstrucaoDeContexto`, `MetricasDoBrain`, `Planilhas`, `Execucoes`, `Grupos`, `IntegracaoDeCi`, `IntegracaoDeCodigo` | `CapturaDeConhecimento`, `Conhecimentos`, `ContextosDeTrabalho`, `EspacosDeConhecimento`, `Esteira`, `Projetos`, `RelacoesDeConhecimento`, `SegurancaDoBrain`, `Supervisao`, `Automacao`, `Conversas`, `Catalogo`, `Comunicacao` |
+| `AuditoriaDoBrain`, `BuscaDoBrain`, `ConversaDoBrain`, `DocumentosFonte`, `QualidadeDoBrain`, `ConstrucaoDeContexto`, `MetricasDoBrain`, `Planilhas`, `Execucoes`, `Grupos`, `IntegracaoDeCi`, `IntegracaoDeCodigo`, `Conectores` | `CapturaDeConhecimento`, `Conhecimentos`, `ContextosDeTrabalho`, `EspacosDeConhecimento`, `Esteira`, `Projetos`, `RelacoesDeConhecimento`, `SegurancaDoBrain`, `Supervisao`, `Automacao`, `Conversas`, `Catalogo`, `Comunicacao` |
 
 Quando um módulo simples ganhar uma port própria ou um caso de uso interno, ele passa
 a complexo e seus contratos/ports vão para as subpastas no mesmo PR.
