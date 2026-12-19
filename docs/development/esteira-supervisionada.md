@@ -9,8 +9,8 @@ após perda de conexão.
 ## 1. Conferir a elegibilidade e os gates de leitura
 
 `dante supervisionar plano @dante engenharia 385` consulta a Issue sem reivindicá-la.
-As labels `status:ready` e `esteira:autorizada` são obrigatórias. A política
-pode exigir outras labels e sempre bloqueia `type:epic`. A seleção também
+A label `status:ready` é obrigatória. A política
+pode exigir outras labels, como `esteira:autorizada`, e sempre bloqueia `type:epic`. A seleção também
 verifica a autoria da autorização e a conclusão das dependências declaradas.
 
 Confira a leitura pela GitHub App, o grupo, a disponibilidade de cota do

@@ -462,7 +462,7 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("id_do_dono");
 
-                    b.Property<int>("MaximoDeIssues")
+                    b.Property<int?>("MaximoDeIssues")
                         .HasColumnType("integer")
                         .HasColumnName("maximo_de_issues");
 
@@ -475,11 +475,15 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("paralelismo");
 
+                    b.Property<int?>("Sessoes")
+                        .HasColumnType("integer")
+                        .HasColumnName("sessoes");
+
                     b.Property<Guid?>("Substitui")
                         .HasColumnType("uuid")
                         .HasColumnName("substitui");
 
-                    b.Property<DateTimeOffset>("ValidaAte")
+                    b.Property<DateTimeOffset?>("ValidaAte")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("valida_ate");
 
@@ -522,13 +526,13 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
 
                     b.ToTable("autorizacoes_previas", "orquestracao", t =>
                         {
-                            t.HasCheckConstraint("ck_autorizacoes_previas_conteudo", "conteudo::jsonb ->> 'alias' = alias AND conteudo::jsonb ->> 'canal' = canal_do_dono AND conteudo::jsonb ->> 'dono' = id_do_dono::text AND conteudo::jsonb ->> 'politica' = hash_da_politica::text AND conteudo::jsonb -> 'acoes' = to_jsonb(acoes) AND conteudo::jsonb -> 'grupos' = to_jsonb(grupos) AND conteudo::jsonb -> 'issues' = to_jsonb(issues) AND conteudo::jsonb ->> 'paralelismo' = paralelismo::text AND conteudo::jsonb ->> 'maximoDeIssues' = maximo_de_issues::text AND (conteudo::jsonb ->> 'validaAte')::timestamptz = valida_ate AND conteudo::jsonb ->> 'substitui' IS NOT DISTINCT FROM substitui::text AND COALESCE(conteudo::jsonb -> 'refazer', '[]'::jsonb) = to_jsonb(refazer)");
+                            t.HasCheckConstraint("ck_autorizacoes_previas_conteudo", "conteudo::jsonb ->> 'alias' = alias AND conteudo::jsonb ->> 'canal' = canal_do_dono AND conteudo::jsonb ->> 'dono' = id_do_dono::text AND conteudo::jsonb ->> 'politica' = hash_da_politica::text AND conteudo::jsonb -> 'acoes' = to_jsonb(acoes) AND conteudo::jsonb -> 'grupos' = to_jsonb(grupos) AND conteudo::jsonb -> 'issues' = to_jsonb(issues) AND (valida_ate IS NULL OR conteudo::jsonb ->> 'paralelismo' = paralelismo::text) AND conteudo::jsonb ->> 'maximoDeIssues' IS NOT DISTINCT FROM maximo_de_issues::text AND (conteudo::jsonb ->> 'validaAte')::timestamptz IS NOT DISTINCT FROM valida_ate AND (conteudo::jsonb ->> 'formato' IS NOT DISTINCT FROM '3') = (valida_ate IS NULL) AND conteudo::jsonb ->> 'substitui' IS NOT DISTINCT FROM substitui::text AND COALESCE(conteudo::jsonb -> 'refazer', '[]'::jsonb) = to_jsonb(refazer)");
 
                             t.HasCheckConstraint("ck_autorizacoes_previas_estado", "estado BETWEEN 0 AND 3 AND (estado = 3) = (encerrada_em IS NOT NULL) AND (estado NOT IN (1, 2) OR confirmada_em IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_autorizacoes_previas_hash", "hash ~ '^[0-9a-f]{64}$' AND hash = encode(sha256(convert_to(conteudo, 'UTF8')), 'hex')");
 
-                            t.HasCheckConstraint("ck_autorizacoes_previas_limites", "paralelismo BETWEEN 1 AND 16 AND maximo_de_issues BETWEEN 1 AND 100 AND valida_ate > criada_em AND valida_ate <= criada_em + interval '720 hours' AND cardinality(grupos) >= 1 AND cardinality(acoes) >= 1 AND acoes <@ ARRAY['dante.decidir_artefato', 'dante.entregar_artefato_do_roteiro', 'github.abrir_pull_request', 'github.atualizar_branch', 'github.disparar_ci', 'github.encaminhar_para_revisao', 'github.publicar_branch', 'github.reivindicar_issue']::text[]");
+                            t.HasCheckConstraint("ck_autorizacoes_previas_limites", "paralelismo BETWEEN 1 AND 16 AND ((valida_ate IS NOT NULL AND maximo_de_issues IS NOT NULL AND sessoes IS NULL AND maximo_de_issues BETWEEN 1 AND 100 AND valida_ate > criada_em AND valida_ate <= criada_em + interval '720 hours') OR (valida_ate IS NULL AND maximo_de_issues IS NULL AND sessoes IS NOT NULL AND sessoes BETWEEN 1 AND 16 AND cardinality(issues) = 0 AND cardinality(refazer) = 0)) AND cardinality(grupos) >= 1 AND cardinality(acoes) >= 1 AND acoes <@ ARRAY['dante.decidir_artefato', 'dante.entregar_artefato_do_roteiro', 'github.abrir_pull_request', 'github.atualizar_branch', 'github.disparar_ci', 'github.encaminhar_para_revisao', 'github.publicar_branch', 'github.reivindicar_issue']::text[]");
 
                             t.HasCheckConstraint("ck_autorizacoes_previas_substituicao", "(substitui IS NULL OR substitui <> id) AND (cardinality(refazer) = 0 OR substitui IS NOT NULL) AND (cardinality(issues) = 0 OR refazer <@ issues)");
                         });
@@ -1224,6 +1228,51 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Dante.Domain.Execucoes.EventoDaAutorizacao", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Autor")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("autor");
+
+                    b.Property<string>("Detalhe")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("detalhe");
+
+                    b.Property<Guid>("IdAutorizacao")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_autorizacao");
+
+                    b.Property<DateTimeOffset>("Quando")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("quando");
+
+                    b.Property<int>("Tipo")
+                        .HasColumnType("integer")
+                        .HasColumnName("tipo");
+
+                    b.Property<uint>("Versao")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdAutorizacao", "Quando");
+
+                    b.ToTable("eventos_da_autorizacao", "orquestracao", t =>
+                        {
+                            t.HasCheckConstraint("ck_eventos_da_autorizacao_tipo", "tipo BETWEEN 0 AND 5");
+                        });
+                });
+
             modelBuilder.Entity("Dante.Domain.Execucoes.EventoDeOrquestracao", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1450,6 +1499,12 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("pull_request");
 
+                    b.Property<int>("Tentativa")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("tentativa");
+
                     b.Property<uint>("Versao")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
@@ -1466,12 +1521,12 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasDatabaseName("ux_issues_da_esteira_em_curso")
                         .HasFilter("estado IN (0, 2)");
 
-                    b.HasIndex("IdAutorizacao", "Issue")
+                    b.HasIndex("IdAutorizacao", "Issue", "Tentativa")
                         .IsUnique();
 
                     b.ToTable("issues_da_esteira", "orquestracao", t =>
                         {
-                            t.HasCheckConstraint("ck_issues_da_esteira_estado", "issue > 0 AND estado BETWEEN 0 AND 3 AND (pull_request IS NULL OR pull_request > 0)");
+                            t.HasCheckConstraint("ck_issues_da_esteira_estado", "issue > 0 AND estado BETWEEN 0 AND 3 AND (pull_request IS NULL OR pull_request > 0) AND tentativa > 0");
                         });
                 });
 
@@ -2780,6 +2835,15 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .WithMany()
                         .HasForeignKey("IdVersaoDoAgente")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Dante.Domain.Execucoes.EventoDaAutorizacao", b =>
+                {
+                    b.HasOne("Dante.Domain.Execucoes.AutorizacaoPrevia", null)
+                        .WithMany()
+                        .HasForeignKey("IdAutorizacao")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Dante.Domain.Execucoes.EventoDeOrquestracao", b =>

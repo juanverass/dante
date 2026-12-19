@@ -524,7 +524,21 @@ inválidas, instância única, reinício) e `RoteiroPelaFilaEndToEndTests.Superv
 duplicidade, hash, reinício, entrega, cancelamento e autoria no ledger). A recusa dos dois papéis no sandbox real é
 opt-in: `DANTE_TEST_OS_SANDBOX=1 dotnet test --filter FullyQualifiedName~SocketDaSupervisaoTests`.
 
-### Autorização prévia de um projeto (#369, AD-97)
+### Operação permanente de um projeto (#480, AD-154)
+
+Uma configuração por projeto, sem lista de Issues, total nem prazo. Vale até você pausar ou revogar.
+
+```bash
+dante supervisionar operacao-propor @dante engenharia 6 3 todas    # até 6 demandas em andamento e 3 sessões de agente
+dante supervisionar autorizacao-confirmar <uuid> <hash>            # o hash mostrado pela proposta
+dante supervisionar operacao-capacidade <uuid> 4 2                 # vale já, sem outro hash; reduzir não cancela nada
+dante supervisionar autorizacao-pausar <uuid>                      # retomar ou revogar, como nas autorizações com prazo
+```
+
+Havendo autorização em vigor no projeto, com prazo ou permanente, a proposta já a substitui, e o que está em curso segue na mesma
+execução. Só política, grupos e ações pedem outra proposta.
+
+### Autorização prévia com prazo (#369, AD-97)
 
 ```bash
 dante supervisionar autorizacao-propor @dante engenharia 2 10 7 todas     # 2 ao mesmo tempo, até 10 Issues, 7 dias
@@ -552,8 +566,8 @@ assumida, o projeto precisa de:
 
 1. política em `<diretório das políticas>/<alias>.json`, com `prioridades` se quiser ordenar por label;
 2. validação em `<alias>.validacao.json` (para .NET, `deploy/esteira/preparar-base.sh`);
-3. grupo ativo e autorização prévia confirmada;
-4. Issue com `status:ready` e `esteira:autorizada`, `## Dependências` declaradas e descrição escrita por um autorizador.
+3. grupo ativo e operação permanente (ou autorização com prazo) confirmada;
+4. Issue com `status:ready` (e `esteira:autorizada`, se a política a exigir), `## Dependências` declaradas e descrição escrita por um autorizador.
 
 ```bash
 dante supervisionar esteira                # projetos, último motivo da seleção, vagas das contas e Issues assumidas
@@ -567,7 +581,7 @@ de cada seção aparecem no rodapé:
 
 | Seção | Teclas |
 | --- | --- |
-| Projetos | `a` propor e confirmar autorização, `p` pausar, `r` retomar, `x` revogar |
+| Projetos | `a` propor e confirmar a operação, `c` mudar a capacidade, `p` pausar, `r` retomar, `x` revogar |
 | Grupos | `n` criar por JSON, `a` ativar a versão atual, `d` desativar, `r` reativar |
 | Agentes | `n` criar por JSON, `d` desativar, `r` reativar |
 | Execuções | `c` cancelar, `r` retomar uma Issue parada da esteira |

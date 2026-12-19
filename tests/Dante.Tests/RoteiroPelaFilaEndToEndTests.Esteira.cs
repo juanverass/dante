@@ -289,13 +289,13 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         public async Task<IReadOnlyList<IssueDaEsteiraDto>> IssuesAsync(Guid autorizacao) =>
             (await AutorizacoesAsync(s => s.ListarAsync(DonoDaEsteira))).Single(a => a.Id == autorizacao).IssuesAssumidas;
 
-        public void Politica(int versao = 1)
+        public void Politica(int versao = 1, bool labelPorIssue = true)
         {
             Directory.CreateDirectory(Path.Combine(pasta, "politicas"));
             File.WriteAllText(Path.Combine(pasta, "politicas", "first.json"), new JsonObject
             {
                 ["versao"] = versao, ["repositorio"] = "dono/app",
-                ["labelsExigidas"] = new JsonArray("status:ready", "esteira:autorizada"), ["labelsBloqueantes"] = new JsonArray("type:epic"),
+                ["labelsExigidas"] = labelPorIssue ? new JsonArray("status:ready", "esteira:autorizada") : new JsonArray("status:ready"), ["labelsBloqueantes"] = new JsonArray("type:epic"),
                 ["autorizadores"] = new JsonArray(GitHubSimulado.Autorizador),
                 ["prioridades"] = new JsonArray("prioridade:alta", "prioridade:media")
             }.ToJsonString());

@@ -41,7 +41,7 @@ public static class TelaDoPainel
     internal static readonly (SecaoDoPainel Secao, string Titulo, string[] Colunas, int[] Pesos, string Teclas)[] Secoes =
     [
         (SecaoDoPainel.Projetos, "Projetos", ["Projeto", "Autorização", "Em andamento", "Issues", "Até", "Situação"], [14, 12, 13, 8, 12, 41],
-            "a autorizar  p pausar  r retomar  x revogar"),
+            "a autorizar  c capacidade  p pausar  r retomar  x revogar"),
         (SecaoDoPainel.Grupos, "Grupos", ["Grupo", "Estado", "Ativa", "Atual", "Participantes", "Repositórios"], [16, 11, 7, 7, 39, 20],
             "n novo  a ativar a versão atual  d desativar  r reativar"),
         (SecaoDoPainel.Agentes, "Agentes", ["Agente", "Estado", "Driver", "Modelo", "Versão", "Escreve", "Capacidades"], [20, 11, 9, 18, 8, 9, 25],

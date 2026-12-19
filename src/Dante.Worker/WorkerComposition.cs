@@ -164,6 +164,7 @@ internal static class WorkerComposition
         var contas = OpcoesDasContas(configuration);
         services.AddSingleton(provider => new ControleDeContas(contas, provider.GetRequiredService<IUsageQuotaReader>(),
             provider.GetRequiredService<Dante.Application.Agentes.ICredencialDoAgente>(), provider.GetService<TimeProvider>()));
+        services.AddSingleton(provider => new SessoesPorProjeto(provider.GetService<TimeProvider>()));
         services.AddSingleton(IdentidadeDoProcessador.DoProcessoAtual());
         services.AddSingleton<SinalDaFila>();
         services.AddSingleton<MetricasDaFila>();

@@ -1,9 +1,29 @@
 # Execução contínua: configurar e ativar
 
 O Worker escolhe Issues autorizadas, o Claude Code implementa e corrige, o host compila e testa, o Codex revisa, e a Issue termina numa
-PR com CI aprovado e `status:review`. **O merge é sempre seu.** Decisões: AD-96 a AD-100, AD-141, AD-142 e AD-144.
+PR com CI aprovado e `status:review`. **O merge é sempre seu.** Decisões: AD-96 a AD-100, AD-141, AD-142, AD-144 e AD-154.
 
-**Estado:** implementado e testado, não ativado no homelab.
+## Operação permanente (AD-154)
+
+Você configura o projeto uma vez e confirma um hash. Daí em diante a fila é o GitHub: cada Issue aberta com `status:ready` aplicada por
+você, escrita por você e sem dependência aberta entra sozinha, por prioridade. Não há lista, total nem prazo.
+
+1. Tire `esteira:autorizada` de `labelsExigidas` na política do projeto e aumente `versao`.
+2. `operacao-propor <@repo> <grupos> <demandas> <sessões> todas` e `autorizacao-confirmar <uuid> <hash>` (comandos no
+   [guia da CLI](cli.md)). A autorização em vigor é substituída, e o que está em curso segue na mesma execução.
+
+| Quero | Faço |
+| --- | --- |
+| Pôr trabalho na fila | aplicar `status:ready` na Issue |
+| Refazer uma Issue que já teve a vez | reaplicar `status:ready` (com a execução anterior terminada ou cancelada) |
+| Mais ou menos trabalho ao mesmo tempo | `operacao-capacidade <uuid> <demandas> <sessões>`, ou `c` no painel |
+| Parar tudo | `autorizacao-pausar`, ou `p` no painel |
+| Mudar grupo, ações ou política | outra `operacao-propor`, a qualquer momento |
+
+**Demandas** são as Issues em andamento, inclusive as que esperam CI. **Sessões** são os agentes do projeto trabalhando agora; o host
+ainda limita por conta (`Orquestracao__Contas__*__SessoesSimultaneas`) e por worktree. Reduzir nunca cancela nada: os próximos esperam.
+
+Depois de 5 demandas seguidas sem entrega, a operação tenta uma por hora, até uma ser entregue. O motivo aparece no painel.
 
 ## O que cada parte exige
 
@@ -36,8 +56,8 @@ menos ocupado.
 3. Provar o sandbox com o usuário do serviço (comandos no [guia do sandbox](sandbox-de-so.md#checklist-de-aprovação-para-ativar)).
 4. Preparar a validação de cada projeto.
 5. Criar e ativar o grupo.
-6. Ligar com `LimiteGlobal=1` e uma autorização de **uma** Issue. Acompanhar por `dante tui` até a PR.
-7. Só então subir vagas, paralelismo e o máximo de Issues.
+6. Ligar com `LimiteGlobal=1` e uma operação de **uma** demanda. Acompanhar por `dante tui` até a PR.
+7. Só então subir vagas, worktrees e a capacidade da operação.
 
 Parar na hora: `autorizacao-pausar`, ou `p` no painel. Agentes em curso terminam o passo deles, e nada novo é pedido nem executado.
 Desligar: `Orquestracao__Esteira__Habilitada=false` e reiniciar; o fluxo supervisionado continua disponível.
@@ -55,7 +75,7 @@ Veredito "bloqueado", conteúdo alterado depois da revisão, erro desconhecido e
 antes de ligar os limites: `esteira-retomar <E…>`.
 
 Issue que a esteira já encerrou por fim de sessão volta sozinha, na mesma worktree, quando há vaga: autorização em vigor, Issue aberta e
-em `status:in-progress`. As encerradas por outro motivo só voltam por outra autorização que as liste em refazer (abaixo). Para uma encerrada não voltar, tire
+em `status:in-progress`. As encerradas por outro motivo voltam quando você reaplica `status:ready` ou, numa autorização com prazo, por outra que as liste em refazer (abaixo). Para uma encerrada não voltar, tire
 `status:in-progress` ou feche a Issue.
 
 Push aceito que o GitHub demora a mostrar é conferido por até 10 min; a esteira segue quando a branch aparece no commit aprovado, sem
@@ -73,7 +93,7 @@ Falha do host espera e se resolve sozinha; não reprova o resultado, não gasta 
   60 min, sem ocupar vaga de agente.
 - A worktree de Issue entregue sai do disco; a branch e os commits ficam no repositório. Com algo fora do commit publicado, ela fica.
 
-## Trocar a autorização com a fila andando (AD-143)
+## Trocar uma autorização com prazo (AD-143)
 
 `autorizacao-substituir` propõe uma autorização nova no lugar da que está em vigor; a confirmação pelo hash faz a troca de uma vez:
 
@@ -89,4 +109,4 @@ Falha do host espera e se resolve sozinha; não reprova o resultado, não gasta 
 - Disparar o CI em projeto com CI manual (o próprio D.A.N.T.E.), e depois `esteira-retomar`.
 - CI vermelho depois da PR: a esteira para e mostra o motivo.
 - Issue escrita por outra pessoa: use o fluxo supervisionado.
-- Qualquer mudança de Issues, limite ou prazo: substitua a autorização. Política ou versão de grupo diferente só depois de terminar o que está em curso.
+- Mudança de política, grupo ou ações: outra operação, com outro hash.

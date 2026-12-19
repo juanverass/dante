@@ -60,8 +60,9 @@ dependência.
 A esteira conta **todo** `#N` dentro da seção, inclusive no meio de uma frase. Cite a Epic em outra seção: uma Epic aberta ali impede a
 Issue de ser escolhida. Para a esteira, a descrição inteira tem até 6.500 caracteres.
 
-Numa autorização contínua, o dono pode aplicar `status:ready` e `esteira:autorizada` a um conjunto de Issues refinadas de uma vez, mesmo
-com dependências abertas. A esteira confere as dependências a cada seleção e só escolhe a que estiver livre.
+Num projeto com operação permanente (AD-154), `status:ready` aplicada pelo dono põe a Issue na fila da esteira, sem outra autorização. Ela
+pode ser aplicada a um conjunto de Issues refinadas de uma vez, mesmo com dependências abertas; a política pode exigir também
+`esteira:autorizada`. Reaplicá-la a uma Issue que já teve a vez é o que a devolve à fila. A esteira confere as dependências a cada seleção e só escolhe a que estiver livre.
 
 **Dependência aberta bloqueia a execução, mesmo que a label diga `status:ready`.** Nesse
 caso o agente aponta a inconsistência em vez de começar. Uma exceção: uma Issue pode ser

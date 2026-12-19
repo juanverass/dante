@@ -36,8 +36,11 @@ public sealed class ExecutorDeRoteirosDaFila(
     Func<PoliticaDeContinuidade, TimeSpan>? intervaloDoMonitoramento = null,
     ControleDeContas? contas = null,
     IValidacaoDoArtefato? validacao = null,
-    IEspacoDoHost? espaco = null) : IExecutorDeEtapa
+    IEspacoDoHost? espaco = null,
+    SessoesPorProjeto? sessoesPorProjeto = null) : IExecutorDeEtapa
 {
+    private readonly SessoesPorProjeto sessoesPorProjeto = sessoesPorProjeto ?? new();
+
     // Continuidade por cota (#344): intervalo de leitura da cota do ativo durante um passo de escrita. O padrão é o da
     // política versionada; os testes o encurtam.
     private readonly Func<PoliticaDeContinuidade, TimeSpan> intervaloDoMonitoramento = intervaloDoMonitoramento ??
@@ -174,6 +177,8 @@ public sealed class ExecutorDeRoteirosDaFila(
         // Conta do provider (#369, AD-96): a vaga fica ocupada até o fim do passo. Sem vaga, cota ou credencial,
         // ContaIndisponivelException, e o processador devolve o trabalho sem contar tentativa. Com continuidade, quem lê a
         // cota e decide é ela, logo abaixo.
+        // O limite do projeto vem antes (#480, AD-154): quem espera por ele não segura a vaga de outro projeto.
+        using var doProjeto = await OcuparProjetoAsync(alvo.IdExecucao, cancellationToken);
         using var vaga = contas is null ? null : await contas.OcuparAsync(versao.Configuracao.Driver,
             passo.Passo != TipoDePassoDoRoteiro.Revisar,
             conferirCota: roteiro.Continuidade is null || passo.Passo == TipoDePassoDoRoteiro.Revisar, cancellationToken);
@@ -249,6 +254,17 @@ public sealed class ExecutorDeRoteirosDaFila(
                 await RevisarAsync(alvo, controle, roteiro, passo, participante, versao, objetivo, cancellationToken);
                 break;
         }
+    }
+
+    private async Task<IDisposable?> OcuparProjetoAsync(Guid idExecucao, CancellationToken cancellationToken)
+    {
+        await using var escopo = escopos.CreateAsyncScope();
+        if (await escopo.ServiceProvider.GetRequiredService<IIssueDaEsteiraRepository>().ObterDaExecucaoAsync(idExecucao, cancellationToken)
+                is not { } issue) return null;
+        var autorizacao = await escopo.ServiceProvider.GetRequiredService<IAutorizacaoPreviaRepository>()
+            .ObterPorIdAsync(issue.IdAutorizacao, cancellationToken);
+        // Sob autorização com prazo não há limite, mas a sessão conta: se a operação a substituir no meio, o limite já a enxerga.
+        return sessoesPorProjeto.Ocupar(issue.Alias, autorizacao?.Sessoes ?? int.MaxValue);
     }
 
     public async Task AoInterromperAsync(ExecucaoInterrompidaDto interrupcao, CancellationToken cancellationToken)

@@ -146,7 +146,7 @@ public sealed class ProvedorDeCodigoGitHubTests : IDisposable
         foreach (var invalida in new[]
                  {
                      "não é json",
-                     """{"versao":1,"repositorio":"dono/app","labelsExigidas":["status:ready"],"labelsBloqueantes":["type:epic"],"autorizadores":[1001]}""",
+                     """{"versao":1,"repositorio":"dono/app","labelsExigidas":["esteira:autorizada"],"labelsBloqueantes":["type:epic"],"autorizadores":[1001]}""",
                      """{"versao":1,"repositorio":"dono/app","labelsExigidas":["status:ready","esteira:autorizada"],"labelsBloqueantes":[],"autorizadores":[1001]}""",
                      """{"versao":1,"repositorio":"dono/app","labelsExigidas":["status:ready","esteira:autorizada"],"labelsBloqueantes":["type:epic"],"autorizadores":[]}""",
                      """{"versao":0,"repositorio":"dono/app","labelsExigidas":["status:ready","esteira:autorizada"],"labelsBloqueantes":["type:epic"],"autorizadores":[1001]}""",

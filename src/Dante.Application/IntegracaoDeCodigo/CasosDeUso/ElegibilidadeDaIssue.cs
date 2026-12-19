@@ -18,6 +18,13 @@ public static class ElegibilidadeDaIssue
         return politica.LabelsExigidas.All(labels.Contains) ? null : MotivoDaExclusaoDaCandidata.LabelExigidaAusente;
     }
 
+    // Quando a Issue entrou na fila pela última vez: a última aplicação de status:ready no histórico.
+    public static DateTimeOffset? ProntaDesde(HistoricoDeLabelsDto historico)
+    {
+        ArgumentNullException.ThrowIfNull(historico);
+        return historico.Eventos.Where(e => e.Label == PoliticaDaEsteira.LabelPronta && e.Adicionada).Max(e => (DateTimeOffset?)e.Em);
+    }
+
     // Para cada label de autorização, o último evento dela no histórico completo tem de ser a aplicação por uma conta
     // humana listada na política (por ID, nunca por login), sem GitHub App no meio (#371, AD-91). Remoção posterior,
     // aplicação por App ou bot, conta apagada, conta fora da lista ou histórico incompleto não autorizam
@@ -36,7 +43,7 @@ public static class ElegibilidadeDaIssue
         if (!historico.Completo) return (null, MotivoDaExclusaoDaCandidata.HistoricoIncompleto);
         var ordenados = historico.Eventos.OrderBy(e => e.Em).ThenBy(e => e.Id).ToArray();
         var autores = new List<UsuarioDeCodigoDto>();
-        foreach (var label in PoliticaDaEsteira.LabelsDeAutorizacao)
+        foreach (var label in politica.LabelsDeAutorizacao)
         {
             var ultimo = ordenados.LastOrDefault(e => e.Label == label);
             if (ultimo is not { Adicionada: true, Ator: { Humano: true } ator } || !politica.Autorizadores.Contains(ator.Id))
