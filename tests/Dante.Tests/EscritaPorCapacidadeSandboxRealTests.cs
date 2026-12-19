@@ -76,8 +76,8 @@ public sealed class EscritaPorCapacidadeSandboxRealTests(ITestOutputHelper outpu
         using var lab = await LaboratorioDoSandboxDeSo.CriarAsync();
         var script = Path.Combine(lab.Raiz, "bin", "claude");
         Directory.CreateDirectory(Path.GetDirectoryName(script)!);
-        File.WriteAllText(script, ClaudeFalso.Replace("\r\n", "\n", StringComparison.Ordinal) + "\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        ScriptExecutavelDeTeste.Criar(script, ClaudeFalso.Replace("\r\n", "\n", StringComparison.Ordinal) + "\n",
+            UnixFileMode.UserRead | UnixFileMode.UserExecute);
         var configuracao = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["SandboxDeSo:Habilitado"] = "true",

@@ -310,8 +310,7 @@ public sealed class LocalServiceDeploymentTests : IDisposable
     private static void Stub(string bin, string name, string body)
     {
         var path = Path.Combine(bin, name);
-        File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ScriptExecutavelDeTeste.Criar(path, "#!/bin/sh\n" + body + "\n");
     }
 
     private static (int ExitCode, string Output) Run(string[] arguments,

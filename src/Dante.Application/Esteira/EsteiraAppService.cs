@@ -32,6 +32,7 @@ public sealed class EsteiraAppService(
     IAcompanhamentoDeCiAppService ci,
     IUnitOfWorkDaOrquestracao unidade,
     IValidacaoDoArtefato? validacao = null,
+    IEspacoDoHost? espaco = null,
     OpcoesDaOrdemDaEsteira? ordem = null) : IEsteiraAppService
 {
     // Sem nenhuma execução do CI depois disso, ninguém o disparou: alguns projetos só têm disparo manual.
@@ -50,7 +51,13 @@ public sealed class EsteiraAppService(
             return new("autorização fora de vigor");
         var assumidas = await issues.ListarDaAutorizacaoAsync(autorizacao.Id, cancellationToken);
         var emAndamento = assumidas.Where(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento).ToArray();
-        if (emAndamento.Length >= autorizacao.Paralelismo) return new($"{emAndamento.Length} Issue(s) em andamento, o máximo da autorização");
+        if (emAndamento.Length >= autorizacao.Paralelismo)
+            return new(autorizacao.EhPermanente ? $"{emAndamento.Length} demanda(s) em andamento; a capacidade é {autorizacao.Paralelismo}"
+                : $"{emAndamento.Length} Issue(s) em andamento, o máximo da autorização");
+        // Sem disco, nem retomada nem Issue nova (#469, AD-148).
+        if (espaco?.Falta() is { } falta) return new(falta);
+        // Na operação permanente conta o projeto inteiro: a troca de configuração deixa as entregues na anterior e levaria só as paradas.
+        var doProjeto = autorizacao.EhPermanente ? await issues.ListarDoProjetoAsync(autorizacao.Alias, cancellationToken) : null;
         var agora = fila.Agora;
         var espera = (ordem ?? new()).EsperaMaxima;
 
@@ -84,10 +91,11 @@ public sealed class EsteiraAppService(
         if (OrdemDaEsteira.Ordenar(opcoes, agora, espera).FirstOrDefault(o => OrdemDaEsteira.EsperouOMaximo(o, agora, espera)) is { } vencida)
             return await ReabrirAsync(retomadas[vencida.Issue], Motivo(vencida), cancellationToken);
 
-        // Issue nova: o limite de Issues, a validação e a política valem só para ela.
+        // Issue nova: o limite de Issues, o freio de falha em série (AD-154), a validação e a política valem só para ela.
         var politicaVigente = politica is not null && politica.Hash == autorizacao.HashDaPolitica;
         if (politica is not null && !politicaVigente) semNovas = "a política do projeto mudou desde a autorização; proponha outra";
-        if (assumidas.Count >= autorizacao.MaximoDeIssues) semNovas = $"limite de {autorizacao.MaximoDeIssues} Issues da autorização atingido";
+        if (autorizacao.MaximoDeIssues is { } maximo && assumidas.Count >= maximo) semNovas = $"limite de {maximo} Issues da autorização atingido";
+        else if (doProjeto is not null && FreioDaOperacao.Motivo(doProjeto, agora) is { } freio) semNovas = freio;
         // O projeto precisa de validação para a esteira aprovar sozinha: sem ela, cada Issue pararia no fim, com a cota já gasta.
         else if (autorizacao.Acoes.Contains(AutorizacaoPrevia.DecidirArtefato) && validacao?.Configurada(autorizacao.Alias) != true)
             semNovas = "o projeto não declara validação de build e testes";
@@ -103,7 +111,10 @@ public sealed class EsteiraAppService(
         if (admiteNovas || desempatar)
         {
             var lida = await selecao.SelecionarAsync(autorizacao.Alias, cancellationToken);
-            if (lida.Situacao != SituacaoDaSelecao.Concluida)
+            // Na operação permanente, uma Issue ilegível ou além do limite de leitura não para as outras (AD-154): cada candidata foi
+            // conferida por inteiro, e o claim confere de novo.
+            if (lida.Situacao != SituacaoDaSelecao.Concluida &&
+                !(autorizacao.EhPermanente && lida is { Situacao: SituacaoDaSelecao.Incompleta, Candidatas.Count: > 0 }))
             {
                 if (admiteNovas) (semNovas, repetir) = (lida.Mensagem ?? "a seleção não foi concluída", lida.RepetirApos);
             }
@@ -112,16 +123,21 @@ public sealed class EsteiraAppService(
                 (bloqueadas, ilegiveis) = (lida.Bloqueadas, lida.Ilegiveis);
                 if (admiteNovas)
                 {
-                    var jaAssumidas = assumidas.Select(i => i.Issue).ToHashSet();
+                    if (doProjeto is not null) await EncerrarDevolvidasAsync(doProjeto, lida.Candidatas, cancellationToken);
+                    var anteriores = doProjeto?.ToLookup(i => i.Issue);
+                    // Na operação permanente a fila é o GitHub: a Issue que já teve uma vez volta quando status:ready é aplicada de novo.
+                    var jaAssumidas = anteriores is null ? assumidas.Select(i => i.Issue).ToHashSet()
+                        : lida.Candidatas.Where(c => !VoltouAFila(c, anteriores[c.Identidade.Numero])).Select(c => c.Identidade.Numero)
+                            .Concat(anteriores.Where(g => g.Any(EmCurso)).Select(g => g.Key)).ToHashSet();
                     // O que ficou em qualquer autorização substituída antes desta já teve a sua vez; só recomeça o que o dono mandou
                     // refazer (AD-143).
-                    if (autorizacao.Substitui is { } anterior)
+                    if (anteriores is null && autorizacao.Substitui is { } anterior)
                         jaAssumidas.UnionWith((await issues.ListarDaCadeiaAsync(anterior, cancellationToken)).Select(i => i.Issue)
                             .Except(autorizacao.Refazer));
                     foreach (var candidata in lida.Candidatas.Where(c => autorizacao.AdmiteIssue(c.Identidade.Numero) &&
-                                 !jaAssumidas.Contains(c.Identidade.Numero)))
+                                 !jaAssumidas.Contains(c.Identidade.Numero) && !retomadas.ContainsKey(c.Identidade.Numero)))
                         candidatas.TryAdd(candidata.Identidade.Numero, candidata);
-                    if (candidatas.Count == 0) semNovas = "nenhuma Issue elegível";
+                    if (candidatas.Count == 0) semNovas = ExplicacaoDaSelecao.SemCandidata(autorizacao, assumidas, jaAssumidas, lida);
                 }
             }
         }
@@ -156,7 +172,10 @@ public sealed class EsteiraAppService(
                 var plano = await planos.PlanejarAsync(new(autorizacao.Alias, autorizado.Nome, candidata.Identidade.Numero,
                     candidata.Identidade.ShaDaBase), cancellationToken);
                 if (plano.Situacao == SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana && plano.HashDoGrupo == autorizado.HashDaVersao)
-                    return new(Motivo(opcao), candidata.Identidade.Numero, grupo, objetivo);
+                    return new(Motivo(opcao), candidata.Identidade.Numero, grupo, objetivo)
+                    {
+                        Tentativa = 1 + assumidas.Where(i => i.Issue == opcao.Issue).Select(i => i.Tentativa).DefaultIfEmpty().Max()
+                    };
                 // Cota e confinamento são do grupo, não da Issue: outra Issue daria no mesmo.
                 recusas.Add($"{autorizado.Nome}: {plano.Bloqueadores.FirstOrDefault()?.Motivo ?? "o plano mudou durante a leitura"}");
                 usaveis.RemoveAt(0);
@@ -166,6 +185,60 @@ public sealed class EsteiraAppService(
 
         string Motivo(OpcaoDaEsteira opcao) => OrdemDaEsteira.Motivo(opcao,
             politica is not null && opcao.Prioridade < politica.Prioridades.Count ? politica.Prioridades[opcao.Prioridade] : null, agora, espera);
+    }
+
+    private static bool EmCurso(IssueDaEsteira issue) => issue.Estado is EstadoDaIssueDaEsteira.EmAndamento or EstadoDaIssueDaEsteira.AguardandoPessoa;
+
+    // O claim tira status:ready logo depois de a Issue ser assumida: uma aplicação mais nova que isso é uma pessoa devolvendo-a.
+    private static bool VoltouAFila(CandidataDaEsteiraDto candidata, IEnumerable<IssueDaEsteira> anteriores) =>
+        anteriores.Select(i => (DateTimeOffset?)i.CriadaEm).Max() is not { } ultima || candidata.ProntaDesde > ultima;
+
+    // Parada à espera de uma pessoa, e a pessoa respondeu no GitHub: aplicou status:ready depois da parada. A vez anterior termina e a
+    // Issue recomeça, desde que a execução tenha acabado e nada dela possa virar uma segunda PR: PR ainda aberta ou efeito incerto seguram.
+    private async Task EncerrarDevolvidasAsync(IReadOnlyList<IssueDaEsteira> doProjeto, IReadOnlyList<CandidataDaEsteiraDto> candidatas,
+        CancellationToken cancellationToken)
+    {
+        var mudou = false;
+        foreach (var candidata in candidatas)
+        {
+            if (doProjeto.FirstOrDefault(i => i.Issue == candidata.Identidade.Numero && i.Estado == EstadoDaIssueDaEsteira.AguardandoPessoa)
+                    is not { } parada || !(candidata.ProntaDesde > parada.AtualizadaEm) ||
+                await execucoes.ObterPorIdAsync(parada.IdExecucao, cancellationToken) is not { Terminal: true }) continue;
+            if ((await aprovacoes.ListarDaExecucaoAsync(parada.IdExecucao, cancellationToken)).Any(a => a.Estado is
+                    EstadoDaAprovacaoDeAcao.Incerto or EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao)) continue;
+            if (parada.PullRequest is { } pr && await PrAbertaAsync(candidata, pr, cancellationToken)) continue;
+            parada.EncerrarSemEntrega("devolvida à fila no GitHub", fila.Agora);
+            mudou = true;
+        }
+        if (mudou) await unidade.SalvarAlteracoesAsync(cancellationToken);
+    }
+
+    // Sem leitura, conta como aberta.
+    private async Task<bool> PrAbertaAsync(CandidataDaEsteiraDto candidata, int numero, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await provedor.ObterIssueAsync(candidata.Identidade.Repositorio, numero, cancellationToken)).Estado == EstadoDoItemDeCodigo.Aberto;
+        }
+        catch (FalhaNoProvedorDeCodigoException)
+        {
+            return true;
+        }
+    }
+
+    public async Task EncerrarCanceladasAsync(Guid idAutorizacao, CancellationToken cancellationToken = default)
+    {
+        if (await autorizacoes.ObterPorIdAsync(idAutorizacao, cancellationToken) is not { EhPermanente: true } autorizacao ||
+            !autorizacao.Vigente(fila.Agora)) return;
+        var mudou = false;
+        foreach (var issue in (await issues.ListarDoProjetoAsync(autorizacao.Alias, cancellationToken))
+                     .Where(i => i.Estado == EstadoDaIssueDaEsteira.AguardandoPessoa))
+        {
+            if ((await execucoes.ObterPorIdAsync(issue.IdExecucao, cancellationToken))?.Estado != EstadoDaExecucao.Cancelada) continue;
+            issue.EncerrarSemEntrega("execução cancelada", fila.Agora);
+            mudou = true;
+        }
+        if (mudou) await unidade.SalvarAlteracoesAsync(cancellationToken);
     }
 
     // Os grupos da autorização que resolvem na versão autorizada, do menos ocupado para o mais, na ordem em que o dono os listou.
@@ -201,6 +274,9 @@ public sealed class EsteiraAppService(
     {
         if (assumidas.Count(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento) >= autorizacao.Paralelismo)
             return new($"a autorização já tem {autorizacao.Paralelismo} Issue(s) em andamento", []);
+        // Na operação permanente a Issue pode ter tido outra vez depois (AD-154): só a última volta, ou seriam duas execuções dela.
+        if (assumidas.Any(i => i.Issue == issue.Issue && i.Tentativa > issue.Tentativa))
+            return new("a Issue já recomeçou depois dela", []);
         if (!autorizacao.Cobre(AutorizacaoPrevia.DecidirArtefato, issue.Alias, fila.Agora) || issue.PullRequest is not null ||
             (await execucoes.ObterPorIdAsync(issue.IdExecucao, cancellationToken))?.Estado != EstadoDaExecucao.Falhou ||
             await roteiros.ObterRecuperacaoAsync(issue.IdExecucao, cancellationToken) is null)
@@ -223,9 +299,9 @@ public sealed class EsteiraAppService(
         // Pausada, a esteira só observa; revogada ou vencida, devolve a Issue ao dono. Os agentes em curso terminam o passo deles.
         if (!autorizacao.Vigente(fila.Agora) && execucao.Estado is not (EstadoDaExecucao.Falhou or EstadoDaExecucao.Cancelada))
         {
-            if (autorizacao.Estado == EstadoDaAutorizacaoPrevia.Pausada && fila.Agora < autorizacao.ValidaAte)
+            if (autorizacao.Estado == EstadoDaAutorizacaoPrevia.Pausada && !autorizacao.Venceu(fila.Agora))
                 return await AnotarAsync(issue, "autorização pausada", cancellationToken);
-            return await PararAsync(issue, "a autorização prévia venceu ou foi revogada", cancellationToken);
+            return await PararAsync(issue, IssueDaEsteira.SemAutorizacao, cancellationToken);
         }
 
         var pendente = roteiro.PedidoPendente;
@@ -241,6 +317,10 @@ public sealed class EsteiraAppService(
             passo = DecisaoDaEsteira.Decidir(await FatosAsync());
             if (passo.Tipo == TipoDePassoDaEsteira.ChamarPessoa) passo = passo with { Motivo = motivo };
         }
+        // Sem disco, ler a worktree, commitar ou publicar falharia por causa do host. O que só fala com o provedor segue: é encaminhar a
+        // Issue que deixa a worktree dela sair do disco (#469, AD-148).
+        if (UsaDisco(passo) && espaco?.Falta() is { } falta)
+            return (await AnotarAsync(issue, falta, cancellationToken)) with { RepetirApos = ReconsultaDoCi };
         try
         {
             switch (passo.Tipo)
@@ -248,6 +328,9 @@ public sealed class EsteiraAppService(
                 case TipoDePassoDaEsteira.Aguardar:
                     var anotado = await AnotarAsync(issue, passo.Motivo, cancellationToken);
                     return conferindo ? anotado with { RepetirApos = ReconsultaDoCi } : anotado;
+                case TipoDePassoDaEsteira.Revalidar:
+                    // Dura minutos: quem marca o ritmo a roda fora da volta. Aqui só aparece o motivo.
+                    return (await AnotarAsync(issue, passo.Motivo, cancellationToken)) with { Passo = passo.Tipo };
                 case TipoDePassoDaEsteira.ChamarPessoa:
                     return await PararAsync(issue, passo.Motivo, cancellationToken);
                 case TipoDePassoDaEsteira.Encerrar:
@@ -284,6 +367,8 @@ public sealed class EsteiraAppService(
             if (recusa is FalhaNoProvedorDeCodigoException
                 { Motivo: MotivoDaFalhaDeCodigo.Indisponivel or MotivoDaFalhaDeCodigo.LimiteDeTaxa })
                 return new(passo.Tipo, recusa.Message, false, ReconsultaDoCi);
+            // O disco acabou durante o passo: a recusa é do host, não do resultado.
+            if (espaco?.Falta() is { } acabou) return (await AnotarAsync(issue, acabou, cancellationToken)) with { RepetirApos = ReconsultaDoCi };
             return await PararAsync(issue, recusa.Message, cancellationToken);
         }
 
@@ -308,6 +393,8 @@ public sealed class EsteiraAppService(
                 AguardandoClaim = ativos.Any(t => t.DisponivelEm == DateTimeOffset.MaxValue),
                 AguardandoCredencial = ativos.Any(t => t.Estado == EstadoDoTrabalho.Pendente &&
                     t.UltimoErro?.StartsWith(ControleDeContas.AguardandoRenovacao, StringComparison.Ordinal) == true),
+                EsperaNaFila = ativos.FirstOrDefault(t => t.Estado == EstadoDoTrabalho.Pendente && t.DisponivelEm != DateTimeOffset.MaxValue)
+                    ?.UltimoErro,
                 Acoes = situacoes,
                 Concedidas = autorizacao.Acoes.ToHashSet(StringComparer.Ordinal),
                 ArtefatoPendente = pendente is not null,
@@ -335,6 +422,24 @@ public sealed class EsteiraAppService(
         }
     }
 
+    public async Task<RevalidacaoDto?> PrepararRevalidacaoAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default)
+    {
+        if (await issues.ObterPorIdAsync(idIssueDaEsteira, cancellationToken) is not { Estado: EstadoDaIssueDaEsteira.EmAndamento } issue ||
+            validacao?.Configurada(issue.Alias) != true || espaco?.Falta() is not null) return null;
+        try
+        {
+            return await roteiros.PrepararRevalidacaoAsync(issue.IdExecucao, cancellationToken);
+        }
+        catch (InvalidOperationException recusa)
+        {
+            if (espaco?.Falta() is null) await PararAsync(issue, recusa.Message, cancellationToken);
+            return null;
+        }
+    }
+
+    public Task RegistrarRevalidacaoAsync(RevalidacaoDto revalidacao, ResultadoDaValidacaoDto resultado,
+        CancellationToken cancellationToken = default) => roteiros.RegistrarRevalidacaoAsync(revalidacao, resultado, cancellationToken);
+
     public async Task<IssueDaEsteiraDto?> RetomarAsync(ProprietarioDaExecucao dono, string codigo,
         CancellationToken cancellationToken = default)
     {
@@ -357,6 +462,15 @@ public sealed class EsteiraAppService(
     }
 
     // ---- passos ----
+
+    private static bool UsaDisco(PassoDaEsteira passo) => passo.Tipo switch
+    {
+        TipoDePassoDaEsteira.Agir => !ReferenceEquals(passo.Acao, CatalogoDeAcoes.AbrirPullRequest) &&
+            !ReferenceEquals(passo.Acao, CatalogoDeAcoes.EncaminharParaRevisao),
+        TipoDePassoDaEsteira.LiberarRoteiro or TipoDePassoDaEsteira.AprovarArtefato or TipoDePassoDaEsteira.CorrigirArtefato or
+            TipoDePassoDaEsteira.Revalidar or TipoDePassoDaEsteira.Recuperar => true,
+        _ => false
+    };
 
     private async Task<AvancoDaEsteiraDto> DecidirArtefatoAsync(IssueDaEsteira issue, PassoDaEsteira passo, ProprietarioDaExecucao dono,
         string codigo, string hash, CancellationToken cancellationToken)

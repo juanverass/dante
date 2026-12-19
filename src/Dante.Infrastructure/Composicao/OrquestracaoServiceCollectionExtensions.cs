@@ -43,6 +43,7 @@ internal static class OrquestracaoServiceCollectionExtensions
         // Esteira (AD-97, #369): autorizações prévias por projeto e Issues assumidas.
         services.AddScoped<IAutorizacaoPreviaRepository, AutorizacaoPreviaRepository>();
         services.AddScoped<IIssueDaEsteiraRepository, IssueDaEsteiraRepository>();
+        services.AddScoped<IEventoDaAutorizacaoRepository, EventoDaAutorizacaoRepository>();
         services.AddScoped<IUnitOfWorkDaOrquestracao, UnitOfWorkDaOrquestracao>();
         // Cadastro de agentes (AD-68): mesmo contexto e mesma unidade de trabalho do ledger.
         services.AddScoped<IAgenteRepository, AgenteRepository>();

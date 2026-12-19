@@ -231,6 +231,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         for (var i = 0; i < 4; i++) await e.VoltaAsync();
         Assert.Empty(await e.IssuesAsync(c.Id));
         Assert.Contains("nenhuma Issue elegível", e.Servico.Selecoes.Single().Motivo);
+        Assert.Contains("já tiveram a vez (inclua em refazer): #7, #8", e.Servico.Selecoes.Single().Motivo);
         async Task InserirAsync(Guid autorizacao, int issue)
         {
             // Outra execução do mesmo dono, sem vínculo: só a regra da cadeia pode recusar.
@@ -254,6 +255,39 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.AteAsync(() => e.Implementando().Length == 1);
         Assert.Equal(8, Assert.Single(await e.IssuesAsync(d.Id)).Issue);
         Assert.Single(e.GitHub.Prs);
+    }
+
+    // #470: o caso da #407 do piloto. A ordem dada em B ainda não foi cumprida quando C entra sem repeti-la; depois de cumprida, acabou.
+    [PostgreSqlFact]
+    public async Task OrdemDeRefazerAindaNaoCumpridaSegueNaTrocaSeguinteEValeUmaVez()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Issue(8, "Falha em A");
+        var a = await e.AutorizarAsync();
+        async Task FalharAOitoAsync(Guid autorizacao)
+        {
+            await e.AteAsync(() => e.Implementando().Length == 1);
+            e.Implementando().Single().Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed, "erro que ninguém conhece"));
+            await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Encerrada);
+            e.GitHub.Issues[8].Labels.RemoveAll(l => l.StartsWith("status:"));
+            e.GitHub.Issues[8].Labels.Add("status:ready");
+        }
+        await FalharAOitoAsync(a);
+
+        var b = await ConfirmarAsync(e, await ProporTrocaAsync(e, a, [8, 9], refazer: [8]));
+        // Fora da lista nova, a ordem não segue; na lista, entra no conteúdo que o dono confirma.
+        Assert.Empty((await ProporTrocaAsync(e, b.Id, [9])).Refazer);
+        var proposta = await ProporTrocaAsync(e, b.Id, [8, 9]);
+        Assert.Equal([8], proposta.Refazer);
+        var c = await ConfirmarAsync(e, proposta);
+        await FalharAOitoAsync(c.Id);
+
+        var d = await ConfirmarAsync(e, await ProporTrocaAsync(e, c.Id, [8, 9]));
+        Assert.Empty(d.Refazer);
+        for (var i = 0; i < 4; i++) await e.VoltaAsync();
+        Assert.Empty(e.Implementando());
+        Assert.Equal(2L, await Escalar(banco, "SELECT count(*) FROM orquestracao.execucoes"));
     }
 
     // Refazer não depende do estado da Issue: a execução precisa ter acabado, e nenhuma ação dela sobra autorizada.

@@ -24,4 +24,8 @@ public interface IProvedorDeCi
     // não como exceção, para não esconder o estado do job.
     Task<LogDeJobDeCiDto> ObterLogDoJobAsync(IdentidadeDoJobDeCi job, int limiteEmBytes,
         CancellationToken cancellationToken = default);
+
+    // Mensagens do próprio provedor sobre o job (cobrança, runner perdido, tempo esgotado), já sanitizadas (#239). Nulo quando não deu
+    // para ler: a ausência de anotação nunca é confundida com a falta de permissão.
+    Task<IReadOnlyList<string>?> ObterAnotacoesDoJobAsync(IdentidadeDoJobDeCi job, CancellationToken cancellationToken = default);
 }

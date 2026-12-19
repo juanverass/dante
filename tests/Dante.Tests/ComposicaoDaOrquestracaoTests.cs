@@ -66,7 +66,10 @@ public sealed class ComposicaoDaOrquestracaoTests
         Assert.Equal(new LimitesDeRecuperacao(0, 0), ligada.BuildServiceProvider().GetRequiredService<LimitesDeRecuperacao>());
         Assert.Equal(new LimitesDeRecuperacao(3, 2), Compor(("Orquestracao:Esteira:RodadasAdicionais", "3"),
             ("Orquestracao:Esteira:RetomadasDeEscrita", "2")).BuildServiceProvider().GetRequiredService<LimitesDeRecuperacao>());
-        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RodadasAdicionais", "6")));
+        Assert.Equal(10, Compor(("Orquestracao:Esteira:RodadasAdicionais", "10")).BuildServiceProvider()
+            .GetRequiredService<LimitesDeRecuperacao>().RodadasAdicionais);
+        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RodadasAdicionais", "11")));
+        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RetomadasDeEscrita", "6")));
         Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RetomadasDeEscrita", "-1")));
         // Espera máxima da retomada (#464): 6 horas sem escolha do host.
         Assert.Equal(TimeSpan.FromHours(6),
@@ -124,9 +127,12 @@ public sealed class ComposicaoDaOrquestracaoTests
                      typeof(Dante.Application.Execucoes.IAprovacoesDeAcaoAppService),
                      typeof(Dante.Application.Execucoes.IConsumidorDeAcoesAprovadas),
                      typeof(Dante.Application.Execucoes.IControleDeExecucoesAppService),
-                     typeof(Dante.Application.Execucoes.IAcompanhamentoDeExecucoesAppService)
+                     typeof(Dante.Application.Execucoes.IAcompanhamentoDeExecucoesAppService),
+                     typeof(Dante.Application.Execucoes.IEventosAoVivoAppService)
                  })
             Assert.NotNull(escopo.ServiceProvider.GetRequiredService(servico));
+        // Eventos ao vivo (#410): a transmissão do socket é composta com a supervisão.
+        Assert.NotNull(provider.GetRequiredService<Dante.Worker.Supervisao.TransmissaoDeEventos>());
     }
 
     [Fact]
@@ -170,11 +176,13 @@ public sealed class ComposicaoDaOrquestracaoTests
         using var escopo = provider.CreateScope();
         Assert.IsType<Dante.Application.Execucoes.EntregaDoArtefatoAppService>(
             escopo.ServiceProvider.GetRequiredService<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>());
-        // Um observador composto cobre toda ação protegida: a entrega e as quatro mutações do provedor de código (#350).
+        // Um observador composto cobre toda ação protegida que alguém executa: a entrega e as mutações do provedor de código (#350). As que
+        // só têm contrato (#473) ficam sem observador, e o gateway não as executa.
         var composto = Assert.IsType<Dante.Application.Execucoes.ObservadoresDasAcoesProtegidas>(Assert.Single(
             escopo.ServiceProvider.GetServices<Dante.Application.Execucoes.IObservadorDeAcaoProtegida>()));
         Assert.IsType<Dante.Application.Execucoes.ObservadorDaEntregaDoArtefato>(composto.Observadores[0]);
-        Assert.Equal(Dante.Domain.Execucoes.CatalogoDeAcoes.Protegidas, composto.Acoes);
+        Assert.Equal(Dante.Domain.Execucoes.CatalogoDeAcoes.Protegidas.Except(Dante.Domain.Execucoes.CatalogoDeAcoes.SemConsumidor), composto.Acoes);
+        Assert.Empty(composto.Acoes.Intersect(Dante.Domain.Execucoes.CatalogoDeAcoes.SemConsumidor));
         // A escrita no provedor de código resolve sem conectar e fica sem chamador (#350).
         Assert.NotNull(escopo.ServiceProvider.GetRequiredService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>());
         Assert.NotNull(escopo.ServiceProvider.GetRequiredService<Dante.Application.Execucoes.IAprovacoesDeAcaoAppService>());
@@ -221,7 +229,7 @@ public sealed class ComposicaoDaOrquestracaoTests
         using var ledger = new OrquestracaoDbContext(OrquestracaoDbContextFactory.Opcoes(BancoFicticio));
         // Ledger (AD-66), fila (AD-67), cadastro de agentes (AD-68), grupos (AD-69) e reservas de worktree (AD-71) no
         // mesmo schema e histórico.
-        Assert.Equal(["Agente", "AprovacaoDeAcao", "AtivacaoDeVersaoDoGrupo", "AutorizacaoPrevia", "CheckpointDeContinuidade", "ContinuidadeDaExecucao", "CoordenacaoDaExecucao", "Delegacao", "DependenciaDeEtapa", "EtapaDaExecucao", "EventoDeOrquestracao",
+        Assert.Equal(["Agente", "AprovacaoDeAcao", "AtivacaoDeVersaoDoGrupo", "AutorizacaoPrevia", "CheckpointDeContinuidade", "ContinuidadeDaExecucao", "CoordenacaoDaExecucao", "Delegacao", "DependenciaDeEtapa", "EtapaDaExecucao", "EventoDaAutorizacao", "EventoDeOrquestracao",
             "Execucao", "GrupoDeAgentes", "IssueDaEsteira", "ParticipanteDaExecucao", "ParticipanteDaVersaoDoGrupo", "PedidoDeAprovacao",
             "PlanoDaCoordenacao", "ReservaDeWorktree", "RoteiroDaExecucao", "SessaoDeAgente", "SinteseDaCoordenacao", "TrabalhoDaFila", "VereditoRegistrado", "VersaoDoAgente", "VersaoDoGrupo"], ledger.Model.GetEntityTypes().Select(e => e.ClrType.Name).Order());
         Assert.All(ledger.Model.GetEntityTypes(), e =>

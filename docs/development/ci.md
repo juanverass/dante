@@ -105,6 +105,8 @@ Uma categoria só é aceita com ao menos uma evidência do tipo exigido (`Matriz
 | `RunnerIndisponivel` | `TempoSemRunner` (fila além de `EsperaSemRunnerAteSinalizar`), `AnotacaoDoProvedor` | job cancelado |
 | `LimiteDeMinutosOuCobranca` | `AnotacaoDoProvedor` (mensagem explícita de cota/cobrança) | vermelho, fila longa, log ausente |
 | `LogsInacessiveis` | `RespostaDoProvedor` (expirado, negado, ausente) | — |
+| `Infraestrutura` (#239) | `TrechoDeLog`, `AnotacaoDoProvedor` | etapa com falha |
+| `LimiteDeRecursos` (#239) | `TrechoDeLog`, `AnotacaoDoProvedor`, `RespostaDoProvedor` | etapa com falha |
 | `Indeterminada` | nenhuma | — |
 
 Também: só se classifica execução `Falha`, `Cancelada` ou `Expirada` (ou `AguardandoRunner` para runner
@@ -291,8 +293,8 @@ ou, quando houver comercialização, instalação de GitHub App por conta):
 | Commit statuses | read | opcional: só para repositórios que publicam status legados |
 
 Nada de escrita, nem `Contents`, `Workflows` ou `Administration`. Token clássico com escopo `repo` não é aceito como
-caminho padrão. O adapter usa hoje Metadata, Actions e, desde a #238, Pull requests (só `GET pulls/{numero}`); Checks
-continua prevista e sem uso. Escrita (`Actions: write` para reexecutar, `Pull requests: write` para comentar) só
+caminho padrão. O adapter usa hoje Metadata, Actions e, desde a #238, Pull requests (só `GET pulls/{numero}`). Checks
+é usada pelo diagnóstico (#239) para ler as anotações do job; sem ela, o diagnóstico segue só com o log. Escrita (`Actions: write` para reexecutar, `Pull requests: write` para comentar) só
 existirá com a ação protegida correspondente.
 
 ## Andamento do CI de um PR (#238)
@@ -389,3 +391,22 @@ Até 10 workflows e 5 jobs por lista; o restante é contado.
   revisões;
 * PR de fork que aguarda aprovação de um mantenedor aparece como "na fila" (`action_required`), com uma observação;
 * a gramática natural é fechada: perguntas fora dela vão para o agente da conversa, que não tem acesso à porta de CI.
+
+## Diagnóstico de uma falha (#239, AD-155)
+
+```text
+/ci diagnostico 12            ou   /ci diagnostico @dante 12
+por que o CI do PR 12 do @dante falhou?
+dante supervisionar ci-diagnostico @dante 12        a mesma leitura, em JSON
+```
+
+Para cada job com falha do commit atual (até 4): causa provável, evidência com job e etapa, confiança, o que impede afirmar mais e a ação
+sugerida (corrigir, rodar de novo, verificar o runner, verificar a conta, investigar). Só lê: não escreve, não reexecuta e não chama agente.
+
+* A classificação é por padrões conhecidos de .NET, Vitest, Playwright, Docker, rede, disco e memória. Sem padrão, a resposta é que não é
+  possível classificar.
+* Log com sinal de código **e** de infraestrutura baixa a confiança e diz por quê. Disco ou memória vencem o erro de código.
+* Cobrança só é afirmada em job que nem começou: depois do primeiro passo, o próprio workflow pode escrever a mesma mensagem.
+* A PR é relida no fim. Com commit novo, o que foi lido é descartado.
+* Os últimos 5 diagnósticos da PR ficam em memória, com o commit de cada um, e somem num reinício do Worker.
+* Para um agente, `DiagnosticoDoJobDeCiDto.ParaContextoDeAgente()` põe tudo o que veio do CI dentro do envelope de dado não confiável.

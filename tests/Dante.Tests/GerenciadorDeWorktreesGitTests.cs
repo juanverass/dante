@@ -174,6 +174,41 @@ public sealed class GerenciadorDeWorktreesGitTests : IDisposable
         await Assert.ThrowsAsync<WorktreeInvalidaException>(() => g.PlanejarAsync(repo with { Caminho = Path.Combine(temp.Raiz, "nada") }, 6, "dev"));
     }
 
+    // #469 (AD-148): com a PR aberta no commit, o diretório sai e a branch guarda o trabalho; qualquer coisa fora dele preserva.
+    [Fact]
+    public async Task EntregueSaiSoNoCommitPublicadoESemNadaForaDele()
+    {
+        var repo = temp.Criar("dante");
+        File.WriteAllText(Path.Combine(repo.Caminho, ".gitignore"), "bin/\n");
+        RepositorioGitDeTeste.Git(repo.Caminho, "add", ".gitignore");
+        RepositorioGitDeTeste.Git(repo.Caminho, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "ignora bin");
+        var gerenciador = Gerenciador(repo);
+        async Task<(WorktreePlanejada Worktree, string Commit)> EntregueAsync(long numero)
+        {
+            var w = await gerenciador.PlanejarAsync(repo, numero, "dev");
+            await gerenciador.CriarOuAdotarAsync(w);
+            File.WriteAllText(Path.Combine(w.Caminho, "novo.txt"), "x\n");
+            RepositorioGitDeTeste.Git(w.Caminho, "add", "novo.txt");
+            RepositorioGitDeTeste.Git(w.Caminho, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "entrega");
+            Directory.CreateDirectory(Path.Combine(w.Caminho, "bin"));
+            File.WriteAllText(Path.Combine(w.Caminho, "bin", "saida.dll"), "compilado");
+            return (w, RepositorioGitDeTeste.Git(w.Caminho, "rev-parse", "HEAD"));
+        }
+
+        var (pronta, commit) = await EntregueAsync(1);
+        Assert.Equal("Preservada: a branch não está no commit publicado.",
+            (await gerenciador.RemoverEntregueAsync(pronta, pronta.ShaBase)).MotivoDaPreservacao);
+        Assert.True(File.Exists(Path.Combine(pronta.Caminho, "bin", "saida.dll")));
+        Assert.Equal(new DesfechoDaLimpeza(true, null), await gerenciador.RemoverEntregueAsync(pronta, commit));
+        Assert.False(Directory.Exists(pronta.Caminho));
+        Assert.Equal(commit, RepositorioGitDeTeste.Git(repo.Caminho, "rev-parse", "refs/heads/" + pronta.Branch));
+
+        var (editada, outro) = await EntregueAsync(2);
+        File.AppendAllText(Path.Combine(editada.Caminho, "novo.txt"), "mais\n");
+        Assert.Equal("Preservada: há alterações não commitadas.", (await gerenciador.RemoverEntregueAsync(editada, outro)).MotivoDaPreservacao);
+        Assert.True(Directory.Exists(editada.Caminho));
+    }
+
     [Fact]
     public async Task LimpezaRemoveSoWorktreeLimpaEPreservaAlteracoesECommitsSemApagarBranch()
     {
@@ -230,8 +265,7 @@ public sealed class GerenciadorDeWorktreesGitTests : IDisposable
         var antes = RepositorioGitDeTeste.Impressao(repo.Caminho);
         var falso = Path.Combine(temp.Raiz, "git-falso");
         // Delega ao git real, exceto o subcomando pedido, que falha como o Git falharia (disco, trava, permissão).
-        File.WriteAllText(falso, "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = \"$DANTE_GIT_FALHA\" ]; then echo 'fatal: falha simulada' >&2; exit 128; fi; done\nexec git \"$@\"\n");
-        File.SetUnixFileMode(falso, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ScriptExecutavelDeTeste.Criar(falso, "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = \"$DANTE_GIT_FALHA\" ]; then echo 'fatal: falha simulada' >&2; exit 128; fi; done\nexec git \"$@\"\n");
         var gerenciador = new GerenciadorDeWorktreesGit(new OpcoesDeWorktrees { Raiz = temp.RaizDasWorktrees },
             new CatalogoFixo(repo), executavel: falso);
         var w = await gerenciador.PlanejarAsync(repo, 1, "dev");
@@ -261,6 +295,23 @@ public sealed class GerenciadorDeWorktreesGitTests : IDisposable
             Environment.SetEnvironmentVariable("DANTE_GIT_FALHA", null);
         }
         Assert.Equal(antes, RepositorioGitDeTeste.Impressao(repo.Caminho));
+    }
+
+    [Fact]
+    public async Task GitQueNaoIniciaGuardaACausaSemExporNaMensagem()
+    {
+        // #458: a falha ao iniciar o Git (ETXTBSY, ENOENT, permissão) chega ao diagnóstico como InnerException;
+        // a mensagem exibida continua genérica.
+        var repo = temp.Criar("dante");
+        var inexistente = Path.Combine(temp.Raiz, "git-inexistente");
+        var semGit = new GerenciadorDeWorktreesGit(new OpcoesDeWorktrees { Raiz = temp.RaizDasWorktrees },
+            new CatalogoFixo(repo), executavel: inexistente);
+
+        var recusa = await Assert.ThrowsAsync<WorktreeInvalidaException>(() => semGit.PlanejarAsync(repo, 1, "dev"));
+
+        Assert.Equal("Não foi possível executar o Git.", recusa.Message);
+        Assert.IsType<System.ComponentModel.Win32Exception>(recusa.InnerException);
+        Assert.DoesNotContain(inexistente, recusa.Message);
     }
 
     [Fact]

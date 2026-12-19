@@ -6,7 +6,11 @@ namespace Dante.Application.Esteira;
 // Issue escolhida para uma autorização, com tudo o que cria o roteiro. Reaberta: a escolhida era uma retomada e já voltou ao andamento,
 // sem roteiro novo. Sem escolha, Motivo diz por quê.
 public sealed record EscolhaDaEsteiraDto(string Motivo, int? Issue = null, ResolucaoDeGrupoDto? Grupo = null, string? Objetivo = null,
-    TimeSpan? RepetirApos = null, bool Reaberta = false);
+    TimeSpan? RepetirApos = null, bool Reaberta = false)
+{
+    // Vez da Issue sob a autorização; passa de 1 só na operação permanente.
+    public int Tentativa { get; init; } = 1;
+}
 
 // Mudou: houve efeito e vale avaliar de novo logo. RepetirApos: antes disso não adianta (CI em andamento, provedor limitado).
 public sealed record AvancoDaEsteiraDto(TipoDePassoDaEsteira Passo, string Motivo, bool Mudou, TimeSpan? RepetirApos = null);
@@ -17,11 +21,20 @@ public interface IEsteiraAppService
     // A próxima Issue que a autorização admite agora, ou o motivo de não haver, numa escolha só entre Issue nova e retomada (#464,
     // AD-147): prioridade, a retomada no empate, quantas Issues destrava, número; a retomada que esperou o máximo passa à frente.
     // Retomada é uma Issue que a esteira encerrou porque a sessão acabou antes do fim e cuja execução ainda pode ser recuperada (#454,
-    // AD-144). Escolhida a retomada, ela volta ao andamento aqui (o único efeito); Issue nova só é lida.
+    // AD-144). Escolhida a retomada, ela volta ao andamento aqui; Issue nova só é lida. Na operação permanente, encerra antes a vez
+    // parada das que o dono devolveu à fila no GitHub.
     Task<EscolhaDaEsteiraDto> EscolherAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
+
+    // Na operação permanente, encerra as Issues paradas cuja execução o dono cancelou: sem isso, elas não voltariam à fila nunca.
+    Task EncerrarCanceladasAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
 
     // Um passo da Issue assumida: decide pelo ledger e executa no máximo um efeito.
     Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default);
+
+    // O que validar de novo numa Issue em Revalidar; nulo quando ainda não é hora. Conteúdo que mudou para a Issue e chama o dono.
+    Task<RevalidacaoDto?> PrepararRevalidacaoAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default);
+
+    Task RegistrarRevalidacaoAsync(RevalidacaoDto revalidacao, ResultadoDaValidacaoDto resultado, CancellationToken cancellationToken = default);
 
     // O dono resolveu a pendência de uma Issue parada, ou quer de volta uma encerrada que ainda é recuperável. Nulo se não é dele; InvalidOperationException se não pode voltar.
     Task<IssueDaEsteiraDto?> RetomarAsync(ProprietarioDaExecucao dono, string codigo, CancellationToken cancellationToken = default);

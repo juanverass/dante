@@ -186,10 +186,16 @@ public sealed class InteractiveAgentProcessTests
     public async Task DescarteDepoisDeEscritaEmPipeQuebradoNaoLanca()
     {
         var process = await StartAsync("fechar-entrada");
-        Assert.Equal("ready", await NextStdoutAsync(process));
-        await Assert.ThrowsAsync<AgentProcessInputClosedException>(() => process.WriteLineAsync("perdida"));
-
-        await process.DisposeAsync();
+        try
+        {
+            Assert.Equal("ready", await NextStdoutAsync(process));
+            await Assert.ThrowsAsync<AgentProcessInputClosedException>(() => process.WriteLineAsync("perdida"));
+        }
+        finally
+        {
+            // A fixture espera indefinidamente: o descarte roda mesmo se uma asserção acima falhar.
+            await process.DisposeAsync();
+        }
         Assert.Equal(InteractiveAgentProcessState.Exited, process.State);
     }
 

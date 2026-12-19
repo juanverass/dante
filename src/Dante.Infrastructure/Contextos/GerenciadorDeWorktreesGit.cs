@@ -117,8 +117,18 @@ public sealed partial class GerenciadorDeWorktreesGit(
             throw new WorktreeInvalidaException("O repositório não registra a worktree da execução.");
     }
 
-    public async Task<DesfechoDaLimpeza> RemoverSePossivelAsync(WorktreePlanejada worktree,
+    public Task<DesfechoDaLimpeza> RemoverSePossivelAsync(WorktreePlanejada worktree, CancellationToken cancellationToken = default) =>
+        RemoverAsync(worktree, null, cancellationToken);
+
+    public Task<DesfechoDaLimpeza> RemoverEntregueAsync(WorktreePlanejada worktree, string commitPublicado,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(commitPublicado);
+        return RemoverAsync(worktree, commitPublicado, cancellationToken);
+    }
+
+    private async Task<DesfechoDaLimpeza> RemoverAsync(WorktreePlanejada worktree, string? commitPublicado,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(worktree);
         ConferirForma(worktree);
@@ -141,10 +151,19 @@ public sealed partial class GerenciadorDeWorktreesGit(
         var status = await GitAsync(worktree.Caminho, cancellationToken, "status", "--porcelain", "--untracked-files=all");
         if (status.Codigo != 0) return new DesfechoDaLimpeza(false, "Preservada: não foi possível ler as alterações.");
         if (status.Saida.Length > 0) return new DesfechoDaLimpeza(false, "Preservada: há alterações não commitadas.");
-        var adiante = await ConsultarAsync(worktree.Caminho, cancellationToken, "rev-list", "--count",
-            $"{worktree.ShaBase}..HEAD");
-        if (adiante is null) return new DesfechoDaLimpeza(false, "Preservada: não foi possível comparar com a base.");
-        if (adiante != "0") return new DesfechoDaLimpeza(false, "Preservada: há commits além da base.");
+        if (commitPublicado is not null)
+        {
+            var head = await ConsultarAsync(worktree.Caminho, cancellationToken, "rev-parse", "--verify", "--quiet", "HEAD");
+            if (!string.Equals(head, commitPublicado, StringComparison.OrdinalIgnoreCase))
+                return new DesfechoDaLimpeza(false, "Preservada: a branch não está no commit publicado.");
+        }
+        else
+        {
+            var adiante = await ConsultarAsync(worktree.Caminho, cancellationToken, "rev-list", "--count",
+                $"{worktree.ShaBase}..HEAD");
+            if (adiante is null) return new DesfechoDaLimpeza(false, "Preservada: não foi possível comparar com a base.");
+            if (adiante != "0") return new DesfechoDaLimpeza(false, "Preservada: há commits além da base.");
+        }
         var remocao = await GitAsync(worktree.CaminhoDoRepositorio, cancellationToken, "worktree", "remove",
             worktree.Caminho);
         return remocao.Codigo == 0
@@ -933,7 +952,7 @@ public sealed partial class GerenciadorDeWorktreesGit(
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or DirectoryNotFoundException)
         {
-            throw new WorktreeInvalidaException("Não foi possível executar o Git.");
+            throw new WorktreeInvalidaException("Não foi possível executar o Git.", exception);
         }
         finally
         {
@@ -971,7 +990,7 @@ public sealed partial class GerenciadorDeWorktreesGit(
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or DirectoryNotFoundException)
         {
-            throw new WorktreeInvalidaException("Não foi possível executar o Git.");
+            throw new WorktreeInvalidaException("Não foi possível executar o Git.", exception);
         }
         finally
         {

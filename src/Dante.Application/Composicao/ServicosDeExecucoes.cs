@@ -21,6 +21,9 @@ internal static class ServicosDeExecucoes
         services.TryAddSingleton<Dante.Application.Execucoes.CanalDeCancelamento>();
         services.TryAddScoped<Dante.Application.Execucoes.IAcompanhamentoDeExecucoesAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.AcompanhamentoDeExecucoesAppService>(provider));
+        // Eventos ao vivo para o dono (#410, AD-135): leitura por cursor, neutra de interface.
+        services.TryAddScoped<Dante.Application.Execucoes.IEventosAoVivoAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.EventosAoVivoAppService>(provider));
         services.TryAddScoped<Dante.Application.Execucoes.IControleDeExecucoesAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.ControleDeExecucoesAppService>(provider));
         // Worktrees de execução de escrita (#307, AD-71): depende de OpcoesDeWorktrees e do gerenciador Git, compostos

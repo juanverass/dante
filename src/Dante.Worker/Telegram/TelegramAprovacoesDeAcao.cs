@@ -161,6 +161,7 @@ public sealed class TelegramAprovacoesDeAcao(IServiceScopeFactory escopos, ITele
             ResultadoDaExecucaoDeAcao.JaIniciada => "Esta ação já foi iniciada por outra solicitação; nada foi repetido.",
             ResultadoDaExecucaoDeAcao.NaoAutorizada => $"A ação {id} não está aprovada para execução " +
                 $"({a?.Estado.ToString() ?? "desconhecida"}); nada foi feito.",
+            ResultadoDaExecucaoDeAcao.SemExecutor => "Esta ação ainda não tem executor neste Worker; nada foi feito.",
             _ => "Pedido não encontrado."
         };
     }

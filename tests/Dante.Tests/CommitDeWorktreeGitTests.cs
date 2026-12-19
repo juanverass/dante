@@ -524,9 +524,7 @@ public sealed class CommitDeWorktreeGitTests : IDisposable
     private GerenciadorDeWorktreesGit ComGitFalso(RepositorioCadastrado repo, string trecho)
     {
         var falso = Path.Combine(temp.Raiz, "git-falso-" + Guid.NewGuid().ToString("N")[..8]);
-        File.WriteAllText(falso, "#!/bin/sh\n" + trecho + "exec git \"$@\"\n", new UTF8Encoding(false));
-        if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(falso, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ScriptExecutavelDeTeste.Criar(falso, "#!/bin/sh\n" + trecho + "exec git \"$@\"\n");
         return new GerenciadorDeWorktreesGit(new OpcoesDeWorktrees { Raiz = temp.RaizDasWorktrees }, new CatalogoFixo(repo),
             executavel: falso);
     }

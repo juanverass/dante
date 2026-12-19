@@ -338,6 +338,12 @@ public sealed class ProcessadorDaFila(
             semCapacidade = exception.Message;
             contaDisponivelEm = exception.DisponivelEm;
         }
+        catch (AmbienteIndisponivelException exception)
+        {
+            // Disco ou validação do host (#469, AD-148): espera, não falha.
+            semCapacidade = exception.Message;
+            contaDisponivelEm = exception.DisponivelEm;
+        }
         catch (Exception exception) when (!posseCancelada.IsCancellationRequested)
         {
             logger.LogWarning("Executor de {Tipo} falhou no trabalho {IdTrabalho} ({ErrorType}).", alvo.Tipo, trabalho.Id,
