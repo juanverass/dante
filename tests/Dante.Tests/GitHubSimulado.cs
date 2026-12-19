@@ -173,6 +173,14 @@ internal sealed class GitHubSimulado : HttpMessageHandler
                     .OrderBy(i => i.Numero).Select(i => (JsonNode)IssueJson(i)).ToArray()));
             }
             case ("GET", ["issues", var n]):
+                // Como no GitHub, uma PR também é lida por aqui, marcada como PR.
+                if (Prs.FirstOrDefault(p => p.Numero == int.Parse(n)) is { } comoIssue)
+                {
+                    var json = PrJson(comoIssue);
+                    json["repository_url"] = "https://api.github.com/repos/dono/app";
+                    json["pull_request"] = new JsonObject { ["merged_at"] = json["merged_at"]?.DeepClone() };
+                    return Json(HttpStatusCode.OK, json);
+                }
                 return Issues.TryGetValue(int.Parse(n), out var issue) ? Json(HttpStatusCode.OK, IssueJson(issue))
                     : Json(HttpStatusCode.NotFound, new JsonObject());
             case ("GET", ["issues", var n, "events"]):

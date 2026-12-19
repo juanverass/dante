@@ -21,6 +21,8 @@ public sealed record AutorizacaoPreviaDto(Guid Id, string Alias, EstadoDaAutoriz
 {
     public bool EhPermanente => ValidaAte is null;
     public int? Sessoes { get; init; }
+    // Numa operação ainda proposta: o que ela assume ao ser confirmada, da autorização em vigor e das já encerradas do projeto.
+    public IReadOnlyList<IssueDaEsteiraDto> Recebe { get; init; } = [];
     public Guid? Substitui { get; init; }
     public IReadOnlyList<int> Refazer { get; init; } = [];
 

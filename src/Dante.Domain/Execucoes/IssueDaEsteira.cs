@@ -20,6 +20,9 @@ public enum EstadoDaIssueDaEsteira
 // resto, só o acompanhamento muda.
 public sealed class IssueDaEsteira : EntidadeBase
 {
+    // Motivo de quem parou só porque a autorização acabou: a próxima operação do projeto a devolve ao andamento (AD-154).
+    public const string SemAutorizacao = "a autorização prévia venceu ou foi revogada";
+
     private IssueDaEsteira()
     {
     }
@@ -101,7 +104,7 @@ public sealed class IssueDaEsteira : EntidadeBase
     public void Transferir(AutorizacaoPrevia nova, DateTimeOffset quando)
     {
         ArgumentNullException.ThrowIfNull(nova);
-        if (Estado == EstadoDaIssueDaEsteira.Entregue || nova.Substitui != IdAutorizacao || nova.Alias != Alias || !nova.Vigente(quando) ||
+        if (Estado == EstadoDaIssueDaEsteira.Entregue || (nova.Substitui != IdAutorizacao && !nova.EhPermanente) || nova.Alias != Alias || !nova.Vigente(quando) ||
             !nova.AdmiteIssue(Issue) || nova.Refazer.Contains(Issue))
             throw new InvalidOperationException($"A Issue #{Issue} não pode seguir sob a nova autorização.");
         IdAutorizacao = nova.Id;

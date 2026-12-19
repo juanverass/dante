@@ -17,7 +17,8 @@ public sealed record AvancoDaEsteiraDto(TipoDePassoDaEsteira Passo, string Motiv
 // Execução contínua sob autorização prévia (#369, AD-99), neutra de host: quem chama só marca o ritmo e cria o roteiro escolhido.
 public interface IEsteiraAppService
 {
-    // A próxima Issue que a autorização admite agora, ou o motivo de não haver. Só lê.
+    // A próxima Issue que a autorização admite agora, ou o motivo de não haver. Na operação permanente, encerra antes a vez parada das que
+    // o dono devolveu à fila no GitHub.
     Task<EscolhaDaEsteiraDto> EscolherAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
 
     // Na operação permanente, encerra as Issues paradas cuja execução o dono cancelou: sem isso, elas não voltariam à fila nunca.

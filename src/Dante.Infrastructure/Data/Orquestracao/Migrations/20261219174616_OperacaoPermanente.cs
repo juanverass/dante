@@ -195,9 +195,10 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         END IF;
                         SELECT * INTO anterior FROM orquestracao.autorizacoes_previas WHERE id = OLD.id_autorizacao;
                         SELECT * INTO a FROM orquestracao.autorizacoes_previas WHERE id = NEW.id_autorizacao FOR UPDATE;
-                        IF NOT FOUND OR a.estado <> 1 OR a.substitui IS DISTINCT FROM anterior.id OR anterior.estado <> 3
+                        IF NOT FOUND OR a.estado <> 1 OR (a.valida_ate IS NOT NULL AND a.substitui IS DISTINCT FROM anterior.id) OR anterior.estado <> 3
                            OR a.alias <> OLD.alias OR (a.canal_do_dono, a.id_do_dono) <> (anterior.canal_do_dono, anterior.id_do_dono)
-                           -- A operação permanente leva tudo: política e grupo novos valem para as próximas, e as ações, desde já (AD-154).
+                           -- A operação permanente leva tudo, também do que parou sob autorização encerrada do projeto: política e grupo novos valem
+                           -- para as próximas, e as ações, desde já (AD-154).
                            OR (a.valida_ate IS NOT NULL AND (
                                a.hash_da_politica <> anterior.hash_da_politica OR NOT anterior.acoes <@ a.acoes
                                OR NOT (cardinality(a.issues) = 0 OR OLD.issue = ANY (a.issues)) OR OLD.issue = ANY (a.refazer)

@@ -78,6 +78,7 @@ public sealed class EsteiraAppService(
         // o claim confere de novo.
         if (lida.Situacao != SituacaoDaSelecao.Concluida &&
             !(autorizacao.EhPermanente && lida is { Situacao: SituacaoDaSelecao.Incompleta, Candidatas.Count: > 0 })) return new(lida.Mensagem ?? "a seleção não foi concluída", RepetirApos: lida.RepetirApos);
+        if (doProjeto is not null) await EncerrarDevolvidasAsync(doProjeto, lida.Candidatas, cancellationToken);
         var anteriores = doProjeto?.ToLookup(i => i.Issue);
         // Na operação permanente a fila é o GitHub: a Issue que já teve uma vez volta quando status:ready é aplicada de novo.
         var jaAssumidas = anteriores is null ? assumidas.Select(i => i.Issue).ToHashSet()
@@ -134,6 +135,39 @@ public sealed class EsteiraAppService(
     // O claim tira status:ready logo depois de a Issue ser assumida: uma aplicação mais nova que isso é uma pessoa devolvendo-a.
     private static bool VoltouAFila(CandidataDaEsteiraDto candidata, IEnumerable<IssueDaEsteira> anteriores) =>
         anteriores.Select(i => (DateTimeOffset?)i.CriadaEm).Max() is not { } ultima || candidata.ProntaDesde > ultima;
+
+    // Parada à espera de uma pessoa, e a pessoa respondeu no GitHub: aplicou status:ready depois da parada. A vez anterior termina e a
+    // Issue recomeça, desde que a execução tenha acabado e nada dela possa virar uma segunda PR: PR ainda aberta ou efeito incerto seguram.
+    private async Task EncerrarDevolvidasAsync(IReadOnlyList<IssueDaEsteira> doProjeto, IReadOnlyList<CandidataDaEsteiraDto> candidatas,
+        CancellationToken cancellationToken)
+    {
+        var mudou = false;
+        foreach (var candidata in candidatas)
+        {
+            if (doProjeto.FirstOrDefault(i => i.Issue == candidata.Identidade.Numero && i.Estado == EstadoDaIssueDaEsteira.AguardandoPessoa)
+                    is not { } parada || !(candidata.ProntaDesde > parada.AtualizadaEm) ||
+                await execucoes.ObterPorIdAsync(parada.IdExecucao, cancellationToken) is not { Terminal: true }) continue;
+            if ((await aprovacoes.ListarDaExecucaoAsync(parada.IdExecucao, cancellationToken)).Any(a => a.Estado is
+                    EstadoDaAprovacaoDeAcao.Incerto or EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao)) continue;
+            if (parada.PullRequest is { } pr && await PrAbertaAsync(candidata, pr, cancellationToken)) continue;
+            parada.EncerrarSemEntrega("devolvida à fila no GitHub", fila.Agora);
+            mudou = true;
+        }
+        if (mudou) await unidade.SalvarAlteracoesAsync(cancellationToken);
+    }
+
+    // Sem leitura, conta como aberta.
+    private async Task<bool> PrAbertaAsync(CandidataDaEsteiraDto candidata, int numero, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await provedor.ObterIssueAsync(candidata.Identidade.Repositorio, numero, cancellationToken)).Estado == EstadoDoItemDeCodigo.Aberto;
+        }
+        catch (FalhaNoProvedorDeCodigoException)
+        {
+            return true;
+        }
+    }
 
     public async Task EncerrarCanceladasAsync(Guid idAutorizacao, CancellationToken cancellationToken = default)
     {
@@ -197,7 +231,7 @@ public sealed class EsteiraAppService(
         {
             if (autorizacao.Estado == EstadoDaAutorizacaoPrevia.Pausada && !autorizacao.Venceu(fila.Agora))
                 return await AnotarAsync(issue, "autorização pausada", cancellationToken);
-            return await PararAsync(issue, "a autorização prévia venceu ou foi revogada", cancellationToken);
+            return await PararAsync(issue, IssueDaEsteira.SemAutorizacao, cancellationToken);
         }
 
         var pendente = roteiro.PedidoPendente;

@@ -222,6 +222,123 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             $"WHERE id_autorizacao = '{operacao.Id}'"));
     }
 
+    // Revisão da PR 482: a pausa e a revogação valem também para o passo que já está na fila.
+    [PostgreSqlFact]
+    public async Task PausaERevogacaoDaOperacaoSeguramOProximoPassoSemGastarTentativa()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco, rodadas: 2);
+        e.Politica(labelPorIssue: false);
+        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        Pronta(e, 7);
+        var operacao = await OperarAsync(e, demandas: 2);
+        async Task SeguradoAsync(string motivo)
+        {
+            await e.AteAsync(async () => (await TextoDoBancoAsync(banco, "SELECT ultimo_erro FROM orquestracao.trabalhos_da_fila WHERE estado = 0"))?.Contains(motivo) == true);
+            var criadas = e.A.Drivers.Created.Count;
+            for (var i = 0; i < 6; i++) await e.VoltaAsync();
+            Assert.Equal(criadas, e.A.Drivers.Created.Count);
+            // Devolvido sem contar; reivindicado agora mesmo, ainda mostraria a tentativa desta volta.
+            await e.AteAsync(async () => await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE estado = 0 AND tentativas = 0") == 1);
+            Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE tentativas > 1"));
+        }
+
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        var claude = e.Implementando().Single();
+        await e.AutorizacoesAsync(s => s.PausarAsync(DonoDaEsteira, operacao.Id, null));
+        for (var i = 0; i < 3; i++) await e.VoltaAsync();
+        Assert.False(claude.Disposed);
+        await ImplementarAsync(e, claude);
+        await SeguradoAsync("pausada");
+
+        await e.AutorizacoesAsync(s => s.RetomarAsync(DonoDaEsteira, operacao.Id));
+        await e.AteAsync(() => e.Revisando().Length == 1);
+        await e.AutorizacoesAsync(s => s.PausarAsync(DonoDaEsteira, operacao.Id, null));
+        await e.RevisarAsync("requer_correcoes", "troque o texto");
+        await SeguradoAsync("pausada");
+        await e.AutorizacoesAsync(s => s.RevogarAsync(DonoDaEsteira, operacao.Id, null));
+        await SeguradoAsync("revogada");
+        await e.AteAsync(async () => (await e.IssuesAsync(operacao.Id)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
+
+        // Outra operação assume: a correção que esperava começa na mesma execução e worktree.
+        var nova = await OperarAsync(e);
+        await e.EscreverAsync("turn:Rodada de correção", "corrigido\n");
+        Assert.Equal(claude.StartOptions!.WorkingDirectory, e.A.Drivers.Created.Last(d => d.Calls.Any(c => c.StartsWith("turn:Rodada de correção"))).StartOptions!.WorkingDirectory);
+        await e.RevisarAsync("aprovado", "ok");
+        await e.AteAsync(async () => (await e.IssuesAsync(nova.Id)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
+        Assert.Equal((1, 1L), (e.GitHub.Prs.Count, await Escalar(banco, "SELECT count(*) FROM orquestracao.execucoes")));
+    }
+
+    // Revisão da PR 482: revogar, confirmar outra operação e seguir de onde parou, sem reativar a antiga nem repetir efeito.
+    [PostgreSqlFact]
+    public async Task NovaOperacaoAssumeOQueParouSobAutorizacaoRevogada()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Politica(labelPorIssue: false);
+        Pronta(e, 7);
+        var antiga = await OperarAsync(e);
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        // Uma PR aprovada pela antiga e ainda não executada.
+        var aprovada = await PrAprovadaAsync(e, antiga.Id);
+        await e.AutorizacoesAsync(s => s.RevogarAsync(DonoDaEsteira, antiga.Id, null));
+        await e.AteAsync(async () => (await e.IssuesAsync(antiga.Id)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
+        await ImplementarAsync(e, e.Implementando().Single());
+
+        var proposta = await ProporOperacaoAsync(e);
+        Assert.Equal((null, 7), (proposta.Substitui, Assert.Single(proposta.Recebe).Issue));
+        Assert.Empty(proposta.IssuesAssumidas);
+        // Em execução pela antiga, o efeito pode estar acontecendo: a confirmação espera.
+        await SemTriggersAsync(banco, $"UPDATE orquestracao.aprovacoes_de_acao SET estado = 5, iniciada_em = now() WHERE id = '{aprovada}'");
+        Assert.Contains("está em execução", (await TrocaRecusadaAsync(e, proposta)).Message);
+        await SemTriggersAsync(banco, $"UPDATE orquestracao.aprovacoes_de_acao SET estado = 1, iniciada_em = NULL WHERE id = '{aprovada}'");
+
+        var nova = await ConfirmarAsync(e, proposta);
+        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, Assert.Single(nova.IssuesAssumidas).Estado);
+        Assert.Equal(EstadoDaAutorizacaoPrevia.Revogada, await EstadoAsync(e, antiga.Id));
+        Assert.Equal((long)EstadoDaAprovacaoDeAcao.Cancelada, await Escalar(banco, $"SELECT estado::bigint FROM orquestracao.aprovacoes_de_acao WHERE id = '{aprovada}'"));
+        Assert.Contains("#7 de " + antiga.HashCurto, await TextoDoBancoAsync(banco, $"SELECT detalhe FROM orquestracao.eventos_da_autorizacao WHERE tipo = 1 AND id_autorizacao = '{nova.Id}'"));
+
+        // Segunda revogação, agora com a execução concluída e a PR aberta à espera do CI.
+        await e.RevisarAsync("aprovado", "ok");
+        await e.AteAsync(() => e.GitHub.Prs.Count == 1);
+        await e.AutorizacoesAsync(s => s.RevogarAsync(DonoDaEsteira, nova.Id, null));
+        await e.AteAsync(async () => (await e.IssuesAsync(nova.Id)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
+        var terceira = await OperarAsync(e);
+        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        await e.AteAsync(async () => (await e.IssuesAsync(terceira.Id)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
+        Assert.Single(e.GitHub.Prs);
+        Assert.Equal((1L, 1L), (await Escalar(banco, Publicacoes()), await Escalar(banco, "SELECT count(*) FROM orquestracao.execucoes")));
+        Assert.Single(e.GitHub.Issues[7].Comentarios, c => c.ToString().Contains("reivindicada"));
+    }
+
+    // Parou por outro motivo: a operação nova a assume sem decidir por ninguém, e a pessoa a devolve pelo GitHub depois de fechar a PR.
+    [PostgreSqlFact]
+    public async Task ParadaPorOutroMotivoContinuaEsperandoESoRecomecaSemPrAberta()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Politica(labelPorIssue: false);
+        e.Ci.Estado = EstadoDoCheckDeCi.Falha;
+        Pronta(e, 7);
+        var antiga = await OperarAsync(e);
+        await EntregarUmaAsync(e);
+        await e.AteAsync(async () => (await e.IssuesAsync(antiga.Id)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
+        await e.AutorizacoesAsync(s => s.RevogarAsync(DonoDaEsteira, antiga.Id, null));
+        var nova = await OperarAsync(e);
+        for (var i = 0; i < 3; i++) await e.VoltaAsync();
+        var parada = Assert.Single(await e.IssuesAsync(nova.Id));
+        Assert.Equal(EstadoDaIssueDaEsteira.AguardandoPessoa, parada.Estado);
+        Assert.Contains("CI", parada.Motivo);
+
+        Reaplicar(e.GitHub.Issues[7]);
+        for (var i = 0; i < 3; i++) await e.VoltaAsync();
+        Assert.Single(await e.IssuesAsync(nova.Id));
+        e.GitHub.Prs[0] = e.GitHub.Prs[0] with { Estado = "closed" };
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        Assert.Equal("3,0", await TextoDoBancoAsync(banco, "SELECT string_agg(estado::text, ',' ORDER BY tentativa) FROM orquestracao.issues_da_esteira"));
+    }
+
     [PostgreSqlFact]
     public async Task ComandosDaOperacaoPropoemConfirmamEMudamACapacidade()
     {
@@ -263,8 +380,14 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
     }
 
     private static async Task<AutorizacaoPreviaDto> OperarAsync(EsteiraDeTeste e, int demandas = 1, int sessoes = 1) =>
-        await ConfirmarAsync(e, await e.AutorizacoesAsync(s => s.ProporOperacaoAsync(DonoDaEsteira,
-            new NovaOperacaoDto("@first", ["eng"], AutorizacaoPrevia.AcoesAutorizaveis, demandas, sessoes))));
+        await ConfirmarAsync(e, await ProporOperacaoAsync(e, demandas, sessoes));
+
+    private static Task<AutorizacaoPreviaDto> ProporOperacaoAsync(EsteiraDeTeste e, int demandas = 1, int sessoes = 1) =>
+        e.AutorizacoesAsync(s => s.ProporOperacaoAsync(DonoDaEsteira,
+            new NovaOperacaoDto("@first", ["eng"], AutorizacaoPrevia.AcoesAutorizaveis, demandas, sessoes)));
+
+    private static Task SemTriggersAsync(Banco banco, string sql) =>
+        Executar(banco, $"SET session_replication_role = replica; {sql}; SET session_replication_role = DEFAULT");
 
     // Implementa, revisa e aprova uma Issue; CI e encaminhamento ficam com a esteira.
     private static async Task EntregarUmaAsync(EsteiraDeTeste e)

@@ -15,9 +15,10 @@ você, escrita por você e sem dependência aberta entra sozinha, por prioridade
 | Quero | Faço |
 | --- | --- |
 | Pôr trabalho na fila | aplicar `status:ready` na Issue |
-| Refazer uma Issue que já teve a vez | reaplicar `status:ready` (com a execução anterior terminada ou cancelada) |
+| Refazer uma Issue que já teve a vez | reaplicar `status:ready`, com a execução anterior terminada ou cancelada e a PR dela fechada |
 | Mais ou menos trabalho ao mesmo tempo | `operacao-capacidade <uuid> <demandas> <sessões>`, ou `c` no painel |
-| Parar tudo | `autorizacao-pausar`, ou `p` no painel |
+| Parar tudo | `autorizacao-pausar`, ou `p` no painel: o passo em curso termina, e nenhum outro começa |
+| Voltar depois de revogar | outra `operacao-propor`: ela assume o que parou, na mesma execução |
 | Mudar grupo, ações ou política | outra `operacao-propor`, a qualquer momento |
 
 **Demandas** são as Issues em andamento, inclusive as que esperam CI. **Sessões** são os agentes do projeto trabalhando agora; o host
