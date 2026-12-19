@@ -598,9 +598,7 @@ public sealed class MutacoesDeCodigoGitHubTests : IDisposable
         var sentinela = Path.Combine(diretorio, "hook-rodou");
         var hooks = Path.Combine(diretorio, "hooks");
         Directory.CreateDirectory(hooks);
-        File.WriteAllText(Path.Combine(hooks, "pre-push"), $"#!/bin/sh\ntouch '{sentinela}'\n");
-        if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(Path.Combine(hooks, "pre-push"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ScriptExecutavelDeTeste.Criar(Path.Combine(hooks, "pre-push"), $"#!/bin/sh\ntouch '{sentinela}'\n");
         git.Rodar(git.Checkout, "config", $"url.file://{desvio}.insteadOf", $"file://{git.Remoto}");
         git.Rodar(git.Checkout, "config", "core.hooksPath", hooks);
 

@@ -933,7 +933,7 @@ public sealed partial class GerenciadorDeWorktreesGit(
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or DirectoryNotFoundException)
         {
-            throw new WorktreeInvalidaException("Não foi possível executar o Git.");
+            throw new WorktreeInvalidaException("Não foi possível executar o Git.", exception);
         }
         finally
         {
@@ -971,7 +971,7 @@ public sealed partial class GerenciadorDeWorktreesGit(
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or DirectoryNotFoundException)
         {
-            throw new WorktreeInvalidaException("Não foi possível executar o Git.");
+            throw new WorktreeInvalidaException("Não foi possível executar o Git.", exception);
         }
         finally
         {
