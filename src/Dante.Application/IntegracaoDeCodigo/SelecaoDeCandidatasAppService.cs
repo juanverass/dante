@@ -168,7 +168,8 @@ public sealed class SelecaoDeCandidatasAppService(IPoliticasDaEsteira politicas,
             UrlOficial = atual.UrlOficial,
             Labels = atual.Labels,
             Dependencias = declaracao.Numeros,
-            AutorizadaPor = autorizadores
+            AutorizadaPor = autorizadores,
+            ProntaDesde = ElegibilidadeDaIssue.ProntaDesde(historico)
         }, null, false);
     }
 

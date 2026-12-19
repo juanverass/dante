@@ -154,6 +154,9 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
         {
             case (SecaoDoPainel.Projetos, 'a') when linha is not null:
                 return Autorizar(linha.Chave);
+            case (SecaoDoPainel.Projetos, 'c') when linha is not null && Texto(linha.Dados, "id") is { Length: > 0 } operacao:
+                return Resposta("Demandas em andamento ao mesmo tempo: ") is { } demandas && Resposta("Sessões de agente ao mesmo tempo: ") is { } sessoes
+                    ? [["operacao-capacidade", operacao, demandas, sessoes]] : null;
             case (SecaoDoPainel.Projetos, 'p' or 'r' or 'x') when linha is not null && Texto(linha.Dados, "id") is { Length: > 0 } id:
                 return tecla == 'x' && !Confirmado($"Revogar a autorização de {linha.Chave}? Não volta atrás. Digite sim: ") ? null
                     : [[tecla switch { 'p' => "autorizacao-pausar", 'r' => "autorizacao-retomar", _ => "autorizacao-revogar" }, id]];
@@ -180,10 +183,10 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
     private IReadOnlyList<string[]>? Autorizar(string alias)
     {
         if (Resposta($"Grupos de {alias}, separados por vírgula: ") is not { } grupos ||
-            Resposta("Issues ao mesmo tempo: ") is not { } paralelismo || Resposta("Máximo de Issues: ") is not { } maximo ||
-            Resposta("Validade em dias (até 30): ") is not { } dias ||
+            Resposta("Demandas em andamento ao mesmo tempo: ") is not { } demandas ||
+            Resposta("Sessões de agente ao mesmo tempo: ") is not { } sessoes ||
             Resposta("Ações (todas, ou a lista separada por vírgula): ") is not { } acoes) return null;
-        return [["autorizacao-propor", alias, grupos, paralelismo, maximo, dias, acoes]];
+        return [["operacao-propor", alias, grupos, demandas, sessoes, acoes]];
     }
 
     private IReadOnlyList<string[]>? Criar(string comando)
@@ -234,10 +237,10 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
         var feito = resposta.Codigo == 0;
         estado = estado with { Aviso = feito ? "Feito." : resposta.Erro ?? Motivo(resposta.Dados) };
         // A proposta só vale depois do hash: mostra o conteúdo e confirma na mesma passada.
-        if (feito && comando[0] == "autorizacao-propor" && resposta.Dados is { } proposta)
+        if (feito && comando[0] == "operacao-propor" && resposta.Dados is { } proposta)
         {
-            terminal.MostrarTexto("Autorização proposta: confira antes de confirmar", Legivel(proposta));
-            if (HashDigitado("Confirmar esta autorização", Texto(proposta, "hash")) is not { } hash)
+            terminal.MostrarTexto("Operação proposta: confira antes de confirmar", Legivel(proposta));
+            if (HashDigitado("Confirmar esta operação", Texto(proposta, "hash")) is not { } hash)
             {
                 estado = estado with { Aviso = "Proposta não confirmada; nada foi autorizado." };
                 return false;
