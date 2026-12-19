@@ -408,12 +408,13 @@ public sealed class EsteiraAppService(
             };
         }
 
-        // Só a publicação: o provedor diz se a branch está exatamente no commit aprovado, e a PR já aberta pela execução prova o
-        // mesmo. O resto do que é incerto é do dono.
+        // Só a publicação e o avanço da branch da PR (#416): o provedor diz se a branch está exatamente no commit aprovado. A PR já
+        // aberta pela execução prova a publicação, nunca o avanço. O resto do que é incerto é do dono.
         async Task<ConferenciaDoEfeito?> ConferenciaAsync(AprovacaoDeAcao acao)
         {
-            if (acao.Estado != EstadoDaAprovacaoDeAcao.Incerto || acao.Acao != CatalogoDeAcoes.PublicarBranch.Nome) return null;
-            if (acoes.Any(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada))
+            var publicacao = acao.Acao == CatalogoDeAcoes.PublicarBranch.Nome;
+            if (acao.Estado != EstadoDaAprovacaoDeAcao.Incerto || !publicacao && acao.Acao != CatalogoDeAcoes.AtualizarBranch.Nome) return null;
+            if (publicacao && acoes.Any(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada))
                 return ConferenciaDoEfeito.Confirmado;
             // O prazo vale também para o provedor que não responde (nulo): sem ele, a Issue ocuparia a vaga sem chamar ninguém.
             if (await mutacoes.EfeitoConfirmadoAsync(acao, cancellationToken) == true) return ConferenciaDoEfeito.Confirmado;

@@ -369,7 +369,9 @@ public sealed partial class GerenciadorDeWorktreesGit(
         ArgumentNullException.ThrowIfNull(commit);
         if (commit.Autor.Problema() is { } autorInvalido)
             return new DesfechoDoCommitDto.SemEfeito($"Identidade Git inválida ({autorInvalido}); nada foi feito.");
-        if (!Sha1().IsMatch(commit.Base) || !Sha256().IsMatch(commit.HashDoArtefato) || string.IsNullOrWhiteSpace(commit.Mensagem))
+        if (!Sha1().IsMatch(commit.Base) || !Sha256().IsMatch(commit.HashDoArtefato) || string.IsNullOrWhiteSpace(commit.Mensagem) ||
+            (commit.Referencia is { } referencia &&
+             !string.Equals(referencia, worktree.ShaBase, StringComparison.OrdinalIgnoreCase)))
             return new DesfechoDoCommitDto.SemEfeito("Pedido de commit fora da forma; nada foi feito.");
 
         // 1. Sem efeito visível: worktree aberta e validada pelo handle (AncorarAsync) e na base aprovada; a árvore montada
@@ -406,7 +408,23 @@ public sealed partial class GerenciadorDeWorktreesGit(
             return new DesfechoDoCommitDto.SemEfeito($"A worktree não pôde ser conferida ({Curto(exception)}); nada foi feito.");
         }
         if (retrato is null) return new DesfechoDoCommitDto.SemEfeito("O conteúdo da worktree não pôde ser lido; nada foi feito.");
-        if (retrato.Hash != commit.HashDoArtefato)
+        // A entrega incremental (#416): a mesma árvore, com o hash contra a referência que o gate revisou (a base da worktree),
+        // não contra o pai. Conteúdo além do revisado muda o hash e nada é gravado.
+        var hashDoArtefato = retrato.Hash;
+        if (commit.Referencia is { } contra && contra != commit.Base)
+        {
+            try
+            {
+                hashDoArtefato = await HashDaArvoreAsync(ancora, contra, retrato.Arvore, cancellationToken);
+            }
+            catch (Exception exception) when (exception is WorktreeInvalidaException or IOException or OperationCanceledException)
+            {
+                hashDoArtefato = null;
+            }
+            if (hashDoArtefato is null)
+                return new DesfechoDoCommitDto.SemEfeito("O conteúdo da worktree não pôde ser comparado com a revisão; nada foi feito.");
+        }
+        if (hashDoArtefato != commit.HashDoArtefato)
             return new DesfechoDoCommitDto.SemEfeito("O conteúdo da worktree mudou depois da aprovação; nada foi feito.");
         if (retrato.Vazio) return new DesfechoDoCommitDto.SemEfeito("A worktree não tem alterações; nada foi feito.");
 

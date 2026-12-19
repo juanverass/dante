@@ -132,6 +132,34 @@ internal static class MapeamentoDeCodigoDoGitHub
         return (corpo, app);
     });
 
+    // A PR criada, como o POST a devolve (#416): número e ID, a ligação direta entre a nossa escrita e a PR relida.
+    internal static (int Numero, long Id) PullRequestCriada(JsonElement pr) => Traduzir(() => (Int(pr, "number"), Long(pr, "id")));
+
+    // A PR lida como Issue (#416): o número, se é mesmo PR, o corpo e a proveniência declarada pelo GitHub. Só ela prova a
+    // autoria; o marcador no corpo, editável por qualquer um, não basta sozinho. A proveniência é ViaGitHubApp (com o ID)
+    // quando o GitHub declara a App com ID válido; Direta só quando declara explicitamente que nenhuma App agiu e o autor é
+    // uma conta de pessoa; qualquer outra forma (campo ausente, inválido, autor ausente ou de outro tipo) é Indeterminada,
+    // que não prova nem a nossa autoria nem a de outro.
+    internal static (int Numero, bool EhPullRequest, string Corpo, ProvenienciaDoEvento Proveniencia, long? IdDaApp)
+        ProvenienciaDaPullRequest(JsonElement issue) => Traduzir(() =>
+        {
+            var (proveniencia, app) = Campo(issue, "performed_via_github_app") switch
+            {
+                { ValueKind: JsonValueKind.Object } via when IdValido(via) is { } id => (ProvenienciaDoEvento.ViaGitHubApp, (long?)id),
+                { ValueKind: JsonValueKind.Null } when AutorEhPessoa(issue) => (ProvenienciaDoEvento.Direta, null),
+                _ => (ProvenienciaDoEvento.Indeterminada, null)
+            };
+            return (Int(issue, "number"), Campo(issue, "pull_request") is { ValueKind: JsonValueKind.Object },
+                TextoOpcional(issue, "body") ?? "", proveniencia, app);
+        });
+
+    private static long? IdValido(JsonElement objeto) =>
+        Campo(objeto, "id") is { ValueKind: JsonValueKind.Number } valor && valor.TryGetInt64(out var id) && id > 0 ? id : null;
+
+    private static bool AutorEhPessoa(JsonElement item) =>
+        Campo(item, "user") is { ValueKind: JsonValueKind.Object } autor && IdValido(autor) is not null
+        && Campo(autor, "type") is { ValueKind: JsonValueKind.String } tipo && tipo.GetString() == "User";
+
     // Repositório devolvido tem de ser o pedido: mesmo nome e, quando já conhecido, mesmo ID.
     private static RepositorioDeCodigo MesmoRepositorio(RepositorioDeCodigo esperado, JsonElement repo)
     {

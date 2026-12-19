@@ -16,6 +16,7 @@ public static class ComandosDaAprovacao
         OperacaoDeEscritaDeCodigo.AbrirPullRequest => CatalogoDeAcoes.AbrirPullRequest,
         OperacaoDeEscritaDeCodigo.ComentarRevisao => CatalogoDeAcoes.ComentarRevisao,
         OperacaoDeEscritaDeCodigo.EncaminharParaRevisao => CatalogoDeAcoes.EncaminharParaRevisao,
+        OperacaoDeEscritaDeCodigo.AtualizarBranch => CatalogoDeAcoes.AtualizarBranch,
         _ => throw new ArgumentOutOfRangeException(nameof(operacao))
     };
 
@@ -45,6 +46,9 @@ public static class ComandosDaAprovacao
             "github.encaminhar_para_revisao" => new EncaminhamentoParaRevisao(repositorio, autorizacao, I("issue"),
                 L("issue_id"), I("pull_request"), L("pull_request_id"), P("head"), P("remover"), P("adicionar"),
                 P("comentario")),
+            "github.atualizar_branch" => new AtualizacaoDeBranch(repositorio, autorizacao, I("issue"), I("pull_request"),
+                L("pull_request_id"), P("branch"), P("head"), P("commit"), P("base"), P("base_branch"), I("commits"),
+                I("arquivos")),
             _ => throw new InvalidOperationException("Ação fora das mutações de código.")
         };
     }
@@ -93,7 +97,7 @@ public sealed class ConferenciaDeMutacaoAutorizada(IAprovacaoDeAcaoRepository ap
         System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)));
 }
 
-// Estado real de uma mutação que ficou Incerta (#350): o alvo relido no provedor, só por leitura, para as quatro ações.
+// Estado real de uma mutação que ficou Incerta (#350): o alvo relido no provedor, só por leitura, para as ações do provedor.
 public sealed class ObservadorDasMutacoesDeCodigo(IRepositoriosDeCodigo? repositorios, IMutacoesDeCodigo? mutacoes)
     : IObservadorDeAcaoProtegida
 {

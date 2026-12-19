@@ -109,8 +109,12 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
         ], primeiro.Etapas.Select(e => e.Tipo));
         Assert.Equal(Enumerable.Range(1, 11), primeiro.Etapas.Select(e => e.Ordem));
         Assert.Equal(("dev", "codex-dev", 1), (primeiro.Etapas[3].Papel, primeiro.Etapas[3].Agente, primeiro.Etapas[3].Rodadas!.Value));
-        Assert.Equal(CatalogoDeAcoes.DoProvedorDeCodigo.Select(a => a.Nome),
+        // O avanço da branch da PR (#416, AD-131) é mutação do provedor, mas não etapa da entrega nova: decidir quando
+        // corrigir é da correção supervisionada. Ele continua sob o gate de aprovação de cada mutação.
+        Assert.Equal(CatalogoDeAcoes.DoProvedorDeCodigo.Where(a => a != CatalogoDeAcoes.AtualizarBranch).Select(a => a.Nome),
             primeiro.Etapas.Where(e => e.AcaoProtegida is not null).Select(e => e.AcaoProtegida));
+        Assert.DoesNotContain(primeiro.Etapas, e => e.AcaoProtegida == CatalogoDeAcoes.AtualizarBranch.Nome);
+        Assert.Contains(CatalogoDeAcoes.AtualizarBranch.Nome, primeiro.Gate(GateDaEsteira.AprovacaoDeCadaMutacao).Motivo);
 
         // Reinício: outro processo (provider novo, sem nada em memória) sobre o mesmo banco e o mesmo GitHub.
         await using (var reiniciado = Provider(banco))

@@ -238,12 +238,13 @@ public static class CatalogoDeAcoes
         ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch
     ];
 
-    // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352).
+    // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352; o avanço da branch da PR, #416).
     public static IReadOnlyList<DefinicaoDeAcao> DoProvedorDeCodigo { get; } =
-        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao];
+        [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, AtualizarBranch];
 
-    // Só contrato (#473, AD-151): ninguém as executa até a Issue do consumidor passá-las para DoProvedorDeCodigo.
-    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [DispararCi, AtualizarBranch];
+    // Só contrato (#473, AD-151): ninguém as executa até a Issue do consumidor passá-las para DoProvedorDeCodigo (o avanço da
+    // branch passou com a #416, AD-131).
+    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [DispararCi];
 
     // As únicas ações que podem ter pedido de aprovação gravado (a lista do check do banco).
     public static IReadOnlyList<DefinicaoDeAcao> Protegidas { get; } = Todas.Where(a => a.Protegida).ToArray();

@@ -215,9 +215,16 @@ public sealed class AprovacoesDeAcaoAppService(
         else
         {
             PayloadDaAcao? atual;
+            string? aviso = null;
             try
             {
                 atual = await execucao.RemontarPayload(aprovacao, cancellationToken);
+            }
+            catch (RemontagemRecusadaComAvisoException recusa)
+            {
+                // O mesmo cancelamento, com o aviso específico ao dono (#416): ele precisa saber o que mudou e que nada rodou.
+                atual = null;
+                aviso = AvisoDaRemontagem(recusa.Message);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -226,7 +233,7 @@ public sealed class AprovacoesDeAcaoAppService(
             }
             if (atual is null)
             {
-                aprovacao.Cancelar(MotivoDoPayloadIrreproduzivel, agora);
+                aprovacao.Cancelar(aviso ?? MotivoDoPayloadIrreproduzivel, agora);
                 encerrada = ResultadoDaExecucaoDeAcao.Revogada;
             }
             else
@@ -279,6 +286,16 @@ public sealed class AprovacoesDeAcaoAppService(
         // recuperação a marca Incerta.
         await unidade.SalvarAlteracoesAsync(CancellationToken.None);
         return new ExecucaoDeAcaoDto(resultado, await DtoAsync(aprovacao, CancellationToken.None));
+    }
+
+    // O aviso da remontagem, redigido e no tamanho do motivo; vazio vira o motivo genérico.
+    private static string AvisoDaRemontagem(string aviso)
+    {
+        var redigido = ProtecaoDeSegredos.Redigir(aviso)?.Trim();
+        if (string.IsNullOrEmpty(redigido)) return MotivoDoPayloadIrreproduzivel;
+        return redigido.Length <= AprovacaoDeAcao.TamanhoMaximoDoMotivo
+            ? redigido
+            : redigido[..(AprovacaoDeAcao.TamanhoMaximoDoMotivo - 1)] + "…";
     }
 
     public async Task<IReadOnlyList<AprovacaoDeAcaoDto>> ExpirarVencidasAsync(CancellationToken cancellationToken = default)

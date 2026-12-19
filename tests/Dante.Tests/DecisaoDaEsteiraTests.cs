@@ -96,6 +96,28 @@ public sealed class DecisaoDaEsteiraTests
         Assert.Equal((esperado, esperado == TipoDePassoDaEsteira.Agir ? Ordem[2] : null), (passo.Tipo, passo.Acao?.Nome));
     }
 
+    // #416 (AD-131): com a PR aberta, o avanço da branch incerto segura o CI e o encaminhamento até ser conferido. Executado ou
+    // ausente, não muda a ordem, e a esteira nunca o pede.
+    [Theory]
+    [InlineData(ConferenciaDoEfeito.Confirmado, TipoDePassoDaEsteira.ConferirCi)]
+    [InlineData(ConferenciaDoEfeito.Pendente, TipoDePassoDaEsteira.Aguardar)]
+    [InlineData(ConferenciaDoEfeito.NaoConfirmado, TipoDePassoDaEsteira.ChamarPessoa)]
+    public void AvancoIncertoDaPrEhConferidoAntesDoCi(ConferenciaDoEfeito conferencia, TipoDePassoDaEsteira esperado)
+    {
+        var avanco = CatalogoDeAcoes.AtualizarBranch.Nome;
+        PassoDaEsteira Com(EstadoDaAprovacaoDeAcao estado, ConferenciaDoEfeito? lida = null, bool? ci = null)
+        {
+            var acoes = Feitas([Claim, .. Ordem]);
+            acoes[avanco] = new SituacaoDaAcao(Guid.NewGuid(), estado, "motivo", 0) { Conferencia = lida };
+            return DecisaoDaEsteira.Decidir(Fatos(EstadoDaExecucao.Concluida, acoes: acoes, ci: ci));
+        }
+
+        Assert.Equal(esperado, Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia).Tipo);
+        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.EmExecucao, ci: true).Tipo);
+        foreach (var estado in new[] { EstadoDaAprovacaoDeAcao.Executada, EstadoDaAprovacaoDeAcao.Falhou, EstadoDaAprovacaoDeAcao.Cancelada })
+            Assert.Equal(CatalogoDeAcoes.EncaminharParaRevisao.Nome, Com(estado, ci: true).Acao?.Nome);
+    }
+
     [Theory]
     [InlineData(EstadoDaExecucao.Falhou, TipoDePassoDaEsteira.Encerrar)]
     [InlineData(EstadoDaExecucao.Cancelada, TipoDePassoDaEsteira.Encerrar)]
