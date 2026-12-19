@@ -99,7 +99,9 @@ public enum ResultadoDaExecucaoDeAcao
     Revogada,
     // Outra tentativa gravou o início primeiro (CAS): esta não executa.
     JaIniciada,
-    NaoEncontrada
+    NaoEncontrada,
+    // Ação só com contrato no catálogo (#473, AD-151): este build não tem quem a execute, e nada é iniciado.
+    SemExecutor
 }
 
 public sealed record ExecucaoDeAcaoDto(ResultadoDaExecucaoDeAcao Resultado, AprovacaoDeAcaoDto? Aprovacao);

@@ -88,6 +88,7 @@ internal sealed class ModuloDeAcoesProtegidas : IModuloDaSupervisao
     {
         var resultado = await servicos.GetRequiredService<IConsumidorDeAcoesAprovadas>().ExecutarAsync(dono, id, token);
         return resultado is null ? Recusar("Pedido não encontrado.")
+            : resultado.Resultado == ResultadoDaExecucaoDeAcao.SemExecutor ? Recusar("Esta ação ainda não tem executor neste Worker; nada foi feito.")
             : new(resultado.Resultado == ResultadoDaExecucaoDeAcao.Executada ? 0 : 3, ProtocoloDaSupervisao.Dados(resultado));
     }
 

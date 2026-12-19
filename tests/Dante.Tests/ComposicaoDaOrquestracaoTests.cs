@@ -167,11 +167,13 @@ public sealed class ComposicaoDaOrquestracaoTests
         using var escopo = provider.CreateScope();
         Assert.IsType<Dante.Application.Execucoes.EntregaDoArtefatoAppService>(
             escopo.ServiceProvider.GetRequiredService<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>());
-        // Um observador composto cobre toda ação protegida: a entrega e as quatro mutações do provedor de código (#350).
+        // Um observador composto cobre toda ação protegida que alguém executa: a entrega e as mutações do provedor de código (#350). As que
+        // só têm contrato (#473) ficam sem observador, e o gateway não as executa.
         var composto = Assert.IsType<Dante.Application.Execucoes.ObservadoresDasAcoesProtegidas>(Assert.Single(
             escopo.ServiceProvider.GetServices<Dante.Application.Execucoes.IObservadorDeAcaoProtegida>()));
         Assert.IsType<Dante.Application.Execucoes.ObservadorDaEntregaDoArtefato>(composto.Observadores[0]);
-        Assert.Equal(Dante.Domain.Execucoes.CatalogoDeAcoes.Protegidas, composto.Acoes);
+        Assert.Equal(Dante.Domain.Execucoes.CatalogoDeAcoes.Protegidas.Except(Dante.Domain.Execucoes.CatalogoDeAcoes.SemConsumidor), composto.Acoes);
+        Assert.Empty(composto.Acoes.Intersect(Dante.Domain.Execucoes.CatalogoDeAcoes.SemConsumidor));
         // A escrita no provedor de código resolve sem conectar e fica sem chamador (#350).
         Assert.NotNull(escopo.ServiceProvider.GetRequiredService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>());
         Assert.NotNull(escopo.ServiceProvider.GetRequiredService<Dante.Application.Execucoes.IAprovacoesDeAcaoAppService>());

@@ -36,6 +36,7 @@ public sealed class ConsumidorDeAcoesAprovadas(
             return entregas() is { } entrega
                 ? await entrega.ExecutarAprovadaAsync(dono, aprovacao.Id, cancellationToken)
                 : null;
+        if (acao is not null && CatalogoDeAcoes.SemConsumidor.Contains(acao)) return new ExecucaoDeAcaoDto(ResultadoDaExecucaoDeAcao.SemExecutor, null);
         if (acao is not null && CatalogoDeAcoes.DoProvedorDeCodigo.Contains(acao))
             return mutacoes() is { } codigo
                 ? await codigo.ExecutarAprovadaAsync(dono, aprovacao.Id, cancellationToken)
