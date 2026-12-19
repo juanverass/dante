@@ -14,6 +14,10 @@ public sealed record OpcoesDeWorktrees
     public int LimiteGlobal { get; init; } = 1;
     public int LimitePorRepositorio { get; init; } = 1;
 
+    // Espaço livre mínimo, em MiB, para começar ou julgar qualquer trabalho (#469, AD-148); 0 não confere.
+    public const int EspacoMinimoDaEsteiraMiB = 10 * 1024;
+    public int EspacoMinimoMiB { get; init; }
+
     // Espera antes de reavaliar um trabalho que encontrou a capacidade ocupada; não conta tentativa.
     public TimeSpan EsperaPorCapacidade { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -28,6 +32,7 @@ public sealed record OpcoesDeWorktrees
         if (!paralelismoAutorizado && LimiteGlobal > LimiteOperacional)
             throw new ArgumentException(
                 "Limite global de worktrees acima de 1 exige ParalelismoAutorizado=true e a contenção estrita em vigor (AD-63).");
+        if (EspacoMinimoMiB < 0) throw new ArgumentException("O espaço mínimo em disco não pode ser negativo.");
         if (EsperaPorCapacidade <= TimeSpan.Zero) throw new ArgumentException("Espera por capacidade inválida.");
     }
 }

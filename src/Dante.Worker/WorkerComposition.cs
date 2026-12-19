@@ -228,7 +228,7 @@ internal static class WorkerComposition
         return contas;
     }
 
-    // Orquestracao:Worktrees:{Raiz, LimiteGlobal, LimitePorRepositorio, ParalelismoAutorizado}; ausentes ficam no padrão
+    // Orquestracao:Worktrees:{Raiz, LimiteGlobal, LimitePorRepositorio, ParalelismoAutorizado, EspacoMinimoMiB}; ausentes ficam no padrão
     // (~/.dante/worktrees, 1, 1 e false). Limite global acima de 1 exige as duas coisas (#369, AD-96): ParalelismoAutorizado
     // explícito e a contenção estrita da AD-63 em vigor neste processo. Sem uma delas, a inicialização é recusada.
     internal static OpcoesDeWorktrees OpcoesDeWorktrees(IConfiguration configuration, bool? contencaoEstrita = null)
@@ -239,7 +239,10 @@ internal static class WorkerComposition
         {
             Raiz = secao["Raiz"] is { Length: > 0 } raiz ? raiz : padrao.Raiz,
             LimiteGlobal = Inteiro(secao["LimiteGlobal"]) ?? padrao.LimiteGlobal,
-            LimitePorRepositorio = Inteiro(secao["LimitePorRepositorio"]) ?? padrao.LimitePorRepositorio
+            LimitePorRepositorio = Inteiro(secao["LimitePorRepositorio"]) ?? padrao.LimitePorRepositorio,
+            // Sem pessoa olhando, o disco cheio passaria horas despercebido: com a esteira ligada, o mínimo tem padrão (#469, AD-148).
+            EspacoMinimoMiB = Inteiro(secao["EspacoMinimoMiB"]) ?? (configuration.GetValue<bool>("Orquestracao:Esteira:Habilitada")
+                ? Dante.Application.Execucoes.OpcoesDeWorktrees.EspacoMinimoDaEsteiraMiB : 0)
         };
         opcoes.Validar(secao.GetValue<bool>("ParalelismoAutorizado") &&
             (contencaoEstrita ?? Dante.Infrastructure.Agentes.OpcoesContencaoAgentes.EstritaNoAmbiente));

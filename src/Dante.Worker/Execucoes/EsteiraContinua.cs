@@ -31,15 +31,21 @@ public sealed class EsteiraContinua(
     SinalDaFila sinal,
     OpcoesDaEsteira opcoes,
     ILogger<EsteiraContinua> logger,
-    TimeProvider? relogio = null) : BackgroundService
+    TimeProvider? relogio = null,
+    IValidacaoDoArtefato? validacao = null,
+    IdentidadeDoProcessador? identidade = null) : BackgroundService
 {
     // Passos seguidos da mesma Issue numa volta: pedir, aprovar e executar cada ação sem esperar a volta seguinte.
     private const int PassosPorVolta = 12;
     private static readonly TimeSpan EsperaAposFalha = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan IntervaloDaLimpeza = TimeSpan.FromMinutes(5);
 
     private readonly TimeProvider relogio = relogio ?? TimeProvider.System;
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> proximas = new();
     private readonly ConcurrentDictionary<string, SituacaoDaSelecaoDaEsteira> selecoes = new();
+    // Validações refeitas agora, uma por Issue: duram minutos e não seguram a volta dos outros projetos (#469, AD-148).
+    private readonly ConcurrentDictionary<Guid, Task> revalidacoes = new();
+    private DateTimeOffset proximaLimpeza;
 
     public IReadOnlyList<SituacaoDaSelecaoDaEsteira> Selecoes => selecoes.Values.OrderBy(s => s.Alias, StringComparer.Ordinal).ToArray();
 
@@ -66,6 +72,14 @@ public sealed class EsteiraContinua(
         }
     }
 
+    // Uma validação refeita tem processo próprio no sandbox: o encerramento espera ela ser cancelada e o scope dela parar.
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken);
+        try { await Task.WhenAll(revalidacoes.Values).WaitAsync(cancellationToken); }
+        catch (OperationCanceledException) { }
+    }
+
     internal async Task VoltaAsync(CancellationToken cancellationToken)
     {
         var emAndamento = await EmEscopoAsync(async s => (await s.GetRequiredService<IIssueDaEsteiraRepository>()
@@ -75,6 +89,7 @@ public sealed class EsteiraContinua(
             .ListarAtivasAsync(cancellationToken)).Select(a => (a.Id, a.Alias, Dono: new ProprietarioDaExecucao(a.CanalDoDono, a.IdDoDono))).ToArray());
         foreach (var (id, alias, dono) in ativas)
             await IsolarAsync(id, () => EscolherAsync(id, alias, dono, cancellationToken), cancellationToken);
+        await LimparWorktreesAsync(cancellationToken);
         // O que saiu de cena não fica na memória.
         foreach (var id in proximas.Keys.Except(emAndamento).Except(ativas.Select(a => a.Id)).ToArray()) proximas.TryRemove(id, out _);
         foreach (var alias in selecoes.Keys.Except(ativas.Select(a => a.Alias)).ToArray()) selecoes.TryRemove(alias, out _);
@@ -87,9 +102,64 @@ public sealed class EsteiraContinua(
         {
             var avanco = await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().AvancarAsync(id, cancellationToken));
             if (avanco.Mudou) logger.LogInformation("Esteira: {Passo}: {Motivo}.", avanco.Passo, avanco.Motivo);
+            if (avanco.Passo == TipoDePassoDaEsteira.Revalidar) Revalidar(id, cancellationToken);
             if (avanco.Passo is TipoDePassoDaEsteira.LiberarRoteiro or TipoDePassoDaEsteira.Recuperar) sinal.Sinalizar();
             if (avanco.RepetirApos is { } espera) proximas[id] = relogio.GetUtcNow() + espera;
             if (!avanco.Mudou || avanco.RepetirApos is not null) return;
+        }
+    }
+
+    private void Revalidar(Guid id, CancellationToken cancellationToken)
+    {
+        if (validacao is null || revalidacoes.ContainsKey(id)) return;
+        var rodando = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!revalidacoes.TryAdd(id, rodando.Task)) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().PrepararRevalidacaoAsync(id, cancellationToken)) is not { } pedido)
+                    return;
+                var resultado = await validacao.ValidarAsync(pedido.Worktree, pedido.HashDoArtefato, cancellationToken);
+                await EmEscopoAsync(async s =>
+                {
+                    await s.GetRequiredService<IEsteiraAppService>().RegistrarRevalidacaoAsync(pedido, resultado, cancellationToken);
+                    return true;
+                });
+                logger.LogInformation("Validação refeita de {Worktree}: {Situacao}, tentativa {Tentativa}.",
+                    Path.GetFileName(pedido.Worktree.Caminho), resultado.Situacao, pedido.Tentativa);
+            }
+            catch (Exception falha) when (falha is not OperationCanceledException)
+            {
+                logger.LogWarning("Validação refeita não terminou ({ErrorType}); nova tentativa na próxima volta.", falha.GetType().Name);
+                proximas[id] = relogio.GetUtcNow() + EsperaAposFalha;
+            }
+            catch (OperationCanceledException)
+            {
+                // Encerramento do Worker: o ledger diz que falta validar.
+            }
+            finally
+            {
+                revalidacoes.TryRemove(id, out _);
+                rodando.SetResult();
+            }
+        }, CancellationToken.None);
+    }
+
+    // Com a fila parada nenhuma etapa termina, e é a limpeza do fim de etapa que devolve disco: a esteira também a faz (#469, AD-148).
+    private async Task LimparWorktreesAsync(CancellationToken cancellationToken)
+    {
+        if (identidade is null || relogio.GetUtcNow() < proximaLimpeza) return;
+        proximaLimpeza = relogio.GetUtcNow() + IntervaloDaLimpeza;
+        try
+        {
+            var relatorio = await EmEscopoAsync(s => s.GetRequiredService<IReservasDeWorktreeAppService>().LimparAsync(identidade.Host, cancellationToken));
+            if (relatorio.Removidas > 0) logger.LogInformation("Esteira: {Removidas} worktree(s) entregue(s) removida(s) do disco.", relatorio.Removidas);
+        }
+        catch (Exception falha) when (falha is not OperationCanceledException)
+        {
+            logger.LogWarning("Limpeza de worktrees falhou ({ErrorType}); nova tentativa em {Minutos} min.", falha.GetType().Name,
+                IntervaloDaLimpeza.TotalMinutes);
         }
     }
 

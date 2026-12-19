@@ -43,7 +43,7 @@ public sealed class DecisaoDaEsteiraTests
     [InlineData(SituacaoDaValidacao.Aprovada, true, TipoDePassoDaEsteira.AprovarArtefato)]
     [InlineData(SituacaoDaValidacao.Reprovada, true, TipoDePassoDaEsteira.CorrigirArtefato)]
     [InlineData(SituacaoDaValidacao.Reprovada, false, TipoDePassoDaEsteira.ChamarPessoa)]
-    [InlineData(SituacaoDaValidacao.Indisponivel, true, TipoDePassoDaEsteira.ChamarPessoa)]
+    [InlineData(SituacaoDaValidacao.Indisponivel, true, TipoDePassoDaEsteira.Revalidar)]
     [InlineData(null, true, TipoDePassoDaEsteira.ChamarPessoa)]
     public void ArtefatoSoEhAprovadoComValidacaoAprovadaEConcessao(SituacaoDaValidacao? validacao, bool podeCorrigir, TipoDePassoDaEsteira esperado)
     {

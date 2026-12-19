@@ -62,6 +62,17 @@ Push aceito que o GitHub demora a mostrar é conferido por até 10 min; a esteir
 outro push. Passado esse prazo, mesmo com o GitHub fora do ar, ela libera a vaga e chama você; depois que ele voltar,
 `esteira-retomar <E…>` confere de novo.
 
+## Ambiente do host (AD-148)
+
+Falha do host espera e se resolve sozinha; não reprova o resultado, não gasta sessão nem encerra Issue.
+
+- `Orquestracao__Worktrees__EspacoMinimoMiB`: espaço livre exigido nos discos das worktrees e da validação. Padrão de 10 GiB com a esteira
+  ligada; 0 não confere. Reserve o tamanho de uma worktree compilada por sessão, mais uma para a validação.
+- Abaixo do mínimo, nenhuma Issue é reivindicada e nenhum passo começa. O motivo aparece no painel.
+- O revisor só é chamado com o resultado do build e dos testes daquele conteúdo. Validação que não pôde rodar se repete em 1, 2, 4… até
+  60 min, sem ocupar vaga de agente.
+- A worktree de Issue entregue sai do disco; a branch e os commits ficam no repositório. Com algo fora do commit publicado, ela fica.
+
 ## Trocar a autorização com a fila andando (AD-143)
 
 `autorizacao-substituir` propõe uma autorização nova no lugar da que está em vigor; a confirmação pelo hash faz a troca de uma vez:
