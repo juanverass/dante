@@ -1,9 +1,11 @@
 using System.Net;
 using Dante.Application.Execucoes;
 using Dante.Application.IntegracaoDeCi;
+using Dante.Application.IntegracaoDeCodigo;
 using Dante.Domain.Execucoes;
 using Dante.Infrastructure.IntegracaoDeCodigo;
 using Dante.Worker.Sessions;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using static Dante.Tests.FilaDuravelPostgreSqlTests;
 
@@ -318,6 +320,86 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.StartsWith("próxima: #7 (prioridade:media, retomada, esperou 6 h)", escolha.Motivo);
         Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, (await Sete()).Estado);
         Assert.DoesNotContain(await e.IssuesAsync(autorizacao), i => i.Issue == 8);
+    }
+
+    // #416 (AD-131): o avanço da branch da PR que ficou incerto segura o CI até o commit aprovado aparecer no GitHub, sem outro push. Se não
+    // aparece no prazo, a Issue chama o dono. A PR aberta prova a publicação, não o avanço.
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AvancoIncertoDaPrEhConferidoPelaEsteiraSemOutroPush(bool aparece)
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Issue(7, "Única");
+        var autorizacao = await e.AutorizarAsync();
+        await e.EscreverAsync("turn:Tarefa do grupo", "a\n");
+        await e.RevisarAsync("aprovado", "ok");
+        await e.AteAsync(() => e.GitHub.Prs.Count == 1);
+        var pr = e.GitHub.Prs[0];
+        var remoto = e.GitHub.RemotoGit!;
+        var c2 = RepositorioGitDeTeste.Git(remoto, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-p", pr.Head, "-m", "revisão",
+            pr.Head + "^{tree}");
+        var incertoEm = await GravarAvancoIncertoAsync(e, pr, c2);
+        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+
+        e.Ledger.Fixar(incertoEm + PrazoDaConferencia - TimeSpan.FromMilliseconds(1));
+        for (var i = 0; i < 3; i++) await e.VoltaAsync();
+        var esperando = (await e.IssuesAsync(autorizacao)).Single();
+        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, esperando.Estado);
+        Assert.Contains("conferindo no provedor o efeito de github.atualizar_branch", esperando.Motivo);
+
+        if (aparece)
+        {
+            RepositorioGitDeTeste.Git(remoto, "update-ref", $"refs/heads/{pr.Branch}", c2);
+            e.GitHub.Prs[0] = pr with { Head = c2 };
+            e.Ledger.Soltar();
+            await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
+        }
+        else
+        {
+            e.Ledger.Fixar(incertoEm + PrazoDaConferencia);
+            await e.VoltaAsync();
+            var parada = (await e.IssuesAsync(autorizacao)).Single();
+            Assert.Equal(EstadoDaIssueDaEsteira.AguardandoPessoa, parada.Estado);
+            Assert.Contains("github.atualizar_branch com efeito incerto", parada.Motivo);
+            Assert.Equal(pr.Head, RepositorioGitDeTeste.Git(remoto, "rev-parse", $"refs/heads/{pr.Branch}"));
+        }
+        Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE acao = " +
+            $"'{CatalogoDeAcoes.AtualizarBranch.Nome}'"));
+        Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE acao = " +
+            $"'{CatalogoDeAcoes.AtualizarBranch.Nome}' AND estado = {(int)EstadoDaAprovacaoDeAcao.Incerto}"));
+    }
+
+    // O pedido do avanço, aprovado e iniciado, com a resposta do push perdida: o que o gateway deixa no ledger.
+    private static async Task<DateTimeOffset> GravarAvancoIncertoAsync(EsteiraDeTeste e, GitHubSimulado.PrSimulado pr, string commit)
+    {
+        await using var escopo = e.A.Provider.CreateAsyncScope();
+        var aprovacoes = escopo.ServiceProvider.GetRequiredService<IAprovacaoDeAcaoRepository>();
+        var unidade = escopo.ServiceProvider.GetRequiredService<IUnitOfWorkDaOrquestracao>();
+        Assert.True(Execucao.TentarInterpretarCodigo(e.Implementados.Single(), out var numero, out _));
+        var execucao = (await escopo.ServiceProvider.GetRequiredService<IExecucaoRepository>().ConsultarPorNumeroAsync(numero))!;
+        var publicada = (await aprovacoes.ListarDaExecucaoAsync(execucao.Id)).Single(a => a.Acao == CatalogoDeAcoes.PublicarBranch.Nome);
+        var payload = PayloadDaAcao.Montar(CatalogoDeAcoes.AtualizarBranch, execucao.Id, null, publicada.Alvo,
+            MutacoesDeCodigoAppService.Capacidades(CatalogoDeAcoes.AtualizarBranch), SolicitanteDaAcao.Dono(DonoDaEsteira.Canal, DonoDaEsteira.IdDoUsuario),
+            System.Text.Json.JsonSerializer.Serialize(new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["arquivos"] = "1", ["base"] = PayloadDaAcao.Parametro(publicada.Payload, "base")!, ["base_branch"] = "main", ["branch"] = pr.Branch,
+                ["commit"] = commit, ["commits"] = "1", ["head"] = pr.Head, ["issue"] = "7", ["pull_request"] = $"{pr.Numero}",
+                ["pull_request_id"] = $"{pr.Id}", ["repositorio_id"] = PayloadDaAcao.Parametro(publicada.Payload, "repositorio_id")!
+            }));
+        var agora = DateTimeOffset.UtcNow;
+        agora = agora.AddTicks(-(agora.Ticks % TimeSpan.TicksPerMillisecond));
+        var avanco = AprovacaoDeAcao.Solicitar(payload, execucao, execucao, null, agora);
+        await aprovacoes.AdicionarAsync(avanco);
+        await unidade.SalvarAlteracoesAsync();
+        avanco.Aprovar(DonoDaEsteira.Canal, DonoDaEsteira.IdDoUsuario, avanco.Hash, agora);
+        await unidade.SalvarAlteracoesAsync();
+        Assert.Equal(InicioDaExecucaoDaAcao.Iniciada, avanco.IniciarExecucao(payload, agora));
+        await unidade.SalvarAlteracoesAsync();
+        avanco.MarcarIncerta("O push foi tentado, sem resposta.", null, agora);
+        await unidade.SalvarAlteracoesAsync();
+        return agora;
     }
 
     private static readonly TimeSpan PrazoDaConferencia = TimeSpan.FromMinutes(10);

@@ -19,7 +19,8 @@ public sealed class EntregaDoArtefatoAppService(
     IAprovacoesDeAcaoAppService gateway,
     ICommitDeWorktree commits,
     OpcoesDaEntrega? opcoes = null,
-    IdentidadeDoProcessador? identidade = null) : IEntregaDoArtefatoAppService
+    IdentidadeDoProcessador? identidade = null,
+    Func<IntegracaoDeCodigo.IMutacoesDeCodigoAppService?>? mutacoes = null) : IEntregaDoArtefatoAppService
 {
     // As capacidades que a entrega usa, fixas no payload: mudar o que ela faz é mudar o hash.
     public static readonly IReadOnlyList<string> Capacidades = ["git.add", "git.commit"];
@@ -237,8 +238,14 @@ public sealed class EntregaDoArtefatoAppService(
         var anterior = UltimaEntrega(executadas, reserva);
         if (anterior is not null)
         {
-            var ledger = (await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken)).Where(a => a.Alvo == reserva.Alias);
+            var ledger = (await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken)).Where(a => a.Alvo == reserva.Alias).ToArray();
             var publicada = IntegracaoDeCodigo.CadeiaDePublicacao.De(ledger, reserva.Branch);
+            // O push desta entrega ficou sem resposta: só então o provedor é consultado, e só por leitura (AD-144).
+            if (publicada?.Head != anterior &&
+                IntegracaoDeCodigo.CadeiaDePublicacao.Incertas(ledger, reserva.Branch).FirstOrDefault(a =>
+                    PayloadDaAcao.Parametro(a.Payload, "commit") == anterior) is { } incerta &&
+                mutacoes?.Invoke() is { } leitor && await leitor.EfeitoConfirmadoAsync(incerta, cancellationToken) == true)
+                publicada = IntegracaoDeCodigo.CadeiaDePublicacao.De(ledger, reserva.Branch, new HashSet<Guid> { incerta.Id });
             if (publicada?.Head != anterior)
                 throw new InvalidOperationException($"A entrega anterior de {execucao.Codigo} ({anterior[..12]}) não é o head " +
                     $"publicado pelo D.A.N.T.E. na branch {reserva.Branch}; publique-a antes de entregar a revisão. Nada foi pedido.");

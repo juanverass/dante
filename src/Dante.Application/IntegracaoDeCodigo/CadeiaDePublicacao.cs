@@ -8,14 +8,15 @@ namespace Dante.Application.IntegracaoDeCodigo;
 // pessoa.
 public sealed record CadeiaDePublicacao(string Base, string Head, IReadOnlyList<string> Commits)
 {
-    // executadas: aprovações Executadas da execução, já filtradas pelo repositório (e pela Issue, quando houver). Nula se a
-    // branch não foi publicada; InvalidOperationException se o ledger não sustenta um último commit (publicações diferentes,
-    // bifurcação ou ciclo).
-    public static CadeiaDePublicacao? De(IEnumerable<AprovacaoDeAcao> executadas, string branch)
+    // ledger: aprovações da execução, já filtradas pelo repositório (e pela Issue, quando houver). Contam as Executadas e as
+    // Incertas com o efeito provado: as de confirmadas, que o provedor mostra no commit aprovado (AD-144), e as que outra ação
+    // provada já pressupõe (o avanço que partiu daquele commit, a PR aberta sobre ele). O registro Incerto não muda.
+    // Nula se a branch não foi publicada; InvalidOperationException se o ledger não sustenta um último commit (publicações
+    // diferentes, bifurcação ou ciclo).
+    public static CadeiaDePublicacao? De(IEnumerable<AprovacaoDeAcao> ledger, string branch, IReadOnlySet<Guid>? confirmadas = null)
     {
-        ArgumentNullException.ThrowIfNull(executadas);
-        var daBranch = executadas.Where(a => a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
-                                             PayloadDaAcao.Parametro(a.Payload, "branch") == branch).ToArray();
+        ArgumentNullException.ThrowIfNull(ledger);
+        var daBranch = Provadas(ledger.Where(a => PayloadDaAcao.Parametro(a.Payload, "branch") == branch).ToArray(), confirmadas);
         // Repetir a publicação no mesmo commit é JaAplicada (também Executada): várias, só se forem a mesma.
         var publicacoes = daBranch.Where(a => a.Acao == CatalogoDeAcoes.PublicarBranch.Nome)
             .Select(a => (Commit: PayloadDaAcao.Parametro(a.Payload, "commit"), Base: PayloadDaAcao.Parametro(a.Payload, "base")))
@@ -43,6 +44,29 @@ public sealed record CadeiaDePublicacao(string Base, string Head, IReadOnlyList<
             commits.Add(head);
         }
         throw new InvalidOperationException("O ledger tem um ciclo de avanços; nada foi pedido.");
+    }
+
+    // Publicações e avanços da branch que ficaram Incertos: o que pode precisar da leitura do provedor.
+    public static IReadOnlyList<AprovacaoDeAcao> Incertas(IEnumerable<AprovacaoDeAcao> ledger, string branch) =>
+        ledger.Where(a => Incerta(a) && PayloadDaAcao.Parametro(a.Payload, "branch") == branch).ToArray();
+
+    private static bool Incerta(AprovacaoDeAcao a) => a.Estado == EstadoDaAprovacaoDeAcao.Incerto &&
+        (a.Acao == CatalogoDeAcoes.PublicarBranch.Nome || a.Acao == CatalogoDeAcoes.AtualizarBranch.Nome);
+
+    private static IReadOnlyList<AprovacaoDeAcao> Provadas(IReadOnlyList<AprovacaoDeAcao> daBranch, IReadOnlySet<Guid>? confirmadas)
+    {
+        var provadas = daBranch.Where(a => a.Estado == EstadoDaAprovacaoDeAcao.Executada ||
+                                           Incerta(a) && confirmadas?.Contains(a.Id) == true).ToList();
+        while (true)
+        {
+            // O commit em que a branch remota estava quando a ação provada foi executada.
+            var pressupostos = provadas.Select(a => a.Acao == CatalogoDeAcoes.AtualizarBranch.Nome ? PayloadDaAcao.Parametro(a.Payload, "head")
+                : a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome ? PayloadDaAcao.Parametro(a.Payload, "commit") : null).ToHashSet();
+            var novas = daBranch.Where(a => Incerta(a) && !provadas.Contains(a) &&
+                                            PayloadDaAcao.Parametro(a.Payload, "commit") is { } commit && pressupostos.Contains(commit)).ToArray();
+            if (novas.Length == 0) return provadas;
+            provadas.AddRange(novas);
+        }
     }
 }
 

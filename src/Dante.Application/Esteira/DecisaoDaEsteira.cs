@@ -100,6 +100,11 @@ public static class DecisaoDaEsteira
                     : fatos.EsperaNaFila is { } espera ? $"na fila: {espera}" : "agentes trabalhando");
         foreach (var acao in AposAprovacao)
             if (Pendencia(fatos, acao) is { } pendencia) return pendencia;
+        // O avanço da branch da PR (#416) não é uma etapa da ordem, mas o CI e o encaminhamento leem o head dela: em execução ou
+        // incerto, nada segue antes de ele ser conferido. Nunca é pedido nem repetido aqui.
+        if (fatos.Acoes.TryGetValue(CatalogoDeAcoes.AtualizarBranch.Nome, out var avanco) &&
+            avanco.Estado is EstadoDaAprovacaoDeAcao.EmExecucao or EstadoDaAprovacaoDeAcao.Incerto &&
+            Pendencia(fatos, CatalogoDeAcoes.AtualizarBranch) is { } conferencia) return conferencia;
         if (fatos.CiAprovado is null) return new(TipoDePassoDaEsteira.ConferirCi, "PR aberta");
         if (fatos.CiAprovado == false) return Pessoa("o CI da PR falhou");
         return Pendencia(fatos, CatalogoDeAcoes.EncaminharParaRevisao) ??

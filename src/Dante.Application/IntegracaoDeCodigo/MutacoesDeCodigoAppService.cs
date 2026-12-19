@@ -341,26 +341,32 @@ public sealed class MutacoesDeCodigoAppService(
 
         var idDoRepositorio = Numero(repositorio.IdNoProvedor!.Value);
         var ledger = await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
-        var executadas = ledger.Where(a =>
-            a.Estado == EstadoDaAprovacaoDeAcao.Executada && a.Alvo == repositorio.Alias &&
+        var doPedido = ledger.Where(a => a.Alvo == repositorio.Alias &&
             PayloadDaAcao.Parametro(a.Payload, "repositorio_id") == idDoRepositorio &&
             PayloadDaAcao.Parametro(a.Payload, "issue") == Numero(issue) &&
             PayloadDaAcao.Parametro(a.Payload, "branch") == branch).ToArray();
-        var cadeia = CadeiaDePublicacao.De(executadas, branch) ??
+        var remoto = await provedor.ObterShaDaBranchAsync(repositorio, branch, cancellationToken);
+        // Um push sem resposta cujo commit a branch mostra agora aconteceu (AD-144), por mais que tenha demorado a aparecer.
+        var incertas = CadeiaDePublicacao.Incertas(doPedido, branch);
+        var cadeia = CadeiaDePublicacao.De(doPedido, branch,
+                incertas.Where(a => PayloadDaAcao.Parametro(a.Payload, "commit") == remoto).Select(a => a.Id).ToHashSet()) ??
             throw new InvalidOperationException($"A branch {branch} não foi publicada pelo D.A.N.T.E. na execução " +
                 $"{execucao.Codigo}; nada foi pedido.");
         // A PR consultada é a que o D.A.N.T.E. criou (não uma que já existia, nem outra aberta depois com o mesmo head), e a
         // criação foi sobre um commit da cadeia publicada.
-        if (!executadas.Any(a => ProvaDaAbertura.Comprova(a, pr.Numero, branch) &&
+        if (!doPedido.Any(a => ProvaDaAbertura.Comprova(a, pr.Numero, branch) &&
                                  cadeia.Commits.Contains(PayloadDaAcao.Parametro(a.Payload, "commit"))))
             throw new InvalidOperationException($"A PR #{pullRequest} não foi aberta pelo D.A.N.T.E. para a Issue #{issue} " +
                 $"na execução {execucao.Codigo}; nada foi pedido.");
         var baseDoCommit = cadeia.Base;
         var head = cadeia.Head;
+        // Um avanço deste head ainda sem efeito visível: o push pode ter acontecido, e nada é enviado por cima dele.
+        if (remoto == head && incertas.FirstOrDefault(a => PayloadDaAcao.Parametro(a.Payload, "head") == head) is { } incerta)
+            throw new InvalidOperationException($"O avanço da branch {branch} para " +
+                $"{PayloadDaAcao.Parametro(incerta.Payload, "commit")?[..12]} ficou incerto e ainda não aparece no GitHub; nada é reenviado.");
         // Commit de outra pessoa: o aviso vai ao dono também quando a mudança aparece só na remontagem da aprovação.
         if (pr.ShaDoHead != head)
             throw new RemontagemRecusadaComAvisoException(IntervencaoNaPr(pullRequest, branch, pr.ShaDoHead, head));
-        var remoto = await provedor.ObterShaDaBranchAsync(repositorio, branch, cancellationToken);
         if (remoto != head)
             throw new RemontagemRecusadaComAvisoException(IntervencaoNaPr(pullRequest, branch, remoto, head));
 

@@ -274,8 +274,9 @@ A Issue está aberta, em `status:in-progress` ou `status:review`.
   muda. Não força nada: sem `--force`, sem `+` no refspec, e o host confere antes que o head esperado é ancestral do commit,
   então a única troca possível é o avanço direto. A publicação de branch nova não leva a condição;
 - **resposta perdida**: o desfecho é a branch relida. Com o push aceito ou sem resposta, a releitura espera (1 s, 3 s, 6 s)
-  enquanto a branch mostra o head antigo; no commit aprovado é `Executada`; ainda no head esperado depois das releituras e
-  sem envio confirmado é sem efeito; o resto é `Incerto`. O push nunca é repetido. Só `[rejected]` e `[remote rejected]`
+  enquanto a branch mostra o head antigo; no commit aprovado é `Executada`; com a recusa confirmada é sem efeito; o
+  resto, inclusive o head antigo depois das releituras, é `Incerto`. O push nunca é repetido: a esteira confere a branch por até
+  10 min, como na publicação (AD-144), e o avanço confirmado entra na cadeia do ledger. Só `[rejected]` e `[remote rejected]`
   são recusa; outro `!` do `--porcelain` (como `[remote failure]`) é sem resposta.
 
 A **entrega incremental** prepara o commit: depois da primeira entrega, um artefato aprovado num gate mais recente gera outra

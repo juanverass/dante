@@ -195,16 +195,17 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
         Assert.Single(File.ReadAllLines(registro));
     }
 
+    // O head antigo depois de todas as releituras não prova que o push não aconteceu: Incerta, nunca Recusada.
     [Fact]
-    public async Task RespostaPerdidaSemEfeitoEhSemEfeitoConferidoOuIncertaSemReleitura()
+    public async Task RespostaPerdidaComHeadAntigoOuSemReleituraFicaIncerta()
     {
         var (git, c1) = Publicada();
         var c2 = git.Commitar(Branch, ("src/b.txt", "b"));
         var registro = Path.Combine(diretorio, "pushes.log");
-        Assert.Contains("não teve efeito", Recusa(await Adapter(git, GitQuePerdeAResposta(registro, aplicar: false))
-            .ExecutarAsync(Atualizacao(git, c1, c2))));
+        var semEfeitoVisivel = Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter(git, GitQuePerdeAResposta(registro, aplicar: false))
+            .ExecutarAsync(Atualizacao(git, c1, c2)));
+        Assert.Contains(c1, semEfeitoVisivel.EstadoObservado);
         Assert.Equal(c1, git.ShaRemoto(Branch));
-        // Sem resposta, a branch no head antigo ainda pode ser atraso do GitHub: só depois de todas as releituras é "sem efeito".
         Assert.Equal(MutacoesDeCodigoGitHub.EsperasDaReleitura, esperas);
         Assert.Single(File.ReadAllLines(registro));
 
@@ -214,6 +215,40 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
             .ExecutarAsync(Atualizacao(git, c1, c2)));
         Assert.Contains("não pôde ser relida", incerta.Mensagem);
         Assert.Equal(2, File.ReadAllLines(registro).Length);
+    }
+
+    // O push sem resposta foi aplicado, e o GitHub só mostra o commit depois de todas as releituras: Incerta, e a conferência
+    // por leitura confirma quando ele aparece, sem outro push.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CommitQueSoApareceDepoisDasReleiturasEhConfirmadoPorLeituraSemSegundoPush(bool semConfirmacaoDoRemoto)
+    {
+        var (git, c1) = Publicada();
+        var c2 = git.Commitar(Branch, ("src/b.txt", "b"));
+        var registro = Path.Combine(diretorio, "pushes.log");
+        // A leitura antes do push, todas as de depois dele e a primeira conferência.
+        github.RefsDefasadas[Branch] = (c1, 3 + MutacoesDeCodigoGitHub.EsperasDaReleitura.Length);
+        var adapter = Adapter(git, semConfirmacaoDoRemoto ? GitQuePerdeAConfirmacaoDoRemoto(registro) : GitQuePerdeAResposta(registro, aplicar: true));
+
+        Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await adapter.ExecutarAsync(Atualizacao(git, c1, c2)));
+        Assert.Equal(MutacoesDeCodigoGitHub.EsperasDaReleitura, esperas);
+        Assert.False(await adapter.EfeitoConfirmadoAsync(Atualizacao(git, c1, c2)));
+        Assert.True(await adapter.EfeitoConfirmadoAsync(Atualizacao(git, c1, c2)));
+        Assert.Single(File.ReadAllLines(registro));
+        Assert.Equal(c2, git.ShaRemoto(Branch));
+    }
+
+    // Contraprova: com a rejeição confirmada pelo remoto, o head antigo é a prova de que nada mudou.
+    [Fact]
+    public async Task RejeicaoConfirmadaComHeadAntigoEhRecusada()
+    {
+        var (git, c1) = Publicada();
+        var c2 = git.Commitar(Branch, ("src/b.txt", "b"));
+        ScriptExecutavelDeTeste.Criar(Path.Combine(git.Remoto, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n");
+        Assert.Contains("não teve efeito", Recusa(await Adapter(git).ExecutarAsync(Atualizacao(git, c1, c2))));
+        Assert.Equal(c1, git.ShaRemoto(Branch));
+        Assert.Empty(esperas);
     }
 
     // A resposta do push se perde e o GitHub ainda mostra o head antigo nas primeiras releituras: espera (limitada) e termina
@@ -443,6 +478,42 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
             Avanco(c1, new string('f', 40), git), Entrega(c2, c3)]);
         Assert.Contains("dois avanços", (await Assert.ThrowsAsync<InvalidOperationException>(() => bifurcado.SolicitarAsync())).Message);
         Assert.Null(bifurcado.Solicitacao);
+    }
+
+    // O avanço incerto cujo commit aparece no GitHub entra na cadeia: o próximo parte dele, e o commit do próprio D.A.N.T.E. não
+    // passa por commit de outra pessoa. O registro continua Incerto.
+    [Fact]
+    public async Task AvancoIncertoConfirmadoNoGitHubEntraNaCadeia()
+    {
+        var (git, c1) = Publicada();
+        var c2 = git.Commitar(Branch, ("src/b.txt", "b"));
+        git.Rodar(git.Checkout, "push", "-q", git.Remoto, $"{c2}:refs/heads/{Branch}");
+        github.Prs[0] = github.Prs[0] with { Head = c2 };
+        var c3 = git.Commitar(Branch, ("src/c.txt", "c"));
+        var seguinte = await Pedido(git, [Publicacao(c1, git), Abertura(c1), Entrega(c1, c2), Incerta(Avanco(c1, c2, git)),
+            Entrega(c2, c3)]).SolicitarAsync();
+        Assert.Equal((c2, c3), (seguinte["head"], seguinte["commit"]));
+
+        // O avanço executado a partir de c2 prova o incerto, e a PR aberta sobre c1 prova a publicação incerta, sem o GitHub em c1 ou c2.
+        git.Rodar(git.Checkout, "push", "-q", git.Remoto, $"{c3}:refs/heads/{Branch}");
+        github.Prs[0] = github.Prs[0] with { Head = c3 };
+        var c4 = git.Commitar(Branch, ("src/d.txt", "d"));
+        var depois = await Pedido(git, [Incerta(Publicacao(c1, git)), Abertura(c1), Entrega(c1, c2), Incerta(Avanco(c1, c2, git)),
+            Entrega(c2, c3), Avanco(c2, c3, git), Entrega(c3, c4)]).SolicitarAsync();
+        Assert.Equal((c3, c4), (depois["head"], depois["commit"]));
+    }
+
+    // Ainda sem aparecer, o push pode ter acontecido: nada é pedido de novo, nem como commit de outra pessoa.
+    [Fact]
+    public async Task AvancoIncertoSemEfeitoVisivelNaoEhReenviado()
+    {
+        var (git, c1) = Publicada();
+        var c2 = git.Commitar(Branch, ("src/b.txt", "b"));
+        var pedido = Pedido(git, [Publicacao(c1, git), Abertura(c1), Entrega(c1, c2), Incerta(Avanco(c1, c2, git))]);
+        var recusa = await Assert.ThrowsAsync<InvalidOperationException>(() => pedido.SolicitarAsync());
+        Assert.Contains("ficou incerto e ainda não aparece", recusa.Message);
+        Assert.Null(pedido.Solicitacao);
+        Assert.Empty(github.Escritas);
     }
 
     [Theory]
@@ -744,8 +815,19 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
             ["repositorio_id"] = "42"
         });
 
+    // A mesma ação, com o efeito desconhecido.
+    private static Func<Execucao, AprovacaoDeAcao> Incerta(Func<Execucao, AprovacaoDeAcao> acao) => e =>
+    {
+        var modelo = acao(e);
+        return Encerrada(e, CatalogoDeAcoes.Obter(modelo.Acao)!, JsonSerializer.Deserialize<Dictionary<string, string>>(
+            JsonDocument.Parse(modelo.Payload).RootElement.GetProperty("parametros").GetRawText())!, null);
+    };
+
     private static AprovacaoDeAcao Executada(Execucao execucao, DefinicaoDeAcao acao, Dictionary<string, string> parametros,
-        string resultado = "ok")
+        string resultado = "ok") => Encerrada(execucao, acao, parametros, resultado);
+
+    private static AprovacaoDeAcao Encerrada(Execucao execucao, DefinicaoDeAcao acao, Dictionary<string, string> parametros,
+        string? resultado)
     {
         var agora = DateTimeOffset.UtcNow;
         var capacidades = acao == CatalogoDeAcoes.EntregarArtefatoDoRoteiro
@@ -756,7 +838,8 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
         var aprovacao = AprovacaoDeAcao.Solicitar(payload, execucao, execucao, null, agora);
         aprovacao.Aprovar(Canal, Dono, aprovacao.Hash, agora);
         aprovacao.IniciarExecucao(payload, agora);
-        aprovacao.Concluir(resultado, agora);
+        if (resultado is null) aprovacao.MarcarIncerta("Push sem resposta.", null, agora);
+        else aprovacao.Concluir(resultado, agora);
         return aprovacao;
     }
 

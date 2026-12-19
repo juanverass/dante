@@ -494,11 +494,12 @@ internal sealed class MutacoesDeCodigoGitHub(
                 ? new DesfechoDaMutacaoDeCodigo.JaAplicada($"Branch {atualizacao.Branch} já estava em {atualizacao.Commit[..12]}.")
                 : new DesfechoDaMutacaoDeCodigo.Aplicada($"Branch {atualizacao.Branch} avançada de {atualizacao.Head[..12]} para " +
                                                          $"{atualizacao.Commit[..12]}, sem --force.");
-        if (depois == atualizacao.Head && resultado.Situacao != SituacaoDoPush.Enviado)
-            return Recusada($"O push não teve efeito, conferido na releitura ({resultado.Detalhe ?? resultado.Situacao.ToString()}).");
-        // Rejeitado sem --force: outra escrita mudou a branch antes; a nossa não teve efeito.
+        // Só a rejeição confirmada prova que o push não teve efeito. Sem ela, o head antigo depois das releituras ainda pode ser
+        // atraso do GitHub: fica Incerta, e EfeitoConfirmadoAsync confere depois, sem outro push.
         if (resultado.Situacao == SituacaoDoPush.Rejeitado)
-            return Recusada(OutroCommit(atualizacao, depois) + $" O GitHub rejeitou o push ({resultado.Detalhe}).");
+            return Recusada(depois == atualizacao.Head
+                ? $"O push não teve efeito: o GitHub o rejeitou ({resultado.Detalhe})."
+                : OutroCommit(atualizacao, depois) + $" O GitHub rejeitou o push ({resultado.Detalhe}).");
         return new DesfechoDaMutacaoDeCodigo.Incerta("A branch da PR não ficou no commit aprovado.",
             $"Branch remota {atualizacao.Branch}: {depois ?? "ausente"}; push: {resultado.Situacao}.");
     }

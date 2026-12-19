@@ -119,6 +119,37 @@ public sealed class EntregaIncrementalTests
         Assert.Null(cenario.Solicitacao);
     }
 
+    // O push da entrega anterior ficou sem resposta: com o commit no GitHub, ela conta como publicada, e a próxima vai sobre ela.
+    // Sem confirmação (ausente ou ilegível), nada é pedido.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task EntregaSobreAvancoIncertoSoComOEfeitoConfirmadoNoProvedor(bool? confirmado)
+    {
+        var cenario = new Cenario { EfeitoNoProvedor = confirmado };
+        var segundo = new string('3', 40);
+        cenario.Ledger.Add(cenario.Entrega(Primeiro, segundo, HashRevisado, cenario.GateRevisado));
+        var incerto = cenario.Avanco(Primeiro, segundo, incerto: true);
+        cenario.Ledger.Add(incerto);
+        cenario.AprovarGate(HashPrimeiro);
+        cenario.Artefato = new ArtefatoDaWorktreeDto(segundo, HashPrimeiro, false);
+
+        if (confirmado == true)
+        {
+            Assert.Equal(ResultadoDaSolicitacaoDeEntrega.Solicitada, (await cenario.SolicitarAsync()).Resultado);
+            Assert.Equal(segundo, JsonSerializer.Deserialize<Dictionary<string, string>>(cenario.Solicitacao!.ParametrosJson)!["base"]);
+        }
+        else
+        {
+            var recusa = await Assert.ThrowsAsync<InvalidOperationException>(() => cenario.SolicitarAsync());
+            Assert.Contains("não é o head publicado pelo D.A.N.T.E.", recusa.Message);
+            Assert.Null(cenario.Solicitacao);
+        }
+        Assert.Equal([incerto.Id], cenario.Conferidas);
+        Assert.Equal(EstadoDaAprovacaoDeAcao.Incerto, incerto.Estado);
+    }
+
     // Um ledger, uma worktree e um Git de commit simulados, com a primeira entrega executada e publicada e o gate revisado
     // aprovado depois dela.
     private sealed class Cenario
@@ -170,6 +201,9 @@ public sealed class EntregaIncrementalTests
         // A aprovação que o serviço devolveu pelo gateway (a entrega já feita, na repetição).
         public Guid? Obtida { get; private set; }
         public CommitDoArtefatoDto? Commitado { get; private set; }
+        // O que o provedor responde sobre um push incerto, e quais foram consultados.
+        public bool? EfeitoNoProvedor { get; init; }
+        public List<Guid> Conferidas { get; } = [];
         public string NovoCommit { get; } = new('4', 40);
         public EntregaDoArtefatoAppService Servico { get; }
 
@@ -204,7 +238,7 @@ public sealed class EntregaIncrementalTests
         }
 
         // O avanço executado da branch da PR, do head publicado ao commit da entrega seguinte.
-        public AprovacaoDeAcao Avanco(string head, string commit)
+        public AprovacaoDeAcao Avanco(string head, string commit, bool incerto = false)
         {
             var aprovacao = Aprovada(CatalogoDeAcoes.AtualizarBranch, null, MutacoesDeCodigoAppService.Capacidades(CatalogoDeAcoes.AtualizarBranch),
                 new Dictionary<string, string>
@@ -214,7 +248,8 @@ public sealed class EntregaIncrementalTests
                     ["repositorio_id"] = "42"
                 });
             aprovacao.IniciarExecucao(payloads[aprovacao.Id], agora);
-            aprovacao.Concluir($"Branch {Branch} avançada de {head[..12]} para {commit[..12]}, sem --force.", agora);
+            if (incerto) aprovacao.MarcarIncerta("Push sem resposta.", null, agora);
+            else aprovacao.Concluir($"Branch {Branch} avançada de {head[..12]} para {commit[..12]}, sem --force.", agora);
             return aprovacao;
         }
 
@@ -301,8 +336,14 @@ public sealed class EntregaIncrementalTests
                         throw new NotSupportedException(m.Name);
                 }
             });
+            var mutacoes = Falso<IMutacoesDeCodigoAppService>.Criar((m, a) =>
+            {
+                if (m.Name != nameof(IMutacoesDeCodigoAppService.EfeitoConfirmadoAsync)) throw new NotSupportedException(m.Name);
+                Conferidas.Add(((AprovacaoDeAcao)a[0]!).Id);
+                return Task.FromResult(EfeitoNoProvedor);
+            });
             return new EntregaDoArtefatoAppService(fila.Servico, execucoes.Servico, pedidos.Servico, reservas.Servico,
-                aprovacoes.Servico, gateway.Servico, commits.Servico, new OpcoesDaEntrega(Autor));
+                aprovacoes.Servico, gateway.Servico, commits.Servico, new OpcoesDaEntrega(Autor), mutacoes: () => mutacoes.Servico);
         }
 
         private async Task<ExecucaoDeAcaoDto> ExecutarAsync(AprovacaoDeAcao aprovacao, ExecucaoDaAcaoProtegida execucaoDaAcao)
