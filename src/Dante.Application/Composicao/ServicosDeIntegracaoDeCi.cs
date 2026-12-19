@@ -11,5 +11,8 @@ internal static class ServicosDeIntegracaoDeCi
     {
         services.TryAddScoped<Dante.Application.IntegracaoDeCi.IAcompanhamentoDeCiAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.IntegracaoDeCi.AcompanhamentoDeCiAppService>(provider));
+        services.TryAddSingleton<Dante.Application.IntegracaoDeCi.HistoricoDeDiagnosticosDeCi>();
+        services.TryAddScoped<Dante.Application.IntegracaoDeCi.IDiagnosticoDeCiAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.IntegracaoDeCi.DiagnosticoDeCiAppService>(provider));
     }
 }
