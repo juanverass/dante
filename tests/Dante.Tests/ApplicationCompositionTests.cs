@@ -101,7 +101,9 @@ public sealed class ApplicationCompositionTests
     {
         var services = new ServiceCollection().AddApplication();
         Type[] singletons = [typeof(Dante.Application.Mapeamento.IMapsterTypeAdapter), typeof(PoliticaDeSensibilidade),
-            typeof(Dante.Application.Execucoes.CanalDeCancelamento), typeof(Dante.Application.Agentes.ConfinamentoDeEscrita)];
+            typeof(Dante.Application.Execucoes.CanalDeCancelamento), typeof(Dante.Application.Agentes.ConfinamentoDeEscrita),
+            // Memória curta entre perguntas, sem nada de escopo dentro (#239).
+            typeof(Dante.Application.IntegracaoDeCi.HistoricoDeDiagnosticosDeCi)];
         Assert.All(services, s => Assert.Equal(singletons.Contains(s.ServiceType) ? ServiceLifetime.Singleton : ServiceLifetime.Scoped, s.Lifetime));
 
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });

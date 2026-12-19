@@ -51,6 +51,10 @@ public interface IMutacoesDeCodigoAppService
     // Nulo se não deu para ler.
     Task<bool?> EfeitoConfirmadoAsync(AprovacaoDeAcao aprovacao, CancellationToken cancellationToken = default);
 
-    // Por que o trabalho de uma Issue já reivindicada não pode continuar agora (fechada, outro status); nulo se pode. Só lê.
-    Task<string?> ImpedimentoDaIssueAsync(string alias, int issue, CancellationToken cancellationToken = default);
+    // Por que o trabalho de uma Issue já reivindicada não pode continuar agora (fechada, outro status), nulo se pode, e as labels da
+    // mesma leitura, para a prioridade da retomada (#464). NaoEncontrada: o provedor respondeu 404 para a Issue (apagada ou
+    // transferida). Só lê.
+    Task<IssueReivindicadaDto> ConferirIssueReivindicadaAsync(string alias, int issue, CancellationToken cancellationToken = default);
 }
+
+public sealed record IssueReivindicadaDto(string? Impedimento, IReadOnlyList<string> Labels, bool NaoEncontrada = false);

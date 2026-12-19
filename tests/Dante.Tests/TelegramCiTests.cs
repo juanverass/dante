@@ -42,6 +42,19 @@ public sealed class TelegramCiTests
     }
 
     [Theory]
+    [InlineData("/ci diagnostico 12", null)]
+    [InlineData("/ci diagnóstico @app 12", "@app")]
+    [InlineData("por que o CI do PR 12 falhou?", null)]
+    [InlineData("Por que o CI do PR #12 do @app quebrou?", "@app")]
+    public void PedidoDeDiagnosticoEReconhecido(string texto, string? alias) =>
+        Assert.Equal(new TelegramCi.Pedido(12, alias, true), TelegramCi.Interpretar(texto));
+
+    [Theory]
+    [InlineData("por que o CI do PR 12 falhou? corrija")]
+    [InlineData("por que o PR 12 falhou?")]
+    public void PerguntaForaDaGramaticaDoDiagnosticoSegueParaAConversa(string texto) => Assert.Null(TelegramCi.Interpretar(texto));
+
+    [Theory]
     [InlineData("/ci")]
     [InlineData("/ci @app")]
     [InlineData("/ci abc")]
@@ -431,6 +444,9 @@ public sealed class TelegramCiTests
             });
 
         public Task<ExecucaoDeCiDto> ObterExecucaoAsync(IdentidadeDaExecucaoDeCi execucao,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<string>?> ObterAnotacoesDoJobAsync(IdentidadeDoJobDeCi job,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task<LogDeJobDeCiDto> ObterLogDoJobAsync(IdentidadeDoJobDeCi job, int limiteEmBytes,

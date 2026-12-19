@@ -104,8 +104,10 @@ Um arquivo por repositório, `<alias sem @>.json`, no diretório das políticas 
 }
 ```
 
-- `status:ready` e `esteira:autorizada` são sempre exigidas e `type:epic` é sempre bloqueante. A política só
-  **acrescenta** labels; outra `status:*` não pode ser exigida.
+- `status:ready` é sempre exigida e `type:epic` é sempre bloqueante. A política só **acrescenta** labels; outra
+  `status:*` não pode ser exigida.
+- `esteira:autorizada` é opcional (AD-154). Com ela na lista, cada Issue precisa das duas labels; sem ela, `status:ready` basta, que é
+  o que a operação permanente espera. Para deixar uma Issue pronta fora da fila, use uma label sua em `labelsBloqueantes`.
 - `autorizadores` são **IDs numéricos** de contas humanas (`gh api users/<login> --jq .id`), nunca logins, que podem
   ser renomeados.
 - O hash é o SHA-256 dos bytes lidos. Versão e hash vão em toda seleção e na identidade de cada candidata.
@@ -132,7 +134,7 @@ Um arquivo por repositório, `<alias sem @>.json`, no diretório das políticas 
    - a Issue precisa continuar aberta e com o mesmo ID;
    - as labels precisam conter todas as exigidas, nenhuma bloqueante e **exatamente uma** `status:*`;
    - as dependências precisam ter sido declaradas pela gramática fechada abaixo;
-   - no histórico de labels **completo**, a última aplicação de `status:ready` e a de `esteira:autorizada` têm de ser de
+   - no histórico de labels **completo**, a última aplicação de `status:ready`, e a de `esteira:autorizada` quando exigida, têm de ser de
      um autorizador da política, numa conta do tipo usuário (App, bot, organização e conta apagada não contam), **sem
      GitHub App delegada** (#371, AD-91): `performed_via_github_app` nulo. Uma App agindo em nome do autorizador
      (`AutorizacaoDelegadaPorApp`) ou um evento sem esse campo (`ProvenienciaDaAutorizacaoIndeterminada`) não

@@ -18,6 +18,10 @@ internal sealed class ModuloDaEsteira : IModuloDaSupervisao
             Habilitada = c.Servicos.GetService<OpcoesDaEsteira>()?.Habilitada ?? false,
             Projetos = c.Servicos.GetService<EsteiraContinua>()?.Selecoes ?? [],
             Contas = c.Servicos.GetService<ControleDeContas>()?.Situacao() ?? [],
+            SessoesPorProjeto = (c.Servicos.GetService<EsteiraContinua>()?.Selecoes ?? []).Select(s => new
+            {
+                s.Alias, Ativas = c.Servicos.GetService<SessoesPorProjeto>()?.Ativas(s.Alias) ?? 0
+            }).ToArray(),
             Autorizacoes = (await ModuloDeAutorizacoes.Autorizacoes(c.Servicos).ListarAsync(c.Dono, t)).Where(a => a.Estado is
                 EstadoDaAutorizacaoPrevia.Ativa or EstadoDaAutorizacaoPrevia.Pausada).ToArray()
         })),

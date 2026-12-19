@@ -39,6 +39,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.RevisarAsync("requer_correcoes", "falta d");
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
         Assert.Empty(e.GitHub.Prs);
+        // O motivo conta as rodadas feitas, não o limite do grupo (#487).
+        Assert.Contains("Limite de 2 rodada(s)", (await e.IssuesAsync(autorizacao)).Single().Motivo);
 
         // Outra instância da esteira conta pelo ledger: com limite 2, resta uma.
         e.Limites = new(RodadasAdicionais: 2);

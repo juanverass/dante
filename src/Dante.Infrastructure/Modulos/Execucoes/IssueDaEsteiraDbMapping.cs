@@ -13,11 +13,12 @@ public sealed class IssueDaEsteiraDbMapping : EntidadeConfiguration<IssueDaEstei
     {
         base.Configure(b);
         b.ToTable("issues_da_esteira", t => t.HasCheckConstraint("ck_issues_da_esteira_estado",
-            $"issue > 0 AND estado BETWEEN 0 AND {(int)EstadoDaIssueDaEsteira.Encerrada} AND (pull_request IS NULL OR pull_request > 0)"));
+            $"issue > 0 AND estado BETWEEN 0 AND {(int)EstadoDaIssueDaEsteira.Encerrada} AND (pull_request IS NULL OR pull_request > 0) AND tentativa > 0"));
         b.Property(x => x.IdAutorizacao).HasColumnName("id_autorizacao");
         b.Property(x => x.IdExecucao).HasColumnName("id_execucao");
         b.Property(x => x.Alias).HasColumnName("alias").HasMaxLength(ReservaDeWorktree.TamanhoMaximoDoAlias);
         b.Property(x => x.Issue).HasColumnName("issue");
+        b.Property(x => x.Tentativa).HasColumnName("tentativa").HasDefaultValue(1);
         b.Property(x => x.Estado).HasColumnName("estado");
         b.Property(x => x.Motivo).HasColumnName("motivo").HasMaxLength(Execucao.TamanhoMaximoDoTexto);
         b.Property(x => x.PullRequest).HasColumnName("pull_request");
@@ -26,7 +27,7 @@ public sealed class IssueDaEsteiraDbMapping : EntidadeConfiguration<IssueDaEstei
         b.HasOne<AutorizacaoPrevia>().WithMany().HasForeignKey(x => x.IdAutorizacao).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Execucao>().WithMany().HasForeignKey(x => x.IdExecucao).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => x.IdExecucao).IsUnique();
-        b.HasIndex(x => new { x.IdAutorizacao, x.Issue }).IsUnique();
+        b.HasIndex(x => new { x.IdAutorizacao, x.Issue, x.Tentativa }).IsUnique();
         // Uma Issue nunca tem duas execuções da esteira em curso, nem sob autorizações diferentes.
         b.HasIndex(x => new { x.Alias, x.Issue }).IsUnique()
             .HasFilter($"estado IN ({(int)EstadoDaIssueDaEsteira.EmAndamento}, {(int)EstadoDaIssueDaEsteira.AguardandoPessoa})")

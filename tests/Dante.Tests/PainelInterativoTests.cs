@@ -70,28 +70,28 @@ public sealed class PainelInterativoTests
     {
         var worker = new WorkerFalso();
         worker.Responder("projetos", new[] { new { alias = "@app", validacao = true } });
-        worker.Responder("autorizacao-propor", new { id = "1f0c9a52-0000-4000-8000-000000000002", hash = Hash, alias = "@app" });
+        worker.Responder("operacao-propor", new { id = "1f0c9a52-0000-4000-8000-000000000002", hash = Hash, alias = "@app" });
         worker.Responder("autorizacao-confirmar", new { });
         var terminal = new TerminalFalso();
         var painel = new PainelInterativo(worker.EnviarAsync, terminal);
         await painel.TratarAsync(Tecla('1'), default);
         Assert.Contains("pronto para autorizar", painel.Estado.Atual!.Colunas);
 
-        foreach (var r in new[] { "eng", "2", "5", "7", "todas", "nao" }) terminal.Respostas.Enqueue(r);
+        foreach (var r in new[] { "eng", "4", "2", "todas", "nao" }) terminal.Respostas.Enqueue(r);
         await painel.TratarAsync(Tecla('a'), default);
-        Assert.Equal(["autorizacao-propor", "@app", "eng", "2", "5", "7", "todas"], worker.Comandos.Last(c => c[0] == "autorizacao-propor"));
+        Assert.Equal(["operacao-propor", "@app", "eng", "4", "2", "todas"], worker.Comandos.Last(c => c[0] == "operacao-propor"));
         Assert.Contains(Hash, Assert.Single(terminal.Textos));
         Assert.DoesNotContain(worker.Comandos, c => c[0] == "autorizacao-confirmar");
 
-        foreach (var r in new[] { "eng", "2", "5", "7", "todas", Hash[..12] }) terminal.Respostas.Enqueue(r);
+        foreach (var r in new[] { "eng", "4", "2", "todas", Hash[..12] }) terminal.Respostas.Enqueue(r);
         await painel.TratarAsync(Tecla('a'), default);
         Assert.Equal(Hash, worker.Comandos.Last(c => c[0] == "autorizacao-confirmar")[2]);
         // Desistir no meio não envia nada.
-        var antes = worker.Comandos.Count(c => c[0] == "autorizacao-propor");
+        var antes = worker.Comandos.Count(c => c[0] == "operacao-propor");
         terminal.Respostas.Enqueue("eng");
         terminal.Respostas.Enqueue(null);
         await painel.TratarAsync(Tecla('a'), default);
-        Assert.Equal(antes, worker.Comandos.Count(c => c[0] == "autorizacao-propor"));
+        Assert.Equal(antes, worker.Comandos.Count(c => c[0] == "operacao-propor"));
     }
 
     [Fact]

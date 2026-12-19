@@ -158,17 +158,23 @@ public sealed class MutacoesDeCodigoAppService(
         return await mutacoes.EfeitoConfirmadoAsync(ComandosDaAprovacao.Montar(aprovacao, repositorio), cancellationToken);
     }
 
-    public async Task<string?> ImpedimentoDaIssueAsync(string alias, int issue, CancellationToken cancellationToken = default)
+    public async Task<IssueReivindicadaDto> ConferirIssueReivindicadaAsync(string alias, int issue,
+        CancellationToken cancellationToken = default)
     {
         var (repositorio, _) = await RepositorioAsync(alias, cancellationToken);
         try
         {
-            await IssueReivindicadaAsync(repositorio, issue, cancellationToken);
-            return null;
+            return new(null, (await IssueReivindicadaAsync(repositorio, issue, cancellationToken)).Labels);
         }
         catch (InvalidOperationException recusa)
         {
-            return recusa.Message;
+            return new(recusa.Message, []);
+        }
+        catch (FalhaNoProvedorDeCodigoException falha) when (falha.Motivo == MotivoDaFalhaDeCodigo.NaoEncontrado)
+        {
+            // O repositório já foi confirmado acima: a ausência é da Issue (apagada ou transferida), fato sobre ela só. Recusa de
+            // acesso, limite ou repositório continua escapando e interrompe a volta.
+            return new($"A Issue #{issue} não existe mais neste repositório (apagada ou transferida).", [], NaoEncontrada: true);
         }
     }
 

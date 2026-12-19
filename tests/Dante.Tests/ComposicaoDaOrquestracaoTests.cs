@@ -71,6 +71,12 @@ public sealed class ComposicaoDaOrquestracaoTests
         Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RodadasAdicionais", "11")));
         Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RetomadasDeEscrita", "6")));
         Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RetomadasDeEscrita", "-1")));
+        // Espera máxima da retomada (#464): 6 horas sem escolha do host.
+        Assert.Equal(TimeSpan.FromHours(6),
+            ligada.BuildServiceProvider().GetRequiredService<Dante.Application.Esteira.OpcoesDaOrdemDaEsteira>().EsperaMaxima);
+        Assert.Equal(TimeSpan.FromMinutes(90), Compor(("Orquestracao:Esteira:EsperaMaximaDaRetomadaMinutos", "90")).BuildServiceProvider()
+            .GetRequiredService<Dante.Application.Esteira.OpcoesDaOrdemDaEsteira>().EsperaMaxima);
+        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:EsperaMaximaDaRetomadaMinutos", "0")));
         Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddWorker(new ConfigurationBuilder()
             .AddInMemoryCollection([KeyValuePair.Create<string, string?>("Orquestracao:Esteira:Habilitada", "true")]).Build()));
     }
@@ -223,7 +229,7 @@ public sealed class ComposicaoDaOrquestracaoTests
         using var ledger = new OrquestracaoDbContext(OrquestracaoDbContextFactory.Opcoes(BancoFicticio));
         // Ledger (AD-66), fila (AD-67), cadastro de agentes (AD-68), grupos (AD-69) e reservas de worktree (AD-71) no
         // mesmo schema e histórico.
-        Assert.Equal(["Agente", "AprovacaoDeAcao", "AtivacaoDeVersaoDoGrupo", "AutorizacaoPrevia", "CheckpointDeContinuidade", "ContinuidadeDaExecucao", "CoordenacaoDaExecucao", "Delegacao", "DependenciaDeEtapa", "EtapaDaExecucao", "EventoDeOrquestracao",
+        Assert.Equal(["Agente", "AprovacaoDeAcao", "AtivacaoDeVersaoDoGrupo", "AutorizacaoPrevia", "CheckpointDeContinuidade", "ContinuidadeDaExecucao", "CoordenacaoDaExecucao", "Delegacao", "DependenciaDeEtapa", "EtapaDaExecucao", "EventoDaAutorizacao", "EventoDeOrquestracao",
             "Execucao", "GrupoDeAgentes", "IssueDaEsteira", "ParticipanteDaExecucao", "ParticipanteDaVersaoDoGrupo", "PedidoDeAprovacao",
             "PlanoDaCoordenacao", "ReservaDeWorktree", "RoteiroDaExecucao", "SessaoDeAgente", "SinteseDaCoordenacao", "TrabalhoDaFila", "VereditoRegistrado", "VersaoDoAgente", "VersaoDoGrupo"], ledger.Model.GetEntityTypes().Select(e => e.ClrType.Name).Order());
         Assert.All(ledger.Model.GetEntityTypes(), e =>

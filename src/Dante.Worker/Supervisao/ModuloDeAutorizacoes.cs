@@ -15,6 +15,13 @@ internal sealed class ModuloDeAutorizacoes : IModuloDaSupervisao
         // A lista de Issues é opcional: seis ou sete argumentos.
         new("autorizacao-propor", TipoDeComandoDaSupervisao.Alteracao, 6, 7, ProporAsync),
         Alteracao("autorizacao-substituir", 7, SubstituirAsync),
+        // Operação permanente (AD-154): configurada uma vez por projeto, confirmada por autorizacao-confirmar.
+        Alteracao("operacao-propor", 5, async (c, t) => Ok(await Autorizacoes(c.Servicos).ProporOperacaoAsync(c.Dono,
+            new NovaOperacaoDto(Alias(c.Argumentos[0]), Lista(c.Argumentos[1]), Acoes(c.Argumentos[4]), Numero(c.Argumentos[2]),
+                Numero(c.Argumentos[3])), t))),
+        Alteracao("operacao-capacidade", 3, async (c, t) =>
+            Autorizacao(await Autorizacoes(c.Servicos).AlterarCapacidadeAsync(c.Dono, Id(c.Argumentos[0]), Numero(c.Argumentos[1]),
+                Numero(c.Argumentos[2]), t))),
         Alteracao("autorizacao-confirmar", 2, async (c, t) =>
             Autorizacao(await Autorizacoes(c.Servicos).ConfirmarAsync(c.Dono, Id(c.Argumentos[0]), Hash(c.Argumentos[1]), t))),
         Alteracao("autorizacao-pausar", 1, async (c, t) =>
@@ -48,8 +55,10 @@ internal sealed class ModuloDeAutorizacoes : IModuloDaSupervisao
     }
 
     private static NovaAutorizacaoPreviaDto Nova(string alias, string grupos, string paralelismo, string maximo, string dias, string acoes,
-        int[]? issues) => new(alias, Lista(grupos), acoes == "todas" ? AutorizacaoPrevia.AcoesAutorizaveis : Lista(acoes), Numero(paralelismo),
+        int[]? issues) => new(alias, Lista(grupos), Acoes(acoes), Numero(paralelismo),
             Numero(maximo), TimeSpan.FromDays(Numero(dias)), issues);
+
+    private static IReadOnlyList<string> Acoes(string acoes) => acoes == "todas" ? AutorizacaoPrevia.AcoesAutorizaveis : Lista(acoes);
 
     internal static IAutorizacoesPreviasAppService Autorizacoes(IServiceProvider servicos) =>
         servicos.GetRequiredService<IAutorizacoesPreviasAppService>();
