@@ -35,7 +35,8 @@ public sealed class ExecutorDeRoteirosDaFila(
     ConfinamentoDeEscrita? confinamento = null,
     Func<PoliticaDeContinuidade, TimeSpan>? intervaloDoMonitoramento = null,
     ControleDeContas? contas = null,
-    IValidacaoDoArtefato? validacao = null) : IExecutorDeEtapa
+    IValidacaoDoArtefato? validacao = null,
+    IEspacoDoHost? espaco = null) : IExecutorDeEtapa
 {
     // Continuidade por cota (#344): intervalo de leitura da cota do ativo durante um passo de escrita. O padrão é o da
     // política versionada; os testes o encurtam.
@@ -49,6 +50,9 @@ public sealed class ExecutorDeRoteirosDaFila(
     // Diff entregue ao revisor no prompt (o hash cobre o diff inteiro; o revisor lê o restante na worktree).
     public const int LimiteDoDiffNoPrompt = 60_000;
     public static readonly TimeSpan PrazoDoTurno = TimeSpan.FromMinutes(60);
+
+    private static readonly TimeSpan EsperaPorEspaco = TimeSpan.FromMinutes(1);
+    internal const string EsperandoValidacao = "Esperando o host conseguir compilar e testar o resultado";
 
     // Correções pelo próprio implementador quando build ou testes falham (#369, AD-98), antes de chamar o revisor.
     public const int CorrecoesPelaValidacao = 2;
@@ -164,6 +168,9 @@ public sealed class ExecutorDeRoteirosDaFila(
             return;
         }
         var participante = roteiro.Participantes.Single(p => p.Papel == passo.Papel);
+        // O host antes da conta (#469, AD-148): sem disco nada começa, e o revisor só é chamado com o resultado da validação.
+        if (espaco?.Falta() is { } falta) throw new AmbienteIndisponivelException(falta, DateTimeOffset.UtcNow + EsperaPorEspaco);
+        if (passo.Passo == TipoDePassoDoRoteiro.Revisar) await ExigirValidacaoAsync(alvo, controle, roteiro, cancellationToken);
         // Conta do provider (#369, AD-96): a vaga fica ocupada até o fim do passo. Sem vaga, cota ou credencial,
         // ContaIndisponivelException, e o processador devolve o trabalho sem contar tentativa. Com continuidade, quem lê a
         // cota e decide é ela, logo abaixo.
@@ -433,7 +440,45 @@ public sealed class ExecutorDeRoteirosDaFila(
         await using var escopo = escopos.CreateAsyncScope();
         return (await escopo.ServiceProvider.GetRequiredService<IReservasDeWorktreeAppService>()
             .ListarDaExecucaoAsync(alvo.IdExecucao, cancellationToken)).Any(w => w.Estado is
-            EstadoDaReservaDeWorktree.Reservada or EstadoDaReservaDeWorktree.Pronta or EstadoDaReservaDeWorktree.AguardandoDecisao);
+            // Só reservada, a criação não terminou (#469): PrepararWorktreeAsync reusa a reserva e cria ou adota o diretório.
+            EstadoDaReservaDeWorktree.Pronta or EstadoDaReservaDeWorktree.AguardandoDecisao);
+    }
+
+    // A validação que não pôde rodar depois da escrita roda aqui, antes de ocupar a vaga do revisor (#469, AD-148). Enquanto o host não
+    // a conclui, o passo volta à fila com espera crescente. Reprovada ou aprovada, a revisão segue como sempre.
+    private async Task ExigirValidacaoAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, RoteiroDaExecucaoDto roteiro,
+        CancellationToken cancellationToken)
+    {
+        if (validacao?.Configurada(roteiro.AliasDoRepositorio) != true) return;
+        await using var escopo = escopos.CreateAsyncScope();
+        var roteiros = escopo.ServiceProvider.GetRequiredService<IRoteirosAppService>();
+        var principal = (await escopo.ServiceProvider.GetRequiredService<IReservasDeWorktreeAppService>()
+            .ListarDaExecucaoAsync(alvo.IdExecucao, cancellationToken)).SingleOrDefault(w => w.Principal &&
+            w.Estado is EstadoDaReservaDeWorktree.Pronta or EstadoDaReservaDeWorktree.AguardandoDecisao);
+        if (principal is null) return;
+        AlteracoesDaWorktreeDto artefato;
+        try
+        {
+            artefato = await gerenciador!.ResumirAlteracoesAsync(principal.Planejada, 0, cancellationToken);
+        }
+        catch (WorktreeInvalidaException)
+        {
+            // A revisão recusa a worktree com o motivo.
+            return;
+        }
+        if (artefato.Vazias ||
+            (await roteiros.ObterValidacaoAsync(alvo.IdExecucao, artefato.Hash, cancellationToken))?.Situacao is
+                SituacaoDaValidacao.Aprovada or SituacaoDaValidacao.Reprovada) return;
+        var (tentativas, proxima) = await roteiros.ObterEsperaDaValidacaoAsync(alvo.IdExecucao, artefato.Hash, cancellationToken);
+        if (proxima is { } quando && quando > DateTimeOffset.UtcNow) throw new AmbienteIndisponivelException(EsperandoValidacao, quando);
+        var validado = await validacao.ValidarAsync(principal.Planejada, artefato.Hash, cancellationToken);
+        if (validado.Situacao == SituacaoDaValidacao.NaoConfigurada) return;
+        await controle.RegistrarValidacaoAsync(validado, tentativas + 1, cancellationToken);
+        logger.LogInformation("Validação de {Execucao}: {Situacao}, etapa {Etapa}, antes da revisão, {Segundos}s.", roteiro.Codigo,
+            validado.Situacao, validado.Etapa, (int)validado.Duracao.TotalSeconds);
+        if (validado.Situacao == SituacaoDaValidacao.Indisponivel)
+            throw new AmbienteIndisponivelException($"{EsperandoValidacao}: {validado.Motivo}",
+                DateTimeOffset.UtcNow + RoteirosAppService.EsperaDaValidacao(tentativas + 1));
     }
 
     // Revisar: diff e hash da worktree, sessão Codex somente leitura com o dante_coordenacao no escopo, veredito.
@@ -660,6 +705,8 @@ public sealed class ExecutorDeRoteirosDaFila(
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
+                // O disco acabou no meio: a reserva fica, e a próxima tentativa cria ou adota a mesma worktree (#469, AD-148).
+                if (espaco?.Falta() is { } falta) throw new AmbienteIndisponivelException(falta, DateTimeOffset.UtcNow + EsperaPorEspaco);
                 var motivo = exception is WorktreeInvalidaException ? exception.Message
                     : $"falha ao criar a worktree ({exception.GetType().Name}).";
                 await controle.FalharWorktreesAsync(reserva.Alias, motivo, CancellationToken.None);

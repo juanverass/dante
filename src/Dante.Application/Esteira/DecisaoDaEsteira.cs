@@ -12,6 +12,8 @@ public enum TipoDePassoDaEsteira
     LiberarRoteiro,
     AprovarArtefato,
     CorrigirArtefato,
+    // Artefato revisado cuja validação o host não conseguiu rodar: ela roda de novo, no mesmo hash (#469, AD-148).
+    Revalidar,
     ConferirCi,
     // Causa que a esteira resolve sozinha, dentro do limite do host (#450, AD-142): a mesma execução continua.
     Recuperar,
@@ -58,6 +60,8 @@ public sealed record FatosDaEsteira
     public bool? CiAprovado { get; init; }
     // O passo voltou à fila esperando a renovação da credencial do provider no host (AD-141): nenhum agente trabalha.
     public bool AguardandoCredencial { get; init; }
+    // Por que o próximo passo ainda não começou, quando ele espera vaga, capacidade ou o host (#469).
+    public string? EsperaNaFila { get; init; }
     // O que ainda pode ser recuperado numa execução parada; nulo quando nada pode.
     public RecuperacaoPossivelDto? Recuperacao { get; init; }
 }
@@ -92,7 +96,8 @@ public static class DecisaoDaEsteira
         }
         if (fatos.Execucao != EstadoDaExecucao.Concluida)
             return fatos.ArtefatoPendente ? Artefato(fatos)
-                : Aguardar(fatos.AguardandoCredencial ? ControleDeContas.AguardandoRenovacao : "agentes trabalhando");
+                : Aguardar(fatos.AguardandoCredencial ? ControleDeContas.AguardandoRenovacao
+                    : fatos.EsperaNaFila is { } espera ? $"na fila: {espera}" : "agentes trabalhando");
         foreach (var acao in AposAprovacao)
             if (Pendencia(fatos, acao) is { } pendencia) return pendencia;
         if (fatos.CiAprovado is null) return new(TipoDePassoDaEsteira.ConferirCi, "PR aberta");
@@ -111,7 +116,7 @@ public static class DecisaoDaEsteira
             SituacaoDaValidacao.Reprovada when fatos.PodeCorrigir =>
                 new(TipoDePassoDaEsteira.CorrigirArtefato, "build ou testes reprovados"),
             SituacaoDaValidacao.Reprovada => Pessoa("build ou testes reprovados e sem rodada de correção"),
-            SituacaoDaValidacao.Indisponivel => Pessoa("a validação não pôde rodar; confira a configuração do projeto"),
+            SituacaoDaValidacao.Indisponivel => new(TipoDePassoDaEsteira.Revalidar, "a validação não pôde rodar; o host tenta de novo"),
             _ => Pessoa("o resultado não tem validação de build e testes; declare-a ou decida você")
         };
     }

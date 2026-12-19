@@ -160,6 +160,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         public CotasFalsas Cotas { get; } = new();
         public CiFalso Ci { get; } = new();
         public ValidacaoDeclarada Validacao { get; } = new();
+        public EspacoFalso Espaco { get; } = new();
         public EsteiraContinua Servico { get; private set; } = null!;
         public string Ponta { get; private set; } = "";
         public IEnumerable<string> Implementados => A.Drivers.Created.Where(d => d.Calls.Any(c => c.StartsWith("turn:Tarefa do grupo")))
@@ -180,6 +181,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
                 [AgentKind.Claude] = new(2), [AgentKind.Codex] = new(1)
             }, e.Cotas);
             e.A.Validacao = e.Validacao;
+            e.A.Espaco = e.Espaco;
             await e.A.IniciarAsync();
             await e.A.GrupoComClaudeAsync(ativar: true, rodadas);
             await e.ReiniciarAsync();
@@ -190,7 +192,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         public Task ReiniciarAsync()
         {
             Servico = new EsteiraContinua(A.Escopos, A.Executor, A.Jobs, A.Sinal, new OpcoesDaEsteira(true, 1, 1),
-                NullLogger<EsteiraContinua>.Instance, Relogio);
+                NullLogger<EsteiraContinua>.Instance, Relogio, Validacao, IdentidadeDoProcessador.DoProcessoAtual());
             return Task.CompletedTask;
         }
 
@@ -342,6 +344,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             services.Replace(ServiceDescriptor.Transient(_ => Limites));
             services.Replace(ServiceDescriptor.Singleton<IUsageQuotaReader>(Cotas));
             services.Replace(ServiceDescriptor.Singleton<IValidacaoDoArtefato>(Validacao));
+            services.Replace(ServiceDescriptor.Singleton<IEspacoDoHost>(Espaco));
             services.Replace(ServiceDescriptor.Singleton<IRepositoriosDeCi>(Ci));
             services.Replace(ServiceDescriptor.Scoped<IAcompanhamentoDeCiAppService>(_ => Ci));
             Ci.GitHub = GitHub;
@@ -370,8 +373,29 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         public bool Declarada { get; set; } = true;
         public bool Configurada(string alias) => Declarada;
         public Task<ResultadoDaValidacaoDto> ValidarAsync(WorktreePlanejada worktree, string hashDoArtefato,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(new ResultadoDaValidacaoDto(SituacaoDaValidacao.Aprovada, hashDoArtefato));
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref chamadas);
+            return Task.FromResult(new ResultadoDaValidacaoDto(Situacao, hashDoArtefato));
+        }
+
+        private int chamadas;
+        public int Chamadas => Volatile.Read(ref chamadas);
+        public volatile SituacaoDaValidacao Situacao = SituacaoDaValidacao.Aprovada;
+    }
+
+    private sealed class EspacoFalso : IEspacoDoHost
+    {
+        public volatile bool Cheio;
+        // Enche quando quem lê é a criação da worktree: o disco acaba depois da conferência do começo do passo.
+        public volatile bool EncheNaCriacao;
+        public string? Falta()
+        {
+            if (EncheNaCriacao && Environment.StackTrace.Contains("PrepararWorktreeAsync", StringComparison.Ordinal)) Cheio = true;
+            return Cheio ? "Sem espaço em disco para as worktrees" : null;
+        }
+
+        public string? Esgotado() => Cheio ? "Sem espaço em disco para as worktrees" : null;
     }
 
     private sealed class CiFalso : IAcompanhamentoDeCiAppService, IRepositoriosDeCi

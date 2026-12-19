@@ -31,7 +31,8 @@ public sealed class EsteiraAppService(
     ILiberacaoDoRoteiroAppService liberacao,
     IAcompanhamentoDeCiAppService ci,
     IUnitOfWorkDaOrquestracao unidade,
-    IValidacaoDoArtefato? validacao = null) : IEsteiraAppService
+    IValidacaoDoArtefato? validacao = null,
+    IEspacoDoHost? espaco = null) : IEsteiraAppService
 {
     // Sem nenhuma execução do CI depois disso, ninguém o disparou: alguns projetos só têm disparo manual.
     private static readonly TimeSpan EsperaPeloInicioDoCi = TimeSpan.FromMinutes(20);
@@ -51,6 +52,7 @@ public sealed class EsteiraAppService(
         if (assumidas.Count >= autorizacao.MaximoDeIssues) return new($"limite de {autorizacao.MaximoDeIssues} Issues da autorização atingido");
         var emAndamento = assumidas.Where(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento).ToArray();
         if (emAndamento.Length >= autorizacao.Paralelismo) return new($"{emAndamento.Length} Issue(s) em andamento, o máximo da autorização");
+        if (espaco?.Falta() is { } falta) return new(falta);
         // O projeto precisa de validação para a esteira aprovar sozinha: sem ela, cada Issue pararia no fim, com a cota já gasta.
         if (autorizacao.Acoes.Contains(AutorizacaoPrevia.DecidirArtefato) && validacao?.Configurada(autorizacao.Alias) != true)
             return new("o projeto não declara validação de build e testes");
@@ -117,7 +119,7 @@ public sealed class EsteiraAppService(
         if (await autorizacoes.ObterPorIdAsync(idAutorizacao, cancellationToken) is not { } autorizacao || !autorizacao.Vigente(fila.Agora))
             return null;
         var assumidas = await issues.ListarDaAutorizacaoAsync(autorizacao.Id, cancellationToken);
-        if (assumidas.Count(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento) >= autorizacao.Paralelismo) return null;
+        if (assumidas.Count(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento) >= autorizacao.Paralelismo || espaco?.Falta() is not null) return null;
         foreach (var issue in assumidas.Where(i => i.Estado == EstadoDaIssueDaEsteira.Encerrada &&
                      i.Motivo?.Contains(NaoRecuperada, StringComparison.Ordinal) != true))
         {
@@ -175,6 +177,10 @@ public sealed class EsteiraAppService(
             passo = DecisaoDaEsteira.Decidir(await FatosAsync());
             if (passo.Tipo == TipoDePassoDaEsteira.ChamarPessoa) passo = passo with { Motivo = motivo };
         }
+        // Sem disco, ler a worktree, commitar ou publicar falharia por causa do host. O que só fala com o provedor segue: é encaminhar a
+        // Issue que deixa a worktree dela sair do disco (#469, AD-148).
+        if (UsaDisco(passo) && espaco?.Falta() is { } falta)
+            return (await AnotarAsync(issue, falta, cancellationToken)) with { RepetirApos = ReconsultaDoCi };
         try
         {
             switch (passo.Tipo)
@@ -182,6 +188,9 @@ public sealed class EsteiraAppService(
                 case TipoDePassoDaEsteira.Aguardar:
                     var anotado = await AnotarAsync(issue, passo.Motivo, cancellationToken);
                     return conferindo ? anotado with { RepetirApos = ReconsultaDoCi } : anotado;
+                case TipoDePassoDaEsteira.Revalidar:
+                    // Dura minutos: quem marca o ritmo a roda fora da volta. Aqui só aparece o motivo.
+                    return (await AnotarAsync(issue, passo.Motivo, cancellationToken)) with { Passo = passo.Tipo };
                 case TipoDePassoDaEsteira.ChamarPessoa:
                     return await PararAsync(issue, passo.Motivo, cancellationToken);
                 case TipoDePassoDaEsteira.Encerrar:
@@ -218,6 +227,8 @@ public sealed class EsteiraAppService(
             if (recusa is FalhaNoProvedorDeCodigoException
                 { Motivo: MotivoDaFalhaDeCodigo.Indisponivel or MotivoDaFalhaDeCodigo.LimiteDeTaxa })
                 return new(passo.Tipo, recusa.Message, false, ReconsultaDoCi);
+            // O disco acabou durante o passo: a recusa é do host, não do resultado.
+            if (espaco?.Falta() is { } acabou) return (await AnotarAsync(issue, acabou, cancellationToken)) with { RepetirApos = ReconsultaDoCi };
             return await PararAsync(issue, recusa.Message, cancellationToken);
         }
 
@@ -242,6 +253,8 @@ public sealed class EsteiraAppService(
                 AguardandoClaim = ativos.Any(t => t.DisponivelEm == DateTimeOffset.MaxValue),
                 AguardandoCredencial = ativos.Any(t => t.Estado == EstadoDoTrabalho.Pendente &&
                     t.UltimoErro?.StartsWith(ControleDeContas.AguardandoRenovacao, StringComparison.Ordinal) == true),
+                EsperaNaFila = ativos.FirstOrDefault(t => t.Estado == EstadoDoTrabalho.Pendente && t.DisponivelEm != DateTimeOffset.MaxValue)
+                    ?.UltimoErro,
                 Acoes = situacoes,
                 Concedidas = autorizacao.Acoes.ToHashSet(StringComparer.Ordinal),
                 ArtefatoPendente = pendente is not null,
@@ -269,6 +282,24 @@ public sealed class EsteiraAppService(
         }
     }
 
+    public async Task<RevalidacaoDto?> PrepararRevalidacaoAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default)
+    {
+        if (await issues.ObterPorIdAsync(idIssueDaEsteira, cancellationToken) is not { Estado: EstadoDaIssueDaEsteira.EmAndamento } issue ||
+            validacao?.Configurada(issue.Alias) != true || espaco?.Falta() is not null) return null;
+        try
+        {
+            return await roteiros.PrepararRevalidacaoAsync(issue.IdExecucao, cancellationToken);
+        }
+        catch (InvalidOperationException recusa)
+        {
+            if (espaco?.Falta() is null) await PararAsync(issue, recusa.Message, cancellationToken);
+            return null;
+        }
+    }
+
+    public Task RegistrarRevalidacaoAsync(RevalidacaoDto revalidacao, ResultadoDaValidacaoDto resultado,
+        CancellationToken cancellationToken = default) => roteiros.RegistrarRevalidacaoAsync(revalidacao, resultado, cancellationToken);
+
     public async Task<IssueDaEsteiraDto?> RetomarAsync(ProprietarioDaExecucao dono, string codigo,
         CancellationToken cancellationToken = default)
     {
@@ -291,6 +322,15 @@ public sealed class EsteiraAppService(
     }
 
     // ---- passos ----
+
+    private static bool UsaDisco(PassoDaEsteira passo) => passo.Tipo switch
+    {
+        TipoDePassoDaEsteira.Agir => !ReferenceEquals(passo.Acao, CatalogoDeAcoes.AbrirPullRequest) &&
+            !ReferenceEquals(passo.Acao, CatalogoDeAcoes.EncaminharParaRevisao),
+        TipoDePassoDaEsteira.LiberarRoteiro or TipoDePassoDaEsteira.AprovarArtefato or TipoDePassoDaEsteira.CorrigirArtefato or
+            TipoDePassoDaEsteira.Revalidar or TipoDePassoDaEsteira.Recuperar => true,
+        _ => false
+    };
 
     private async Task<AvancoDaEsteiraDto> DecidirArtefatoAsync(IssueDaEsteira issue, PassoDaEsteira passo, ProprietarioDaExecucao dono,
         string codigo, string hash, CancellationToken cancellationToken)

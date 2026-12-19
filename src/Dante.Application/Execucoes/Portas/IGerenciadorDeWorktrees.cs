@@ -29,6 +29,11 @@ public interface IGerenciadorDeWorktrees
     // registrado: removida. A branch nunca é apagada.
     Task<DesfechoDaLimpeza> RemoverSePossivelAsync(WorktreePlanejada worktree, CancellationToken cancellationToken = default);
 
+    // A mesma remoção, para a worktree cuja PR está aberta em commitPublicado (#469, AD-148): os commits além da base não a preservam,
+    // porque ficam na branch. Exige o HEAD exatamente nesse commit e nada fora dele, rastreado ou não; arquivo ignorado sai junto.
+    Task<DesfechoDaLimpeza> RemoverEntregueAsync(WorktreePlanejada worktree, string commitPublicado,
+        CancellationToken cancellationToken = default);
+
     // Alterações da worktree em relação à base (#308), só com comandos de leitura do Git, depois de validá-la: o diff
     // rastreado (cortado em limiteDoDiff caracteres para exibição; o hash cobre o diff inteiro) e os arquivos novos não
     // ignorados, com hash canônico. Link simbólico novo entra pelo destino declarado, nunca seguido.

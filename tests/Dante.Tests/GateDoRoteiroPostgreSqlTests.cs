@@ -489,6 +489,8 @@ public sealed class GateDoRoteiroPostgreSqlTests : IDisposable
             inner.ValidarAsync(worktree, cancellationToken);
         public Task<DesfechoDaLimpeza> RemoverSePossivelAsync(WorktreePlanejada worktree, CancellationToken cancellationToken = default) =>
             inner.RemoverSePossivelAsync(worktree, cancellationToken);
+        public Task<DesfechoDaLimpeza> RemoverEntregueAsync(WorktreePlanejada worktree, string commitPublicado,
+            CancellationToken cancellationToken = default) => inner.RemoverEntregueAsync(worktree, commitPublicado, cancellationToken);
         public IReadOnlyList<string> ListarDiretoriosDesconhecidos(IReadOnlyCollection<string> conhecidos) =>
             inner.ListarDiretoriosDesconhecidos(conhecidos);
     }
