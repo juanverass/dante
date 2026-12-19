@@ -76,7 +76,10 @@ Veredito "bloqueado", conteúdo alterado depois da revisão, erro desconhecido e
 antes de ligar os limites: `esteira-retomar <E…>`.
 
 Issue que a esteira já encerrou por fim de sessão volta sozinha, na mesma worktree, quando há vaga: autorização em vigor, Issue aberta e
-em `status:in-progress`. As encerradas por outro motivo voltam quando você reaplica `status:ready` ou, numa autorização com prazo, por outra que as liste em refazer (abaixo). Para uma encerrada não voltar, tire
+em `status:in-progress`. Ela disputa a vaga com as Issues novas (AD-147): primeiro a prioridade da política; no empate, a retomada;
+depois, a que destrava mais Issues abertas e autorizadas; por fim, o número. Retomada que espera há
+`Orquestracao__Esteira__EsperaMaximaDaRetomadaMinutos` (padrão 360) passa à frente de qualquer prioridade. A situação da esteira mostra
+o motivo, como "próxima: #407 (p0, destrava 4)". O freio de falha em série segura só Issue nova. As encerradas por outro motivo voltam quando você reaplica `status:ready` ou, numa autorização com prazo, por outra que as liste em refazer (abaixo). Para uma encerrada não voltar, tire
 `status:in-progress` ou feche a Issue.
 
 Push aceito que o GitHub demora a mostrar é conferido por até 10 min; a esteira segue quando a branch aparece no commit aprovado, sem

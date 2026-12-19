@@ -3,9 +3,10 @@ using Dante.Application.Grupos;
 
 namespace Dante.Application.Esteira;
 
-// Issue escolhida para uma autorização, com tudo o que cria o roteiro. Sem escolha, Motivo diz por quê.
+// Issue escolhida para uma autorização, com tudo o que cria o roteiro. Reaberta: a escolhida era uma retomada e já voltou ao andamento,
+// sem roteiro novo. Sem escolha, Motivo diz por quê.
 public sealed record EscolhaDaEsteiraDto(string Motivo, int? Issue = null, ResolucaoDeGrupoDto? Grupo = null, string? Objetivo = null,
-    TimeSpan? RepetirApos = null)
+    TimeSpan? RepetirApos = null, bool Reaberta = false)
 {
     // Vez da Issue sob a autorização; passa de 1 só na operação permanente.
     public int Tentativa { get; init; } = 1;
@@ -17,16 +18,15 @@ public sealed record AvancoDaEsteiraDto(TipoDePassoDaEsteira Passo, string Motiv
 // Execução contínua sob autorização prévia (#369, AD-99), neutra de host: quem chama só marca o ritmo e cria o roteiro escolhido.
 public interface IEsteiraAppService
 {
-    // A próxima Issue que a autorização admite agora, ou o motivo de não haver. Na operação permanente, encerra antes a vez parada das que
-    // o dono devolveu à fila no GitHub.
+    // A próxima Issue que a autorização admite agora, ou o motivo de não haver, numa escolha só entre Issue nova e retomada (#464,
+    // AD-147): prioridade, a retomada no empate, quantas Issues destrava, número; a retomada que esperou o máximo passa à frente.
+    // Retomada é uma Issue que a esteira encerrou porque a sessão acabou antes do fim e cuja execução ainda pode ser recuperada (#454,
+    // AD-144). Escolhida a retomada, ela volta ao andamento aqui; Issue nova só é lida. Na operação permanente, encerra antes a vez
+    // parada das que o dono devolveu à fila no GitHub.
     Task<EscolhaDaEsteiraDto> EscolherAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
 
     // Na operação permanente, encerra as Issues paradas cuja execução o dono cancelou: sem isso, elas não voltariam à fila nunca.
     Task EncerrarCanceladasAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
-
-    // Com vaga na autorização, devolve ao andamento uma Issue que a esteira encerrou porque a sessão acabou antes do fim, se a execução
-    // dela ainda pode ser recuperada (#454, AD-144). O motivo quando reabriu uma; nulo quando não há o que reabrir.
-    Task<string?> ReabrirRecuperavelAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
 
     // Um passo da Issue assumida: decide pelo ledger e executa no máximo um efeito.
     Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default);

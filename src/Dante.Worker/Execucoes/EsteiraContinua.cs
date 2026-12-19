@@ -171,19 +171,13 @@ public sealed class EsteiraContinua(
             await s.GetRequiredService<IEsteiraAppService>().EncerrarCanceladasAsync(id, cancellationToken);
             return true;
         });
-        // O que já tem trabalho guardado vem antes de Issue nova. Uma por volta: a vaga já mudou.
-        if (await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().ReabrirRecuperavelAsync(id, cancellationToken)) is { } reaberta)
-        {
-            logger.LogInformation("Esteira em {Alias}: {Motivo}.", alias, reaberta);
-            selecoes[alias] = new(alias, reaberta, relogio.GetUtcNow());
-            proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
-            return;
-        }
+        // Retomada e Issue nova disputam a vaga numa escolha só (AD-147). Uma por volta: a vaga já mudou.
         var escolha = await EmEscopoAsync(s => s.GetRequiredService<IEsteiraAppService>().EscolherAsync(id, cancellationToken));
         var motivo = escolha.Motivo;
-        if (escolha is { Issue: { } issue, Grupo: { } grupo, Objetivo: { } objetivo })
+        if (escolha.Reaberta) proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
+        else if (escolha is { Issue: { } issue, Grupo: { } grupo, Objetivo: { } objetivo })
         {
-            motivo = await CriarAsync(id, alias, dono, issue, escolha.Tentativa, grupo, objetivo, cancellationToken);
+            motivo = $"{motivo}: {await CriarAsync(id, alias, dono, issue, escolha.Tentativa, grupo, objetivo, cancellationToken)}";
             // Criada ou recusada, a próxima Issue espera uma volta: a vaga e a cota já mudaram.
             proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
         }

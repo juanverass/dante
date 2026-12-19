@@ -71,6 +71,12 @@ public sealed class ComposicaoDaOrquestracaoTests
         Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RodadasAdicionais", "11")));
         Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RetomadasDeEscrita", "6")));
         Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:RetomadasDeEscrita", "-1")));
+        // Espera máxima da retomada (#464): 6 horas sem escolha do host.
+        Assert.Equal(TimeSpan.FromHours(6),
+            ligada.BuildServiceProvider().GetRequiredService<Dante.Application.Esteira.OpcoesDaOrdemDaEsteira>().EsperaMaxima);
+        Assert.Equal(TimeSpan.FromMinutes(90), Compor(("Orquestracao:Esteira:EsperaMaximaDaRetomadaMinutos", "90")).BuildServiceProvider()
+            .GetRequiredService<Dante.Application.Esteira.OpcoesDaOrdemDaEsteira>().EsperaMaxima);
+        Assert.Throws<ArgumentException>(() => Compor(("Orquestracao:Esteira:EsperaMaximaDaRetomadaMinutos", "0")));
         Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddWorker(new ConfigurationBuilder()
             .AddInMemoryCollection([KeyValuePair.Create<string, string?>("Orquestracao:Esteira:Habilitada", "true")]).Build()));
     }
