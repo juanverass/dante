@@ -556,6 +556,256 @@ public sealed class ClaudeSessionDriverTests
         await WaitUntilExitedAsync(launcher.Started.Single().ProcessId);
     }
 
+    // #403 (AD-133): initialize refused by the provider's limit closes the account before the driver disposes the process and
+    // before the start fails. Plenty of slots in the same account: the refusal comes from the limit, with the reset pending.
+    [Fact]
+    public async Task InitializeRefusedByTheLimitClosesTheAccountBeforeTheDisposal()
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(AgentKind.Claude);
+        var launcher = new ProbeLauncher("limit-init");
+        await using var driver = new ClaudeSessionDriver(launcher);
+        var vistos = new System.Collections.Concurrent.ConcurrentQueue<(bool Exited, string? Recusa)>();
+
+        var error = await Assert.ThrowsAsync<AgentProtocolException>(() => driver.StartAsync(new AgentSessionStartOptions(
+            AppContext.BaseDirectory, ProviderError: message =>
+            {
+                limite.Recusa(message);
+                // The sink runs before the disposal: the process is alive and the account already refuses.
+                vistos.Enqueue((HasExited(launcher.Started.Single().ProcessId),
+                    conta.RecusaImediata(AgentKind.Claude)?.Message));
+            })));
+
+        var visto = Assert.Single(vistos);
+        Assert.False(visto.Exited);
+        Assert.Contains("limite do provider", visto.Recusa);
+        Assert.Contains("429", error.Message);
+        await conta.AguardarLeiturasAsync(1);
+        Assert.Equal(1, conta.Leituras);
+        Assert.Null(conta.RecusaImediata(AgentKind.Codex));
+        await WaitUntilExitedAsync(launcher.Started.Single().ProcessId);
+    }
+
+    // #403 (AD-133): a turn ended by the provider's limit closes the account while nobody reads the session's events.
+    [Fact]
+    public async Task TurnFailedByTheLimitClosesTheAccountBeforeTheEventIsConsumed()
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(AgentKind.Claude);
+        await using var driver = new ClaudeSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: limite.Recusa));
+        Assert.Null(conta.RecusaImediata(AgentKind.Claude));
+
+        // ReadEventsAsync is never called.
+        await driver.StartTurnAsync("limit");
+        await RecusadaAsync(conta);
+
+        await conta.AguardarLeiturasAsync(1);
+        Assert.Equal(1, conta.Leituras);
+        Assert.Contains("usage limit", limite.Erro);
+        Assert.Null(conta.RecusaImediata(AgentKind.Codex));
+    }
+
+    // #403 (AD-133): the failed result is reported with every error field before the outcome is chosen. A generic result with the
+    // 429 only in errors, and a limit arriving after an interrupt was requested (the turn ends Interrupted), still close the
+    // account, with plenty of slots, while nobody reads the session's events. Each result is reported once.
+    [Theory]
+    [InlineData("limit-errors")]
+    [InlineData("limit-on-interrupt")]
+    public async Task FailedResultReportsTheLimitOfItsErrorFieldsBeforeChoosingTheOutcome(string scenario)
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(AgentKind.Claude);
+        var recusas = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var driver = new ClaudeSessionDriver(new ProbeLauncher(scenario));
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: message =>
+        {
+            recusas.Enqueue(message);
+            limite.Recusa(message);
+        }));
+
+        if (scenario == "limit-errors") await driver.StartTurnAsync("limit-errors");
+        else
+        {
+            await driver.StartTurnAsync("slow");
+            await driver.InterruptTurnAsync();
+        }
+        await RecusadaAsync(conta);
+
+        Assert.Contains("429", Assert.Single(recusas));
+        Assert.Contains("usage limit", limite.Erro);
+        await conta.AguardarLeiturasAsync(1);
+        Assert.Equal(1, conta.Leituras);
+        Assert.Null(conta.RecusaImediata(AgentKind.Codex));
+
+        // The event that reaches the session keeps the outcome chosen as before.
+        await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+        var completed = await NextOfTypeAsync<TurnCompletedEvent>(events);
+        Assert.Equal(scenario == "limit-errors" ? AgentTurnOutcome.Failed : AgentTurnOutcome.Interrupted, completed.Outcome);
+    }
+
+    // #403 (AD-133): an explicit limit signal (rate_limit_event rejected, assistant envelope with error rate_limit, even with a
+    // generic text) closes the account the moment it arrives, with the result still pending, plenty of slots and nobody reading
+    // the session's events. A warning is not a refusal; the repeated rejection and the failed result that follows are the same
+    // refusal, reported once.
+    [Theory]
+    [InlineData("limit-signal")]
+    [InlineData("limit-assistant")]
+    public async Task ExplicitLimitSignalClosesTheAccountBeforeTheResult(string scenario)
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(AgentKind.Claude);
+        var recusas = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var driver = new ClaudeSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: message =>
+        {
+            recusas.Enqueue(message);
+            limite.Recusa(message);
+        }));
+        Assert.Null(conta.RecusaImediata(AgentKind.Claude));
+
+        // ReadEventsAsync is not called and the fake keeps the turn open: no result exists yet.
+        await driver.StartTurnAsync(scenario);
+        await RecusadaAsync(conta);
+        Assert.True(Dante.Application.Execucoes.ErroDeLimiteDoProvedor.Parece(Assert.Single(recusas)));
+        Assert.NotNull(limite.Erro);
+        await conta.AguardarLeiturasAsync(1);
+        Assert.Null(conta.RecusaImediata(AgentKind.Codex));
+
+        // The failed result repeats the refusal: not reported again, and the event keeps its outcome.
+        await driver.InterruptTurnAsync();
+        await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+        await NextOfTypeAsync<TurnCompletedEvent>(events);
+        Assert.Single(recusas);
+        Assert.Equal(1, conta.Leituras);
+    }
+
+    // #403 (AD-133): two windows refused in the same turn are two refusals. The first (five_hour) is read at once with a short
+    // reset; the second (seven_day, another reset) reaches the account too, and its reading stays stuck: the account stays closed
+    // past the first deadline, and once the reading ends it keeps the longer reset. The identical repetitions of each window and
+    // the failed result that follows are the same refusals: two reports and two readings, no more. Nobody reads the events.
+    [Fact]
+    public async Task TwoRefusedWindowsInTheSameTurnKeepTheLongerReset()
+    {
+        var inicio = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var relogio = new FilaDuravelPostgreSqlTests.RelogioManual(inicio);
+        var leitor = new ResetsEmOrdem(relogio, inicio.AddMinutes(30), inicio.AddHours(3));
+        var contas = new Dante.Application.Execucoes.ControleDeContas(
+            new Dictionary<AgentKind, Dante.Application.Execucoes.OpcoesDaConta>
+            {
+                [AgentKind.Claude] = new(8), [AgentKind.Codex] = new(8)
+            }, leitor, relogio: relogio);
+        var limite = new Dante.Worker.Execucoes.LimiteDaConta(contas, AgentKind.Claude);
+        var recusas = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var driver = new ClaudeSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: message =>
+        {
+            recusas.Enqueue(message);
+            limite.Recusa(message);
+        }));
+
+        await driver.StartTurnAsync("limit-windows");
+        await leitor.AguardarLeiturasAsync(2);
+        // The first reading ended with 30 minutes; the second, stuck, still closes the account after that deadline.
+        relogio.Avancar(TimeSpan.FromMinutes(31));
+        Assert.NotNull(Recusa(contas));
+        Assert.Equal(2, recusas.Count);
+        Assert.Contains(recusas, r => r.Contains("five_hour"));
+        Assert.Contains(recusas, r => r.Contains("seven_day"));
+
+        leitor.Liberar();
+        var deadline = DateTime.UtcNow + Timeout;
+        while (contas.Situacao().Single(c => c.Conta == AgentKind.Claude).SaturadaAte != inicio.AddHours(3))
+        {
+            Assert.True(DateTime.UtcNow < deadline, "A conta não guardou o reset mais longo.");
+            await Task.Delay(20);
+        }
+        relogio.Avancar(TimeSpan.FromHours(2));
+        Assert.NotNull(Recusa(contas));
+
+        // The failed result repeats the refusals: no other report, no other reading.
+        await driver.InterruptTurnAsync();
+        await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+        await NextOfTypeAsync<TurnCompletedEvent>(events);
+        Assert.Equal(2, recusas.Count);
+        Assert.Equal(2, leitor.Leituras);
+        Assert.Equal(inicio.AddHours(3), contas.Situacao().Single(c => c.Conta == AgentKind.Claude).SaturadaAte);
+    }
+
+    private static Dante.Application.Execucoes.ContaIndisponivelException? Recusa(
+        Dante.Application.Execucoes.ControleDeContas contas)
+    {
+        var tentativa = contas.OcuparAsync(AgentKind.Claude, false, false, default);
+        if (tentativa.IsCompletedSuccessfully) tentativa.Result.Dispose();
+        return tentativa.Exception?.InnerException as Dante.Application.Execucoes.ContaIndisponivelException;
+    }
+
+    // Each reading of the reset answers the account saturated until the next reset of the list. The
+    // first reading answers at once; the following ones stay stuck until Liberar.
+    private sealed class ResetsEmOrdem(TimeProvider relogio, params DateTimeOffset[] resets)
+        : Dante.Application.Uso.IUsageQuotaReader
+    {
+        private readonly TaskCompletionSource portao = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int leituras;
+        public int Leituras => Volatile.Read(ref leituras);
+
+        public void Liberar() => portao.TrySetResult();
+
+        public async Task AguardarLeiturasAsync(int n)
+        {
+            var prazo = DateTime.UtcNow + Timeout;
+            while (Leituras < n)
+            {
+                Assert.True(DateTime.UtcNow < prazo, $"A leitura {n} do reset não começou.");
+                await Task.Delay(10);
+            }
+        }
+
+        public async Task<Dante.Application.Uso.UsageReport> ReadAsync(AgentKind agent,
+            CancellationToken cancellationToken = default)
+        {
+            var indice = Interlocked.Increment(ref leituras) - 1;
+            if (indice > 0) await portao.Task.WaitAsync(cancellationToken);
+            var agora = relogio.GetUtcNow();
+            var libera = resets[Math.Min(indice, resets.Length - 1)];
+            return new Dante.Application.Uso.UsageReport(agent, agora,
+                Dante.Application.Uso.QuotaMetric.Of(new(100, libera, TimeSpan.FromHours(5))),
+                Dante.Application.Uso.QuotaMetric.Of(new(5, agora.AddDays(3), TimeSpan.FromDays(7))), []);
+        }
+    }
+
+    // #403 (AD-133): allowed states of rate_limit_event are not refusals: the account stays open and the turn completes.
+    [Fact]
+    public async Task AllowedRateLimitStatesDoNotCloseTheAccount()
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(AgentKind.Claude);
+        var recusas = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var driver = new ClaudeSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: message =>
+        {
+            recusas.Enqueue(message);
+            limite.Recusa(message);
+        }));
+
+        await driver.StartTurnAsync("rate-warning");
+        await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+        Assert.Equal(AgentTurnOutcome.Completed, (await NextOfTypeAsync<TurnCompletedEvent>(events)).Outcome);
+        Assert.Empty(recusas);
+        Assert.Null(conta.RecusaImediata(AgentKind.Claude));
+        Assert.Equal(0, conta.Leituras);
+    }
+
+    private static async Task RecusadaAsync(ContaComResetPreso conta)
+    {
+        var deadline = DateTime.UtcNow + Timeout;
+        while (conta.RecusaImediata(AgentKind.Claude) is null)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "A conta seguiu admitindo depois do limite.");
+            await Task.Delay(20);
+        }
+    }
+
     private static async Task<AgentSession> StartSessionAsync(ClaudeSessionDriver driver)
     {
         var session = new AgentSession("S000001", AgentKind.Claude, Owner,

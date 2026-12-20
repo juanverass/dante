@@ -7,4 +7,10 @@ public interface IInspecaoDePublicacao
 {
     Task<InspecaoDePublicacaoDto> InspecionarAsync(RepositorioDeCodigo repositorio, string branch, string baseDoCommit,
         CancellationToken cancellationToken = default);
+
+    // O avanço direto da branch de uma PR (#416): a mesma inspeção da publicação sobre base..commit e, além dela, o head
+    // esperado é commit local, descende da base e é ancestral do commit da branch local (nenhum histórico reescrito ou
+    // divergente), com ao menos um commit novo.
+    Task<InspecaoDeAtualizacaoDto> InspecionarAtualizacaoAsync(RepositorioDeCodigo repositorio, string branch,
+        string baseDoCommit, string headEsperado, CancellationToken cancellationToken = default);
 }

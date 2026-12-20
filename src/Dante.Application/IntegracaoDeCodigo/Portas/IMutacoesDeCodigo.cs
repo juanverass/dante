@@ -21,7 +21,7 @@ public interface IMutacoesDeCodigo
     // Estado atual do alvo de um comando, só por leitura, para relatar uma ação que ficou Incerta. Nulo se ilegível.
     Task<string?> ObservarAsync(ComandoDeMutacaoDeCodigo comando, CancellationToken cancellationToken = default);
 
-    // Só por leitura: o alvo está agora exatamente como o comando o deixaria (#454, AD-144). Só a publicação de branch se confirma
-    // assim; as outras são falso. Nulo se a leitura falhou.
+    // Só por leitura: o alvo está agora exatamente como o comando o deixaria (#454, AD-144). Só a publicação e o avanço de branch
+    // (#416) se confirmam assim; as outras são falso. Nulo se a leitura falhou.
     Task<bool?> EfeitoConfirmadoAsync(ComandoDeMutacaoDeCodigo comando, CancellationToken cancellationToken = default);
 }

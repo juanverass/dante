@@ -1,5 +1,6 @@
 using Dante.Application.Esteira;
 using Dante.Application.Execucoes;
+using EstadoDoCheckDeCi = Dante.Application.IntegracaoDeCi.EstadoDoCheckDeCi;
 using Dante.Domain.Execucoes;
 
 namespace Dante.Tests;
@@ -94,6 +95,94 @@ public sealed class DecisaoDaEsteiraTests
         var passo = DecisaoDaEsteira.Decidir(Fatos(EstadoDaExecucao.Concluida, acoes: acoes));
         // Cumprida, a próxima ação é a PR; a publicação nunca é refeita.
         Assert.Equal((esperado, esperado == TipoDePassoDaEsteira.Agir ? Ordem[2] : null), (passo.Tipo, passo.Acao?.Nome));
+    }
+
+    // #417 (AD-132): sem CI no head publicado, a esteira dispara o CI manual só sob a autorização que inclui a ação, uma vez.
+    [Fact]
+    public void CiManualSoEhDisparadoComAConcessaoEUmaVez()
+    {
+        var disparo = CatalogoDeAcoes.DispararCi.Nome;
+        var aberta = Feitas([Claim, .. Ordem]);
+        var semCi = Fatos(EstadoDaExecucao.Concluida, acoes: aberta) with { CiADisparar = true };
+        Assert.Equal((TipoDePassoDaEsteira.Agir, disparo), Passo(semCi));
+        Assert.Null(DecisaoDaEsteira.Decidir(semCi).Aprovacao);
+        // Sem a concessão, ou sem a falta de CI (projeto com CI automático, ou nada declarado no host): a conferência de antes.
+        Assert.Equal((TipoDePassoDaEsteira.ConferirCi, null), Passo(semCi with
+        {
+            Concedidas = AutorizacaoPrevia.AcoesAutorizaveis.Except([disparo]).ToHashSet()
+        }));
+        Assert.Equal((TipoDePassoDaEsteira.ConferirCi, null), Passo(semCi with { CiADisparar = false }));
+        // O CI conferido decide, com ou sem disparo.
+        Assert.Equal((TipoDePassoDaEsteira.ChamarPessoa, null), Passo(semCi with { CiAprovado = false }));
+
+        PassoDaEsteira Com(EstadoDaAprovacaoDeAcao estado, int semEfeito = 0, ConferenciaDoEfeito? conferencia = null)
+        {
+            var acoes = new Dictionary<string, SituacaoDaAcao>(aberta)
+            {
+                [disparo] = new SituacaoDaAcao(Guid.NewGuid(), estado, "motivo", semEfeito) { Conferencia = conferencia }
+            };
+            return DecisaoDaEsteira.Decidir(semCi with { Acoes = acoes });
+        }
+        // Pedido: a autorização aprova e executa o mesmo pedido.
+        Assert.NotNull(Com(EstadoDaAprovacaoDeAcao.Pendente).Aprovacao);
+        Assert.Equal(TipoDePassoDaEsteira.Agir, Com(EstadoDaAprovacaoDeAcao.Aprovada).Tipo);
+        // Disparado (ou com o efeito confirmado), espera a execução aparecer: nunca dispara de novo.
+        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.Executada).Tipo);
+        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.EmExecucao).Tipo);
+        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia: ConferenciaDoEfeito.Confirmado).Tipo);
+        // Resposta perdida: espera a janela; sem execução nela, uma pessoa decide. Nada é repetido.
+        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia: ConferenciaDoEfeito.Pendente).Tipo);
+        Assert.Equal(TipoDePassoDaEsteira.ChamarPessoa,
+            Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia: ConferenciaDoEfeito.NaoConfirmado).Tipo);
+        // Sem permissão no host o pedido não tem efeito: refeito até o limite, depois para com o motivo.
+        Assert.Equal((TipoDePassoDaEsteira.Agir, disparo), Passo(semCi with
+        {
+            Acoes = new Dictionary<string, SituacaoDaAcao>(aberta)
+            {
+                [disparo] = new SituacaoDaAcao(Guid.NewGuid(), EstadoDaAprovacaoDeAcao.Falhou, "sem permissão", 1)
+            }
+        }));
+        var parada = Com(EstadoDaAprovacaoDeAcao.Falhou, DecisaoDaEsteira.MaximoSemEfeito);
+        Assert.Equal(TipoDePassoDaEsteira.ChamarPessoa, parada.Tipo);
+        Assert.Contains("motivo", parada.Motivo);
+        Assert.Equal(TipoDePassoDaEsteira.ChamarPessoa, Com(EstadoDaAprovacaoDeAcao.Recusada).Tipo);
+    }
+
+    // #417: só a ausência afirmada de execução no head lido, depois da vez de um CI automático e antes do fim da espera.
+    [Theory]
+    [InlineData(EstadoDoCheckDeCi.SemExecucao, true, 5, true)]
+    [InlineData(EstadoDoCheckDeCi.SemExecucao, true, 1, false)]
+    [InlineData(EstadoDoCheckDeCi.SemExecucao, true, 240, false)]
+    [InlineData(EstadoDoCheckDeCi.SemExecucao, false, 5, false)]
+    [InlineData(EstadoDoCheckDeCi.NaFila, true, 5, false)]
+    [InlineData(EstadoDoCheckDeCi.EmAndamento, true, 5, false)]
+    [InlineData(EstadoDoCheckDeCi.Indisponivel, true, 5, false)]
+    [InlineData(EstadoDoCheckDeCi.SemPermissao, true, 5, false)]
+    [InlineData(EstadoDoCheckDeCi.SemWorkflowConfigurado, true, 5, false)]
+    [InlineData(null, true, 5, false)]
+    public void SoDisparaQuandoNenhumCiExisteNoHead(EstadoDoCheckDeCi? estado, bool headLido, int minutos, bool esperado) =>
+        Assert.Equal(esperado, EsteiraAppService.SemCi(estado, headLido, TimeSpan.FromMinutes(minutos)));
+
+    // #416 (AD-131): com a PR aberta, o avanço da branch incerto segura o CI e o encaminhamento até ser conferido. Executado ou
+    // ausente, não muda a ordem, e a esteira nunca o pede.
+    [Theory]
+    [InlineData(ConferenciaDoEfeito.Confirmado, TipoDePassoDaEsteira.ConferirCi)]
+    [InlineData(ConferenciaDoEfeito.Pendente, TipoDePassoDaEsteira.Aguardar)]
+    [InlineData(ConferenciaDoEfeito.NaoConfirmado, TipoDePassoDaEsteira.ChamarPessoa)]
+    public void AvancoIncertoDaPrEhConferidoAntesDoCi(ConferenciaDoEfeito conferencia, TipoDePassoDaEsteira esperado)
+    {
+        var avanco = CatalogoDeAcoes.AtualizarBranch.Nome;
+        PassoDaEsteira Com(EstadoDaAprovacaoDeAcao estado, ConferenciaDoEfeito? lida = null, bool? ci = null)
+        {
+            var acoes = Feitas([Claim, .. Ordem]);
+            acoes[avanco] = new SituacaoDaAcao(Guid.NewGuid(), estado, "motivo", 0) { Conferencia = lida };
+            return DecisaoDaEsteira.Decidir(Fatos(EstadoDaExecucao.Concluida, acoes: acoes, ci: ci));
+        }
+
+        Assert.Equal(esperado, Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia).Tipo);
+        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.EmExecucao, ci: true).Tipo);
+        foreach (var estado in new[] { EstadoDaAprovacaoDeAcao.Executada, EstadoDaAprovacaoDeAcao.Falhou, EstadoDaAprovacaoDeAcao.Cancelada })
+            Assert.Equal(CatalogoDeAcoes.EncaminharParaRevisao.Nome, Com(estado, ci: true).Acao?.Nome);
     }
 
     [Theory]

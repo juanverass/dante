@@ -1,8 +1,10 @@
 using Dante.Application.Agentes;
+using Dante.Application.Demandas;
 using Dante.Application.Execucoes;
 using Dante.Application.Grupos;
 using Dante.Infrastructure.Data.Orquestracao;
 using Dante.Infrastructure.Modulos.Agentes;
+using Dante.Infrastructure.Modulos.Demandas;
 using Dante.Infrastructure.Modulos.Execucoes;
 using Dante.Infrastructure.Modulos.Grupos;
 using Microsoft.Extensions.DependencyInjection;
@@ -52,5 +54,9 @@ internal static class OrquestracaoServiceCollectionExtensions
         services.AddScoped<IGrupoDeAgentesRepository, GrupoDeAgentesRepository>();
         services.AddScoped<IVersaoDoGrupoRepository, VersaoDoGrupoRepository>();
         services.AddScoped<IAtivacaoDeVersaoDoGrupoRepository, AtivacaoDeVersaoDoGrupoRepository>();
+        // Projetos operacionais e demandas (AD-103): idem. Registrar não ativa nada no host.
+        services.AddScoped<IProjetoOperacionalRepository, ProjetoOperacionalRepository>();
+        services.AddScoped<IDemandaRepository, DemandaRepository>();
+        services.AddScoped<IDependenciaDeDemandaRepository, DependenciaDeDemandaRepository>();
     }
 }

@@ -426,8 +426,10 @@ public sealed class PlanoDaEsteiraAppService(
             "Push do host da branch dante/… sem --force, com token de uma operação (AD-82).");
         Adicionar(TipoDeEtapaPrevista.AbrirPullRequest, null, CatalogoDeAcoes.AbrirPullRequest.Nome,
             [GateDaEsteira.AprovacaoDeCadaMutacao], "PR da branch publicada, no commit aprovado (AD-82).");
-        Adicionar(TipoDeEtapaPrevista.CiManualNoHead, null, null, [GateDaEsteira.CiNoHeadExato],
-            "workflow_dispatch manual no head exato da PR; o resultado vale só para aquele SHA (AD-76/77).");
+        Adicionar(TipoDeEtapaPrevista.CiManualNoHead, null, CatalogoDeAcoes.DispararCi.Nome,
+            [GateDaEsteira.CiNoHeadExato, GateDaEsteira.AprovacaoDeCadaMutacao],
+            "workflow_dispatch manual no head exato da PR, pelo gateway e só se o host declarar o disparo (AD-132); o resultado " +
+            "vale só para aquele SHA (AD-76/77).");
         Adicionar(TipoDeEtapaPrevista.ComentarRevisao, null, CatalogoDeAcoes.ComentarRevisao.Nome,
             [GateDaEsteira.RevisorIndependente, GateDaEsteira.AprovacaoDeCadaMutacao],
             "Comentário da revisão preso ao head da PR (AD-82).");

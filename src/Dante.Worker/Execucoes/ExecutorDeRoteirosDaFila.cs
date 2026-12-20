@@ -179,7 +179,8 @@ public sealed class ExecutorDeRoteirosDaFila(
         if (passo.Passo == TipoDePassoDoRoteiro.Revisar) await ExigirValidacaoAsync(alvo, controle, roteiro, cancellationToken);
         // Conta do provider (#369, AD-96): a vaga fica ocupada até o fim do passo. Sem vaga, cota ou credencial,
         // ContaIndisponivelException, e o processador devolve o trabalho sem contar tentativa. Com continuidade, quem lê a
-        // cota e decide é ela, logo abaixo.
+        // cota e decide é ela, logo abaixo; o limite real do provider recusa mesmo assim (#403), aqui e de novo logo antes da
+        // primeira sessão (TurnoAsync), porque a leitura da continuidade pode demorar.
         // O limite do projeto vem antes (#480, AD-154): quem espera por ele não segura a vaga de outro projeto.
         // Sob autorização com prazo não há limite, mas a sessão conta: se a operação a substituir no meio, o limite já a enxerga.
         using var doProjeto = daEsteira is null ? null : sessoesPorProjeto.Ocupar(daEsteira.Alias, daEsteira.Sessoes ?? int.MaxValue);
@@ -322,6 +323,8 @@ public sealed class ExecutorDeRoteirosDaFila(
                 CheckoutsDaEscrita = [principal.CaminhoDoRepositorio]
             });
         ResultadoDaEtapaDto resultado;
+        var limite = new LimiteDaConta(contas, configuracao.Driver);
+        string? saturadaNaCorrecao = null;
         // Continuidade (#344): a cota do ativo é lida durante o turno; no limiar, a troca fica pendente para a próxima
         // fronteira. A leitura roda em processo efêmero e nunca interrompe a sessão.
         using (var fimDoTurno = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -330,7 +333,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                 ? MonitorarAsync(roteiro, controle, intervaloDoMonitoramento(politica), fimDoTurno.Token) : Task.CompletedTask;
             try
             {
-                resultado = await TurnoAsync(alvo, controle, roteiro, pedido, prompt, lembrete: null, cancellationToken);
+                resultado = await TurnoAsync(alvo, controle, roteiro, pedido, prompt, lembrete: null, limite, cancellationToken);
                 // Build e testes no host, com a sessão já encerrada. Reprovado, uma sessão nova do mesmo agente recebe a falha e
                 // corrige na mesma worktree. Esgotadas as correções, o passo segue, e o revisor e o gate veem a reprovação.
                 for (var tentativa = 1; resultado.EstadoFinal == EstadoDaEtapa.Concluida &&
@@ -360,8 +363,19 @@ public sealed class ExecutorDeRoteirosDaFila(
                         resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: curta);
                         break;
                     }
+                    // O limite do provider, recebido por esta ou por outra execução durante a validação, também fecha a conta para
+                    // a sessão de correção (#403, AD-133): a vaga não é reaberta e a worktree com o trabalho fica para quem
+                    // continua. O desfecho é o de um limite no turno (continuidade, ou falha comum sem ela), sem nova leitura do
+                    // reset: quem recebeu o limite já a fez.
+                    if (contas?.LimiteDoProviderAte(configuracao.Driver) is { } fechadaAte)
+                    {
+                        saturadaNaCorrecao = limite.Erro ?? $"a conta {configuracao.Driver} atingiu o limite de uso do provider " +
+                            $"até {fechadaAte:u}; a sessão de correção não foi aberta.";
+                        resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: saturadaNaCorrecao);
+                        break;
+                    }
                     resultado = await TurnoAsync(alvo, controle, roteiro, pedido, PromptDaValidacao(prompt, validado), lembrete: null,
-                        cancellationToken);
+                        limite, cancellationToken);
                 }
             }
             finally
@@ -370,13 +384,18 @@ public sealed class ExecutorDeRoteirosDaFila(
                 await monitor;
             }
         }
-        if (contas is not null && resultado.EstadoFinal == EstadoDaEtapa.Falhou && ErroDeLimiteDoProvedor.Parece(resultado.Erro))
-            await contas.RegistrarLimiteAsync(configuracao.Driver, CancellationToken.None);
+        // A conta já parou de admitir quando o limite chegou (#403); aqui só se espera a leitura do reset. O limite visto em
+        // qualquer evento do passo decide o desfecho, mesmo que o fim do turno traga só uma mensagem genérica.
+        string? erroDeLimite = saturadaNaCorrecao;
+        if (erroDeLimite is null && resultado.EstadoFinal == EstadoDaEtapa.Falhou)
+        {
+            if (limite.Registrar(resultado.Erro) is { } registro) await registro;
+            erroDeLimite = ErroDeLimiteDoProvedor.Parece(resultado.Erro) ? resultado.Erro : limite.Erro;
+        }
         // Erro real de limite do provider: registra a saturação e troca (ou pausa) sem esperar nova leitura; a worktree
         // com o trabalho parcial segue para quem continua. Sem política ou sem ninguém capaz, é falha comum.
-        if (roteiro.Continuidade is not null && resultado.EstadoFinal == EstadoDaEtapa.Falhou &&
-            ErroDeLimiteDoProvedor.Parece(resultado.Erro) &&
-            await controle.AvaliarContinuidadeAsync(confinamento, resultado.Erro, CancellationToken.None) is
+        if (roteiro.Continuidade is not null && erroDeLimite is not null &&
+            await controle.AvaliarContinuidadeAsync(confinamento, erroDeLimite, CancellationToken.None) is
                 { Decisao.Tipo: not TipoDeDecisaoDeContinuidade.SemCandidato } avaliacao)
         {
             logger.LogWarning("Roteiro {Execucao}: erro real de limite de {Papel}; continuidade aplicada.", roteiro.Codigo,
@@ -555,21 +574,25 @@ public sealed class ExecutorDeRoteirosDaFila(
             validado = await escopo.ServiceProvider.GetRequiredService<IRoteirosAppService>()
                 .ObterValidacaoAsync(alvo.IdExecucao, alteracoes.Hash, cancellationToken);
         ObservadorDoRoteiro? observado = null;
+        var limite = new LimiteDaConta(contas, configuracao.Driver);
         var resultado = await TurnoAsync(alvo, controle, roteiro, pedido,
             PromptDeRevisao(roteiro, participante, objetivo, passo.Rodada, alteracoes, anteriores) + DescricaoDaValidacao(validado),
             lembrete: async token => await VereditoAsync(alvo.IdEtapa, token) is null
                 ? "Você ainda não registrou o veredito. Registre agora com a ferramenta entregar_resultado do " +
                   "dante_coordenacao (aprovado, requer_correcoes com os itens, ou bloqueado); texto livre não conta."
                 : null,
-            cancellationToken, visto => observado = visto);
+            limite, cancellationToken, visto => observado = visto);
         // Limite real durante a revisão (#369, AD-96): a revisão só lê, então o passo volta à fila e recomeça, em sessão nova,
-        // quando a conta voltar. Um veredito já registrado vale, e o passo segue.
-        if (contas is not null && resultado.EstadoFinal == EstadoDaEtapa.Falhou &&
-            ErroDeLimiteDoProvedor.Parece(resultado.Erro) &&
-            await VereditoAsync(alvo.IdEtapa, CancellationToken.None) is null)
+        // quando a conta voltar. Um veredito já registrado no turno do limite vale (#403): o passo segue como uma revisão
+        // concluída, pela mesma conferência do hash e pelo veredito, e a conta continua fechada pelo limite.
+        if (resultado.EstadoFinal == EstadoDaEtapa.Falhou && limite.Registrar(resultado.Erro) is { } registro)
         {
-            var ate = await contas.RegistrarLimiteAsync(configuracao.Driver, CancellationToken.None);
-            throw new ContaIndisponivelException($"a conta {configuracao.Driver} atingiu o limite do provider na revisão", ate);
+            if (await VereditoAsync(alvo.IdEtapa, CancellationToken.None) is null)
+            {
+                var ate = await registro;
+                throw new ContaIndisponivelException($"a conta {configuracao.Driver} atingiu o limite do provider na revisão", ate);
+            }
+            resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Concluida);
         }
         if (resultado.EstadoFinal != EstadoDaEtapa.Concluida)
         {
@@ -615,15 +638,23 @@ public sealed class ExecutorDeRoteirosDaFila(
     // Uma sessão reservada, um turno (e um lembrete opcional), encerrada sempre. Posse perdida cancela o token.
     private async Task<ResultadoDaEtapaDto> TurnoAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle,
         RoteiroDaExecucaoDto roteiro, SessionStartRequest pedido, string prompt,
-        Func<CancellationToken, Task<string?>>? lembrete, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<string?>>? lembrete, LimiteDaConta limite, CancellationToken cancellationToken,
         Action<ObservadorDoRoteiro>? observar = null)
     {
+        // Primeira sessão do passo: a conta é conferida de novo logo antes de a etapa iniciar (#403, AD-133). Entre a admissão e
+        // aqui cabem a leitura de cota da continuidade e o preparo da revisão; um limite recebido nesse intervalo, por qualquer
+        // execução, devolve o trabalho à fila sem contar tentativa, mesmo que a continuidade tenha mantido o passo. As sessões
+        // seguintes do mesmo passo (correção pela validação) já conferem o limite antes de abrir e decidem o desfecho por ele.
+        if (!controle.Iniciada) contas?.ExigirContaAberta(pedido.Agent);
         await controle.IniciarAsync(cancellationToken);
-        var observador = new ObservadorDoRoteiro(Sessoes, roteiro.IdDoUsuarioNoCanal);
+        var observador = new ObservadorDoRoteiro(Sessoes, roteiro.IdDoUsuarioNoCanal, limite);
         observar?.Invoke(observador);
         var iniciada = await Sessoes.StartAsync(pedido with { Observer = observador }, cancellationToken);
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
+        {
+            limite.Receber(iniciada.Error);
             return new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: iniciada.Error ?? "Sessão não iniciada.");
+        }
         try
         {
             if (await Sessoes.LedgerNumberWrittenAsync(roteiro.IdDoUsuarioNoCanal, sessao.Id, cancellationToken) is { } numero)
@@ -632,6 +663,8 @@ public sealed class ExecutorDeRoteirosDaFila(
             if (desfecho.EstadoFinal == EstadoDaEtapa.Concluida && lembrete is not null &&
                 await lembrete(cancellationToken) is { } texto)
                 desfecho = await EnviarAsync(roteiro, sessao.Id, observador, texto, cancellationToken);
+            // Envio recusado por limite: a conta fecha antes da sessão (#403).
+            if (desfecho.EstadoFinal == EstadoDaEtapa.Falhou) limite.Receber(desfecho.Erro);
             return desfecho;
         }
         finally

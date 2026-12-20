@@ -72,6 +72,8 @@ Desligada por padrão. Com os limites no host, a esteira continua sozinha, na me
 | Rodadas de correção esgotadas, com o revisor ainda pedindo correções | `Orquestracao__Esteira__RodadasAdicionais` (0 a 10) |
 | Sessão de escrita encerrada antes do fim (prazo, reinício, credencial curta) | `Orquestracao__Esteira__RetomadasDeEscrita` (0 a 5) |
 
+Estouro do limite de memória do sandbox não encerra a sessão: morre o processo que estourou, e o agente vê o código 137 (AD-156).
+
 Veredito "bloqueado", conteúdo alterado depois da revisão, erro desconhecido e limite atingido continuam chamando você. Execução parada
 antes de ligar os limites: `esteira-retomar <E…>`.
 
@@ -110,7 +112,8 @@ Falha do host espera e se resolve sozinha; não reprova o resultado, não gasta 
 ## O que ainda é seu
 
 - Merge e atualização de PR atrasada em relação à `main`.
-- Disparar o CI em projeto com CI manual (o próprio D.A.N.T.E.), e depois `esteira-retomar`.
+- Disparar o CI em projeto com CI manual, e depois `esteira-retomar`, quando o host não declara o disparo ou a autorização não inclui
+  `github.disparar_ci`. Com os dois, a esteira dispara o CI do head publicado uma vez, se nenhum CI começou nele (#417).
 - CI vermelho depois da PR: a esteira para e mostra o motivo.
 - Issue escrita por outra pessoa: use o fluxo supervisionado.
 - Mudança de política, grupo ou ações: outra operação, com outro hash.

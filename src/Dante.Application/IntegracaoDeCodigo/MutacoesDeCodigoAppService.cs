@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Dante.Application.Execucoes;
+using Dante.Application.IntegracaoDeCi;
 using Dante.Application.SegurancaDoBrain;
 using Dante.Domain.Execucoes;
 
@@ -18,7 +19,8 @@ public sealed class MutacoesDeCodigoAppService(
     IRepositoriosDeCodigo repositorios,
     IProvedorDeCodigo provedor,
     IInspecaoDePublicacao inspecao,
-    IMutacoesDeCodigo mutacoes) : IMutacoesDeCodigoAppService
+    IMutacoesDeCodigo mutacoes,
+    IDisparosDeCi? disparos = null) : IMutacoesDeCodigoAppService
 {
     // O que cada ação faz no provedor, fixo no payload: mudar o alcance de uma ação é mudar o hash.
     public static IReadOnlyList<string> Capacidades(DefinicaoDeAcao acao) => acao.Nome switch
@@ -28,6 +30,8 @@ public sealed class MutacoesDeCodigoAppService(
         "github.abrir_pull_request" => ["github.pulls.criar"],
         "github.comentar_revisao" => ["github.pulls.comentar"],
         "github.encaminhar_para_revisao" => ["github.issues.comentar", "github.issues.labels"],
+        "github.disparar_ci" => ["github.actions.disparar"],
+        "github.atualizar_branch" => ["git.push"],
         _ => throw new ArgumentOutOfRangeException(nameof(acao), "Ação fora das mutações de código.")
     };
 
@@ -89,6 +93,23 @@ public sealed class MutacoesDeCodigoAppService(
             cancellationToken);
         return await PedirAsync(dono, execucao, CatalogoDeAcoes.EncaminharParaRevisao, repositorio, parametros,
             cancellationToken);
+    }
+
+    public async Task<PedidoDeAcaoDto> SolicitarDisparoDeCiAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias,
+        int pullRequest, CancellationToken cancellationToken = default)
+    {
+        var execucao = await ExecucaoDoDonoAsync(dono, idExecucao, cancellationToken);
+        var (repositorio, parametros) = await FatosDoDisparoAsync(alias, pullRequest, execucao, null, cancellationToken);
+        return await PedirAsync(dono, execucao, CatalogoDeAcoes.DispararCi, repositorio, parametros, cancellationToken);
+    }
+
+    public async Task<PedidoDeAcaoDto> SolicitarAtualizacaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias,
+        int issue, int pullRequest, string branch, CancellationToken cancellationToken = default)
+    {
+        var execucao = await ExecucaoDoDonoAsync(dono, idExecucao, cancellationToken);
+        var nome = CodigoValidator.ExigirBranchDoDante(branch);
+        var (repositorio, parametros) = await FatosDaAtualizacaoAsync(alias, issue, pullRequest, nome, execucao, cancellationToken);
+        return await PedirAsync(dono, execucao, CatalogoDeAcoes.AtualizarBranch, repositorio, parametros, cancellationToken);
     }
 
     public async Task<Guid?> LocalizarExecucaoAsync(ProprietarioDaExecucao dono, string codigo,
@@ -285,11 +306,11 @@ public sealed class MutacoesDeCodigoAppService(
         if (pr.Estado != EstadoDoPullRequestDeCodigo.Aberto || pr.DeFork)
             throw new InvalidOperationException($"A PR #{pullRequest} não está aberta neste repositório; nada foi pedido.");
         var idDoRepositorio = Numero(repositorio.IdNoProvedor!.Value);
+        // A abertura que criou esta PR (#416): "já aplicada" ou outra PR da mesma branch não contam.
         var abertura = (await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken)).Any(a =>
-            a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
             a.Alvo == repositorio.Alias && PayloadDaAcao.Parametro(a.Payload, "repositorio_id") == idDoRepositorio &&
             PayloadDaAcao.Parametro(a.Payload, "issue") == Numero(issue) &&
-            PayloadDaAcao.Parametro(a.Payload, "branch") == pr.BranchDoHead);
+            ProvaDaAbertura.ComprovaParaEncaminhar(a, pr.Numero, pr.BranchDoHead));
         if (!abertura)
             throw new InvalidOperationException($"A PR #{pullRequest} não foi aberta pelo D.A.N.T.E. para a Issue #{issue} " +
                 $"na execução {execucao.Codigo}; nada foi pedido.");
@@ -308,6 +329,151 @@ public sealed class MutacoesDeCodigoAppService(
             ["repositorio_id"] = idDoRepositorio
         }));
     }
+
+    // O disparo do CI manual (#417, AD-132): o host declara o workflow e o começo da branch para este repositório; a PR está aberta e é
+    // do próprio repositório. O texto da PR não prova nada; o ledger desta execução prova, para o mesmo repositório e branch:
+    // - o head: é o último commit da cadeia publicada (CadeiaDePublicacao: a publicação e os avanços, #416), e a ação que o publicou foi
+    //   cumprida (Executada, ou Incerta com o efeito comprovado agora no provedor; efeito negativo ou leitura inconclusiva não cumprem);
+    // - a autoria: a abertura que criou esta PR, para a base dela (ProvaDaAbertura), sobre um commit da cadeia. A PR que já existia
+    //   ("Já aplicada"), de outra base, ou o resultado gravado antes da AD-132 não comprovam autoria.
+    // Um disparo por commit: outro pedido desta execução para o mesmo head, ainda vivo ou já cumprido, recusa. O head lido prende o pedido.
+    private async Task<(RepositorioDeCodigo, string)> FatosDoDisparoAsync(string alias, int pullRequest, Execucao execucao,
+        Guid? pedidoAtual, CancellationToken cancellationToken)
+    {
+        var (repositorio, _) = await RepositorioAsync(alias, cancellationToken);
+        var disparo = disparos?.Obter(repositorio.Alias) ??
+            throw new InvalidOperationException($"O host não declara disparo de CI para {repositorio.Alias}; nada foi pedido.");
+        var pr = await provedor.ObterPullRequestAsync(repositorio, CodigoValidator.ExigirNumero(pullRequest, nameof(pullRequest)),
+            cancellationToken);
+        if (!repositorio.Corresponde(pr.Repositorio) || pr.Repositorio.IdNoProvedor != repositorio.IdNoProvedor ||
+            pr.Numero != pullRequest)
+            throw new InvalidOperationException("O provedor devolveu uma PR de outro repositório; nada foi pedido.");
+        if (pr.Estado != EstadoDoPullRequestDeCodigo.Aberto || pr.DeFork)
+            throw new InvalidOperationException($"A PR #{pullRequest} não está aberta neste repositório; nada foi pedido.");
+        if (!disparo.Permite(pr.BranchDoHead))
+            throw new InvalidOperationException($"A branch da PR #{pullRequest} não é das que o host permite disparar; nada foi pedido.");
+        var idDoRepositorio = Numero(repositorio.IdNoProvedor!.Value);
+        var acoes = await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
+        bool DoRepositorio(AprovacaoDeAcao a) =>
+            a.Alvo == repositorio.Alias && PayloadDaAcao.Parametro(a.Payload, "repositorio_id") == idDoRepositorio;
+        var daBranch = acoes.Where(a => DoRepositorio(a) && PayloadDaAcao.Parametro(a.Payload, "branch") == pr.BranchDoHead).ToArray();
+
+        var confirmadas = new HashSet<Guid>();
+        foreach (var incerta in CadeiaDePublicacao.Incertas(daBranch, pr.BranchDoHead)
+                     .Where(a => PayloadDaAcao.Parametro(a.Payload, "commit") == pr.ShaDoHead))
+            if (await EfeitoConfirmadoAsync(incerta, cancellationToken) == true) confirmadas.Add(incerta.Id);
+        var cadeia = CadeiaDePublicacao.De(daBranch, pr.BranchDoHead, confirmadas);
+        if (cadeia?.Head != pr.ShaDoHead || !daBranch.Any(a =>
+                (a.Acao == CatalogoDeAcoes.PublicarBranch.Nome || a.Acao == CatalogoDeAcoes.AtualizarBranch.Nome) &&
+                PayloadDaAcao.Parametro(a.Payload, "commit") == pr.ShaDoHead &&
+                (a.Estado == EstadoDaAprovacaoDeAcao.Executada || confirmadas.Contains(a.Id))))
+            throw new InvalidOperationException($"A PR #{pullRequest} não está no head que o D.A.N.T.E. publicou na execução " +
+                $"{execucao.Codigo}; nada foi pedido.");
+        if (!daBranch.Any(a => ProvaDaAbertura.Comprova(a, pr.Numero, pr.BranchDoHead, pr.BranchDaBase) &&
+                               cadeia.Commits.Contains(PayloadDaAcao.Parametro(a.Payload, "commit"))))
+            throw new InvalidOperationException($"A PR #{pullRequest} não foi criada pelo D.A.N.T.E. na execução {execucao.Codigo} " +
+                "(autoria não comprovada); nada foi pedido.");
+        if (acoes.Any(a => a.Id != pedidoAtual && a.Acao == CatalogoDeAcoes.DispararCi.Nome && DoRepositorio(a) &&
+                PayloadDaAcao.Parametro(a.Payload, "head") == pr.ShaDoHead && a.Estado is EstadoDaAprovacaoDeAcao.Pendente or
+                    EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao or EstadoDaAprovacaoDeAcao.Executada or
+                    EstadoDaAprovacaoDeAcao.Incerto))
+            throw new InvalidOperationException($"O CI da PR #{pullRequest} já foi pedido no head {pr.ShaDoHead[..12]}; nada foi pedido.");
+        return (repositorio, Json(new Dictionary<string, string>
+        {
+            ["branch"] = pr.BranchDoHead,
+            ["head"] = pr.ShaDoHead,
+            ["pull_request"] = Numero(pr.Numero),
+            ["pull_request_id"] = Numero(pr.IdNoProvedor),
+            ["repositorio_id"] = idDoRepositorio,
+            ["workflow"] = disparo.Workflow
+        }));
+    }
+
+    // O avanço da branch da PR (#416, AD-131). A PR tem de ser a que o D.A.N.T.E. abriu nesta execução para a Issue, da branch
+    // pedida, aberta. O head esperado não é lido no GitHub, é o do ledger: o commit da publicação executada nesta execução,
+    // seguido pelos avanços executados depois dela. Se a PR ou a branch remota estão em outro commit, alguém mais escreveu
+    // nela: nada é pedido, e a decisão é do dono. A branch local precisa avançar a partir desse head, sobre a mesma base.
+    private async Task<(RepositorioDeCodigo, string)> FatosDaAtualizacaoAsync(string alias, int issue, int pullRequest,
+        string branch, Execucao execucao, CancellationToken cancellationToken)
+    {
+        var (repositorio, baseLida) = await RepositorioAsync(alias, cancellationToken);
+        await IssueEmTrabalhoAsync(repositorio, issue, cancellationToken);
+        var pr = await provedor.ObterPullRequestAsync(repositorio, CodigoValidator.ExigirNumero(pullRequest, nameof(pullRequest)),
+            cancellationToken);
+        if (!repositorio.Corresponde(pr.Repositorio) || pr.Repositorio.IdNoProvedor != repositorio.IdNoProvedor ||
+            pr.Numero != pullRequest)
+            throw new InvalidOperationException("O provedor devolveu uma PR de outro repositório; nada foi pedido.");
+        if (pr.Estado != EstadoDoPullRequestDeCodigo.Aberto || pr.DeFork)
+            throw new InvalidOperationException($"A PR #{pullRequest} não está aberta neste repositório; nada foi pedido.");
+        if (pr.BranchDoHead != branch || pr.BranchDaBase != baseLida.BranchPadrao)
+            throw new InvalidOperationException($"A PR #{pullRequest} não é da branch {branch} para {baseLida.BranchPadrao}; " +
+                "nada foi pedido.");
+
+        var idDoRepositorio = Numero(repositorio.IdNoProvedor!.Value);
+        var ledger = await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
+        var doPedido = ledger.Where(a => a.Alvo == repositorio.Alias &&
+            PayloadDaAcao.Parametro(a.Payload, "repositorio_id") == idDoRepositorio &&
+            PayloadDaAcao.Parametro(a.Payload, "issue") == Numero(issue) &&
+            PayloadDaAcao.Parametro(a.Payload, "branch") == branch).ToArray();
+        var remoto = await provedor.ObterShaDaBranchAsync(repositorio, branch, cancellationToken);
+        // Um push sem resposta cujo commit a branch mostra agora aconteceu (AD-144), por mais que tenha demorado a aparecer.
+        var incertas = CadeiaDePublicacao.Incertas(doPedido, branch);
+        var cadeia = CadeiaDePublicacao.De(doPedido, branch,
+                incertas.Where(a => PayloadDaAcao.Parametro(a.Payload, "commit") == remoto).Select(a => a.Id).ToHashSet()) ??
+            throw new InvalidOperationException($"A branch {branch} não foi publicada pelo D.A.N.T.E. na execução " +
+                $"{execucao.Codigo}; nada foi pedido.");
+        // A PR consultada é a que o D.A.N.T.E. criou (não uma que já existia, nem outra aberta depois com o mesmo head), e a
+        // criação foi sobre um commit da cadeia publicada.
+        if (!doPedido.Any(a => ProvaDaAbertura.Comprova(a, pr.Numero, branch) &&
+                                 cadeia.Commits.Contains(PayloadDaAcao.Parametro(a.Payload, "commit"))))
+            throw new InvalidOperationException($"A PR #{pullRequest} não foi aberta pelo D.A.N.T.E. para a Issue #{issue} " +
+                $"na execução {execucao.Codigo}; nada foi pedido.");
+        var baseDoCommit = cadeia.Base;
+        var head = cadeia.Head;
+        // Um avanço deste head ainda sem efeito visível: o push pode ter acontecido, e nada é enviado por cima dele.
+        if (remoto == head && incertas.FirstOrDefault(a => PayloadDaAcao.Parametro(a.Payload, "head") == head) is { } incerta)
+            throw new InvalidOperationException($"O avanço da branch {branch} para " +
+                $"{PayloadDaAcao.Parametro(incerta.Payload, "commit")?[..12]} ficou incerto e ainda não aparece no GitHub; nada é reenviado.");
+        // Commit de outra pessoa: o aviso vai ao dono também quando a mudança aparece só na remontagem da aprovação.
+        if (pr.ShaDoHead != head)
+            throw new RemontagemRecusadaComAvisoException(IntervencaoNaPr(pullRequest, branch, pr.ShaDoHead, head));
+        if (remoto != head)
+            throw new RemontagemRecusadaComAvisoException(IntervencaoNaPr(pullRequest, branch, remoto, head));
+
+        var inspecionada = await inspecao.InspecionarAtualizacaoAsync(repositorio, branch, baseDoCommit, head, cancellationToken);
+        if (inspecionada.Violacao is { } violacao)
+            throw new InvalidOperationException($"A branch {branch} não pode avançar: {violacao}. Nada foi pedido.");
+        if (inspecionada.Base != baseDoCommit || inspecionada.Head != head)
+            throw new InvalidOperationException("A inspeção conferiu outra base ou outro head; nada foi pedido.");
+        // A entrega incremental: o commit que avança é o da entrega executada do artefato revisado, gravado sobre o head
+        // publicado. Um commit feito por outra via na branch local, mesmo descendente, não é o que o dono aprovou.
+        if (!ledger.Any(a => a.Acao == CatalogoDeAcoes.EntregarArtefatoDoRoteiro.Nome &&
+                             a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
+                             PayloadDaAcao.Parametro(a.Payload, "branch") == branch &&
+                             PayloadDaAcao.Parametro(a.Payload, "base") == head &&
+                             EntregaDoArtefatoAppService.CommitEntregue(a) == inspecionada.Commit))
+            throw new InvalidOperationException($"O commit {inspecionada.Commit[..12]} da branch {branch} não é a entrega do " +
+                $"artefato revisado sobre {head[..12]}; nada foi pedido.");
+        return (repositorio, Json(new Dictionary<string, string>
+        {
+            ["arquivos"] = Numero(inspecionada.Arquivos),
+            ["base"] = baseDoCommit,
+            ["base_branch"] = baseLida.BranchPadrao,
+            ["branch"] = branch,
+            ["commit"] = inspecionada.Commit,
+            ["commits"] = Numero(inspecionada.Commits),
+            ["head"] = head,
+            ["issue"] = Numero(issue),
+            ["pull_request"] = Numero(pr.Numero),
+            ["pull_request_id"] = Numero(pr.IdNoProvedor),
+            ["repositorio_id"] = idDoRepositorio
+        }));
+    }
+
+    // Um commit que o D.A.N.T.E. não publicou na branch da PR: nada é pedido nem executado, e a correção volta ao dono.
+    private static string IntervencaoNaPr(int pullRequest, string branch, string? atual, string esperado) =>
+        $"A PR #{pullRequest} tem commit que o D.A.N.T.E. não publicou (branch {branch} em {atual?[..12] ?? "ausente"}, " +
+        $"esperado {esperado[..12]}); nada foi pedido nem enviado, e a correção fica com o dono.";
 
     // ---- remontagem ----
 
@@ -340,6 +506,11 @@ public sealed class MutacoesDeCodigoAppService(
             fatos = await FatosDoComentarioAsync(alias, Inteiro("pull_request"), Parametro("corpo"), cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.EncaminharParaRevisao))
             fatos = await FatosDoEncaminhamentoAsync(alias, Inteiro("issue"), Inteiro("pull_request"), execucao,
+                cancellationToken);
+        else if (ReferenceEquals(acao, CatalogoDeAcoes.DispararCi))
+            fatos = await FatosDoDisparoAsync(alias, Inteiro("pull_request"), execucao, aprovacao.Id, cancellationToken);
+        else if (ReferenceEquals(acao, CatalogoDeAcoes.AtualizarBranch))
+            fatos = await FatosDaAtualizacaoAsync(alias, Inteiro("issue"), Inteiro("pull_request"), Parametro("branch"), execucao,
                 cancellationToken);
         else throw new InvalidOperationException("Ação fora das mutações de código.");
 
@@ -394,6 +565,23 @@ public sealed class MutacoesDeCodigoAppService(
             throw new InvalidOperationException($"A Issue #{issue} não está reivindicada ({TransicoesDeStatus.EmAndamento}); " +
                 "nada foi pedido.");
         return lida;
+    }
+
+    // A Issue aberta, ainda em trabalho do D.A.N.T.E.: reivindicada ou já encaminhada para revisão (a PR pode ser corrigida
+    // nos dois). Qualquer outro status, ou mais de um, recusa.
+    private async Task IssueEmTrabalhoAsync(RepositorioDeCodigo repositorio, int issue, CancellationToken cancellationToken)
+    {
+        var lida = await provedor.ObterIssueAsync(repositorio, CodigoValidator.ExigirNumero(issue, nameof(issue)),
+            cancellationToken);
+        if (!repositorio.Corresponde(lida.Repositorio) || lida.Repositorio.IdNoProvedor != repositorio.IdNoProvedor ||
+            lida.Numero != issue)
+            throw new InvalidOperationException("O provedor devolveu outra Issue; nada foi pedido.");
+        if (lida.EhPullRequest || lida.Estado != EstadoDoItemDeCodigo.Aberto)
+            throw new InvalidOperationException($"A Issue #{issue} não está aberta; nada foi pedido.");
+        var status = lida.Labels.Where(l => l.StartsWith(PoliticaDaEsteira.PrefixoDeStatus, StringComparison.Ordinal)).ToArray();
+        if (status is not [TransicoesDeStatus.EmAndamento or TransicoesDeStatus.EmRevisao])
+            throw new InvalidOperationException($"A Issue #{issue} não está em {TransicoesDeStatus.EmAndamento} nem em " +
+                $"{TransicoesDeStatus.EmRevisao}; nada foi pedido.");
     }
 
     // O desfecho da porta no vocabulário do gateway: JaAplicada é a ação cumprida (o efeito já existia).
