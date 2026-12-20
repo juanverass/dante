@@ -13,6 +13,18 @@ internal static class FakeClaude
         var mode = ValueAfter(args, "--permission-mode") ?? "manual";
         var turns = 0;
         string? waitingFor = null;
+        // An explicit limit signal already sent in the active turn; the interrupt ends it with the failed result that repeats
+        // the refusal (#403).
+        var limitSignaled = false;
+        void RateLimitEvent(string status, string window = "five_hour", long resetsAt = 4102444800) => Send(new JsonObject
+        {
+            ["type"] = "rate_limit_event",
+            ["rate_limit_info"] = new JsonObject
+            {
+                ["status"] = status, ["rateLimitType"] = window, ["resetsAt"] = resetsAt, ["utilization"] = 0.97
+            },
+            ["session_id"] = "s-1"
+        });
         var turnActive = false;
         // A /compact waiting for an interrupt (compact-hang, #121).
         var compacting = false;
@@ -86,6 +98,12 @@ internal static class FakeClaude
                                 : ControlResponse((string)message["request_id"]!, "success", payload: Usage(args)));
                         break;
                     }
+                    // The provider refuses the start by its usage limit (#403).
+                    if ((string?)request["subtype"] == "initialize" && args.Contains("limit-init"))
+                    {
+                        Send(ControlResponse((string)message["request_id"]!, "error", "429 rate_limit_error: usage limit reached."));
+                        break;
+                    }
                     if ((string?)request["subtype"] == "initialize" && args.Contains("reject-init"))
                     {
                         Send(ControlResponse((string)message["request_id"]!, "error", "initialize rejected"));
@@ -105,6 +123,23 @@ internal static class FakeClaude
                         });
                         Assistant("Compaction canceled.");
                         Result(true, "");
+                    }
+                    else if ((string?)request["subtype"] == "interrupt" && turnActive && limitSignaled)
+                    {
+                        // The failed result repeats the refusal already signaled in the turn (#403).
+                        limitSignaled = false;
+                        Result(false, "429 rate_limit_error: usage limit reached.");
+                    }
+                    else if ((string?)request["subtype"] == "interrupt" && turnActive && args.Contains("limit-on-interrupt"))
+                    {
+                        // The provider's limit arrives with the interrupt already requested: only errors carry it (#403).
+                        turnActive = false;
+                        waitingFor = null;
+                        Send(new JsonObject
+                        {
+                            ["type"] = "result", ["subtype"] = "error_during_execution", ["is_error"] = true,
+                            ["errors"] = new JsonArray("429 rate_limit_error: usage limit reached.")
+                        });
                     }
                     else if ((string?)request["subtype"] == "interrupt" && turnActive)
                     {
@@ -313,6 +348,62 @@ internal static class FakeClaude
                             break;
                         case "fail":
                             Result(false, "boom");
+                            break;
+                        case "limit":
+                            // The turn ends refused by the provider's usage limit (#403).
+                            Result(false, "429 rate_limit_error: usage limit reached.");
+                            break;
+                        case "limit-signal":
+                            // A warning is not a refusal; the rejected status is, with the result still pending (#403).
+                            RateLimitEvent("allowed_warning");
+                            RateLimitEvent("rejected");
+                            RateLimitEvent("rejected");
+                            limitSignaled = true;
+                            break;
+                        case "limit-windows":
+                            // Two windows refused in the same turn, each repeated, the result still pending (#403): the
+                            // second window (another reset) is a new refusal; the identical repetitions are not.
+                            RateLimitEvent("rejected");
+                            RateLimitEvent("rejected");
+                            RateLimitEvent("rejected", "seven_day", 4103049600);
+                            RateLimitEvent("rejected", "seven_day", 4103049600);
+                            limitSignaled = true;
+                            break;
+                        case "limit-assistant":
+                            // The assistant envelope marks the limit with a generic text, the result still pending (#403).
+                            Send(new JsonObject
+                            {
+                                ["type"] = "assistant",
+                                ["message"] = new JsonObject
+                                {
+                                    ["id"] = $"msg_{turns}", ["role"] = "assistant",
+                                    ["content"] = new JsonArray(new JsonObject
+                                    {
+                                        ["type"] = "text", ["text"] = "API Error: request refused."
+                                    })
+                                },
+                                ["error"] = "rate_limit",
+                                ["session_id"] = "s-1"
+                            });
+                            limitSignaled = true;
+                            break;
+                        case "rate-warning":
+                            // Allowed states only: no refusal (#403).
+                            RateLimitEvent("allowed_warning");
+                            RateLimitEvent("allowed");
+                            Assistant("still allowed");
+                            Result(true, "done");
+                            break;
+                        case "limit-errors":
+                            // A generic result; the limit comes only in errors (#403).
+                            turnActive = false;
+                            waitingFor = null;
+                            Send(new JsonObject
+                            {
+                                ["type"] = "result", ["subtype"] = "error_during_execution", ["is_error"] = true,
+                                ["result"] = "Execution error",
+                                ["errors"] = new JsonArray("429 rate_limit_error: usage limit reached.")
+                            });
                             break;
                         case "garbage":
                             Console.WriteLine("this is not json");

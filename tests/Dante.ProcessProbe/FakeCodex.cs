@@ -38,12 +38,12 @@ internal static class FakeCodex
             ["type"] = "agentMessage", ["id"] = $"msg-{turns}-{text.Length}", ["text"] = text
         });
 
-        void Complete(string status, string? error = null)
+        void Complete(string status, string? error = null, JsonNode? errorInfo = null)
         {
             var turn = new JsonObject { ["id"] = activeTurn, ["items"] = new JsonArray(), ["status"] = status };
             if (error is not null)
             {
-                turn["error"] = new JsonObject { ["message"] = error };
+                turn["error"] = new JsonObject { ["message"] = error, ["codexErrorInfo"] = errorInfo };
             }
 
             activeTurn = null;
@@ -70,9 +70,9 @@ internal static class FakeCodex
 
             void Reply(JsonObject result) => Send(new JsonObject { ["id"] = id, ["result"] = result });
 
-            void Fail(string error) => Send(new JsonObject
+            void Fail(string error, int code = -32600, JsonObject? data = null) => Send(new JsonObject
             {
-                ["id"] = id, ["error"] = new JsonObject { ["code"] = -32600, ["message"] = error }
+                ["id"] = id, ["error"] = new JsonObject { ["code"] = code, ["message"] = error, ["data"] = data }
             });
 
             if (method is null)
@@ -162,6 +162,18 @@ internal static class FakeCodex
                     if (args.Contains("reject-thread"))
                     {
                         Fail("thread rejected");
+                        break;
+                    }
+                    // The provider refuses the request by its usage limit (#403).
+                    if (args.Contains("limit-thread-info"))
+                    {
+                        // Generic text; only codexErrorInfo under the JSON-RPC data says it is the usage limit (#403).
+                        Fail("The request could not be completed.", data: new JsonObject { ["codexErrorInfo"] = "usageLimitExceeded" });
+                        break;
+                    }
+                    if (args.Contains("limit-thread"))
+                    {
+                        Fail("429 Too Many Requests: usage limit reached.");
                         break;
                     }
 
@@ -327,6 +339,17 @@ internal static class FakeCodex
                     if ((string?)parameters!["threadId"] != threadId)
                     {
                         Fail("unknown thread");
+                        break;
+                    }
+                    if (args.Contains("limit-turn-code"))
+                    {
+                        // Generic text; only the JSON-RPC code says it is a 429 (#403).
+                        Fail("The request could not be completed.", 429);
+                        break;
+                    }
+                    if (args.Contains("limit-turn"))
+                    {
+                        Fail("429 Too Many Requests: usage limit reached.");
                         break;
                     }
 
@@ -560,6 +583,95 @@ internal static class FakeCodex
                                 ["error"] = new JsonObject { ["message"] = "tentando de novo" }
                             });
                             Complete("completed");
+                            break;
+                        case "limit-retry":
+                            // A 429 that Codex will retry (#403): a warning for the session, still the account's limit.
+                            Notify("error", new JsonObject
+                            {
+                                ["threadId"] = threadId, ["turnId"] = activeTurn, ["willRetry"] = true,
+                                ["error"] = new JsonObject { ["message"] = "429 Too Many Requests: usage limit reached." }
+                            });
+                            Message("working");
+                            break;
+                        case "limit":
+                            Notify("error", new JsonObject
+                            {
+                                ["threadId"] = threadId, ["turnId"] = activeTurn, ["willRetry"] = false,
+                                ["error"] = new JsonObject { ["message"] = "429 Too Many Requests: usage limit reached." }
+                            });
+                            // The failed turn repeats the error it already notified.
+                            Complete("failed", "429 Too Many Requests: usage limit reached.");
+                            break;
+                        case "limit-retry-twice":
+                            // Two refusals in the same turn: a 429 retried and another 429 later, then the turn fails with it.
+                            for (var retry = 0; retry < 2; retry++)
+                            {
+                                Notify("error", new JsonObject
+                                {
+                                    ["threadId"] = threadId, ["turnId"] = activeTurn, ["willRetry"] = retry == 0,
+                                    ["error"] = new JsonObject { ["message"] = "429 Too Many Requests: usage limit reached." }
+                                });
+                                Message("working");
+                            }
+                            Complete("failed", "429 Too Many Requests: usage limit reached.");
+                            break;
+                        case "disconnect-then-limit":
+                            // A non-limit error Codex retries (a disconnect), then the turn fails by the limit only in
+                            // turn/completed (#403): the completion is a new refusal, not a repetition of the disconnect.
+                            Notify("error", new JsonObject
+                            {
+                                ["threadId"] = threadId, ["turnId"] = activeTurn, ["willRetry"] = true,
+                                ["error"] = new JsonObject { ["message"] = "stream disconnected before completion" }
+                            });
+                            Message("working");
+                            Complete("failed", "429 Too Many Requests: usage limit reached.");
+                            break;
+                        case "limit-retry-then-completed":
+                            // A 429 Codex retries, then the turn fails by the limit only in turn/completed (#403): two refusals.
+                            Notify("error", new JsonObject
+                            {
+                                ["threadId"] = threadId, ["turnId"] = activeTurn, ["willRetry"] = true,
+                                ["error"] = new JsonObject { ["message"] = "429 Too Many Requests: usage limit reached." }
+                            });
+                            Message("working");
+                            Complete("failed", "429 Too Many Requests: usage limit reached.");
+                            break;
+                        case "limit-info":
+                            // Generic text; codexErrorInfo says it is the usage limit, and the failed turn repeats it (#403).
+                            Notify("error", new JsonObject
+                            {
+                                ["threadId"] = threadId, ["turnId"] = activeTurn, ["willRetry"] = false,
+                                ["error"] = new JsonObject
+                                {
+                                    ["message"] = "The request could not be completed.", ["codexErrorInfo"] = "usageLimitExceeded"
+                                }
+                            });
+                            Complete("failed", "The request could not be completed.", "usageLimitExceeded");
+                            break;
+                        case "limit-info-retry":
+                            // Generic text with an HTTP 429 in codexErrorInfo, retried; the turn stays open (#403).
+                            Notify("error", new JsonObject
+                            {
+                                ["threadId"] = threadId, ["turnId"] = activeTurn, ["willRetry"] = true,
+                                ["error"] = new JsonObject
+                                {
+                                    ["message"] = "Reconnecting...",
+                                    ["codexErrorInfo"] = new JsonObject
+                                    {
+                                        ["responseStreamDisconnected"] = new JsonObject { ["httpStatusCode"] = 429 }
+                                    }
+                                }
+                            });
+                            Message("working");
+                            break;
+                        case "limit-info-completed-only":
+                            // Only turn/completed, generic text, codexErrorInfo keyed by the name (#403).
+                            Complete("failed", "The request could not be completed.",
+                                new JsonObject { ["usageLimitExceeded"] = new JsonObject() });
+                            break;
+                        case "limit-completed-only":
+                            // The turn fails by the limit without an error notification before it.
+                            Complete("failed", "429 Too Many Requests: usage limit reached.");
                             break;
                         case "garbage":
                             Console.WriteLine("this is not json");

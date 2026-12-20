@@ -20,6 +20,8 @@ namespace Dante.Worker.Execucoes;
 // valida e só então marca prontas e confere a guarda com elas. Qualquer recusa falha a etapa sem processo; capacidade
 // esgotada devolve o trabalho sem contar tentativa. A limpeza física (remove o que ficou limpo, preserva com motivo o
 // que tem alterações) é do processador, depois de qualquer desfecho da etapa de escrita.
+// Conta do provider (#403, AD-133): antes das worktrees e de qualquer sessão, a etapa ocupa uma vaga da conta do agente e confere
+// a cota, como o passo de roteiro (AD-96). Sem vaga, cota ou credencial, o processador devolve o trabalho sem contar tentativa.
 public sealed class ExecutorDeTarefasDaFila(
     IServiceScopeFactory escopos,
     JobRegistry jobs,
@@ -30,7 +32,8 @@ public sealed class ExecutorDeTarefasDaFila(
     IdentidadeDoProcessador? identidade = null,
     IGerenciadorDeWorktrees? gerenciador = null,
     Func<SessionRegistry>? registroDeSessoes = null,
-    ConfinamentoDeEscrita? confinamento = null) : IExecutorDeEtapa
+    ConfinamentoDeEscrita? confinamento = null,
+    ControleDeContas? contas = null) : IExecutorDeEtapa
 {
     // Capacidade de escrita do host (AD-79), conferida a cada tentativa: revogar no host recusa a etapa de escrita.
     private readonly ConfinamentoDeEscrita confinamento = confinamento ?? ConfinamentoDeEscrita.Padrao;
@@ -39,8 +42,9 @@ public sealed class ExecutorDeTarefasDaFila(
         "Fila de execuções indisponível (banco de dados). Nada foi enviado ao agente; tente novamente.";
 
     // A rodada da tarefa: abre a sessão reservada, roda o turno fora de transação, grava o resultado sob posse e só
-    // então responde. O token é cancelado no encerramento do Worker e quando a posse se perde.
-    public delegate Task ExecutarTarefa(ExecucaoSobPosse controle, CancellationToken cancellationToken);
+    // então responde. O token é cancelado no encerramento do Worker e quando a posse se perde. limite: onde a rodada entrega
+    // qualquer erro da sessão, para a conta parar de admitir assim que o provider recusar por limite (#403).
+    public delegate Task ExecutarTarefa(ExecucaoSobPosse controle, LimiteDaConta limite, CancellationToken cancellationToken);
 
     private readonly ConcurrentDictionary<long, Entrada> entradas = new();
 
@@ -109,7 +113,7 @@ public sealed class ExecutorDeTarefasDaFila(
     {
         if (!entradas.TryGetValue(numero, out var entrada)) return;
         entrada.Abortada = true;
-        entrada.Liberacao.TrySetResult((controle, _) => controle.ConcluirAsync(
+        entrada.Liberacao.TrySetResult((controle, _, _) => controle.ConcluirAsync(
             new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: erro), CancellationToken.None));
     }
 
@@ -129,6 +133,10 @@ public sealed class ExecutorDeTarefasDaFila(
             await RecusarAsync(alvo, controle, recusa);
             return;
         }
+        // A vaga fica ocupada até a rodada terminar; a abortada não abre sessão e não a ocupa.
+        var driver = plano.Versao.Configuracao.Driver;
+        using var vaga = entrada.Abortada || contas is null ? null
+            : await contas.OcuparAsync(driver, plano.Escrita, conferirCota: true, cancellationToken);
         try
         {
             if (!entrada.Abortada && plano.Escrita &&
@@ -138,7 +146,11 @@ public sealed class ExecutorDeTarefasDaFila(
                 await RecusarAsync(alvo, controle, recusaDaWorktree);
                 return;
             }
-            await executar(controle, cancellationToken);
+            // O preparo das worktrees pode demorar com a vaga já ocupada: um limite do provider recebido nele, por qualquer
+            // execução, devolve o trabalho à fila sem contar tentativa antes de a etapa iniciar (#403, AD-133). A reserva fica
+            // e é reutilizada na próxima tentativa.
+            if (!entrada.Abortada) contas?.ExigirContaAberta(driver);
+            await executar(controle, new LimiteDaConta(contas, driver), cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -278,8 +290,12 @@ public sealed class ExecutorDeTarefasDaFila(
         }
         var sessoes = registroDeSessoes!();
         var configuracao = retomada!.Versao.Configuracao;
+        // Conta do provider (#403): vaga e cota antes de iniciar a etapa, como a primeira.
+        using var vaga = contas is null ? null
+            : await contas.OcuparAsync(configuracao.Driver, escrita: false, conferirCota: true, cancellationToken);
+        var limite = new LimiteDaConta(contas, configuracao.Driver);
         await controle.IniciarAsync(cancellationToken);
-        var observador = new ObservadorDoRoteiro(sessoes, retomada.IdDoUsuarioNoCanal);
+        var observador = new ObservadorDoRoteiro(sessoes, retomada.IdDoUsuarioNoCanal, limite);
         var iniciada = await sessoes.StartAsync(new SessionStartRequest(retomada.IdDoUsuarioNoCanal, configuracao.Driver,
             contexto!, new Dictionary<string, string>(), MontagemDaTarefa.PerfilEfetivo,
             new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
@@ -290,6 +306,7 @@ public sealed class ExecutorDeTarefasDaFila(
             Observer: observador), cancellationToken);
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
         {
+            limite.Receber(iniciada.Error);
             await controle.ConcluirAsync(new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou,
                 Erro: iniciada.Error ?? "Sessão da retomada não iniciada."), CancellationToken.None);
             return;
@@ -302,7 +319,11 @@ public sealed class ExecutorDeTarefasDaFila(
             observador.ProximoTurno();
             var envio = await sessoes.SubmitReservedAsync(retomada.IdDoUsuarioNoCanal, sessao.Id,
                 new AgentInput(PromptDaRetomada(retomada), []), cancellationToken);
-            if (envio.Outcome == SubmitOutcome.Rejected) resultado = new(EstadoDaEtapa.Falhou, Erro: envio.Error);
+            if (envio.Outcome == SubmitOutcome.Rejected)
+            {
+                limite.Receber(envio.Error);
+                resultado = new(EstadoDaEtapa.Falhou, Erro: envio.Error);
+            }
             else
             {
                 var (desfecho, erro) = await observador.Turno.WaitAsync(cancellationToken);
