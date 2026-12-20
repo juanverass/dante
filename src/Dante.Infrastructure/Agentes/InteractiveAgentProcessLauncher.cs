@@ -20,6 +20,9 @@ public sealed class InteractiveAgentProcessLauncher(IAgentExecutableResolver exe
     public bool SuportaSandboxDeSo(AgentKind agente) => OperatingSystem.IsLinux() && sandbox?.Suporta(agente) == true &&
         (opcoes ?? OpcoesContencaoAgentes.DoAmbiente()).Modo == ModoContencaoAgentes.Estrito;
 
+    public string? InstrucoesDoProjetoNoSandbox(AgentKind agente, string projeto) =>
+        OperatingSystem.IsLinux() && SuportaSandboxDeSo(agente) ? sandbox!.InstrucoesDoProjeto(projeto) : null;
+
     // The structured protocols are UTF-8 JSONL; no BOM may precede the first line written to stdin.
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 

@@ -50,6 +50,9 @@ public sealed class SandboxDeSo : ICredencialDoAgente
     // lançamento, e a falta recusa a sessão.
     public bool Suporta(AgentKind agente) => opcoes.Provedores.ContainsKey(agente);
 
+    // Trecho do prompt do implementador com as ferramentas de build do projeto (#463, AD-146); nulo sem seção para o alias.
+    public string? InstrucoesDoProjeto(string? alias) => opcoes.FerramentasDe(alias)?.Instrucoes();
+
     // Credencial do host conferida antes de um passo (#369, AD-96), pela mesma regra do lançamento, que confere de novo.
     public CredencialInsuficiente? Conferir(AgentKind agente)
     {
@@ -111,6 +114,9 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         // A leitura isolada vê só o runtime mínimo e o próprio diretório: nenhuma raiz, cache ou banco do host.
         if (isolada && ((pedido.RaizesAdicionais?.Count ?? 0) > 0 || pedido.ComCacheNuGet || pedido.PostgreSqlDeTeste is not null))
             throw new AgentProcessStartException("Leitura isolada não monta repositório, cache NuGet nem banco; sessão recusada.");
+        // Ferramentas de projeto só na escrita (#463, AD-146): a revisão e a leitura isolada nunca as recebem.
+        if (pedido.Projeto is not null && pedido.Modo != ModoDoSandbox.Escrita)
+            throw new AgentProcessStartException("Ferramentas de projeto só na sessão de escrita; sessão recusada.");
         // Mesma regra de bindings dos lançamentos sem sandbox (#348): valor com credencial reservada do host recusa a
         // sessão antes de qualquer estado; nomes reservados são descartados pelo AmbienteDoSandbox.
         if (PoliticaDeAmbienteDosAgentes.ConferirBindings(request.EnvironmentVariables) is { } recusa)
@@ -144,6 +150,8 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         string trabalho;
         string[] adicionais, raizes, gits;
         string? nuget = null, postgreSql = null;
+        var ferramentasDoProjeto = opcoes.FerramentasDe(pedido.Projeto);
+        IReadOnlyList<MontagemDoProjeto> montagensDoProjeto = [];
         if (isolada)
         {
             // O diretório de trabalho do pedido não é montado: o agente trabalha no diretório vazio da própria sessão.
@@ -162,10 +170,23 @@ public sealed class SandboxDeSo : ICredencialDoAgente
             gits = raizes.Select(CaminhosDoSandbox.DiretorioGitComum).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
             if (gits.Any(git => raizes.Any(raiz => CaminhosDoSandbox.Contem(git, raiz))))
                 throw new AgentProcessStartException("Uma raiz do sandbox fica dentro de um diretório Git comum.");
+            // A base de outro projeto nunca entra pela raiz gravável ou pelo Git desta sessão (#463, AD-146), com ou sem seção
+            // própria: raiz ou Git que contenha a base de outro alias, ou fique dentro dela, recusa a sessão.
+            if (opcoes.BaseDeOutroProjetoSobreposta(pedido.Projeto, raizes.Concat(gits)) is { } sobreposicao)
+                throw new AgentProcessStartException(
+                    $"O caminho {sobreposicao.Caminho} da sessão se sobrepõe à base do projeto {sobreposicao.Alias}; sessão recusada.");
             // Cache declarado pelo host entra em toda sessão (#369, AD-98): o implementador compila e testa sem rede antes de entregar.
             if (pedido.ComCacheNuGet || opcoes.CacheNuGet is not null)
                 nuget = CaminhosDoSandbox.DiretorioReal(opcoes.CacheNuGet
                     ?? throw new AgentProcessStartException("Toolchain offline pedida sem cache NuGet configurado."), "Cache NuGet");
+            // Só as do alias da sessão: um projeto nunca recebe a montagem de outro. Origem ausente ou link recusa a sessão.
+            // Nem dentro do que a sessão já monta (binds comuns, outras bases, as raízes e o Git desta sessão).
+            if (ferramentasDoProjeto is not null)
+            {
+                var alias = pedido.Projeto!.ToLowerInvariant();
+                montagensDoProjeto = ferramentasDoProjeto.Resolver(alias, opcoes.HomeDoHost, opcoes.RaizDoEstado,
+                    opcoes.VisiveisAlemDe(alias).Concat(raizes).Concat(gits));
+            }
             postgreSql = pedido.PostgreSqlDeTeste is { } pg ? CaminhosDoSandbox.DiretorioReal(pg.DiretorioDoSocket, "Socket do PostgreSQL de teste") : null;
         }
 
@@ -192,7 +213,7 @@ public sealed class SandboxDeSo : ICredencialDoAgente
                 FerramentasDaUltimaSessao = ponte;
             }
             var plano = new PlanoDoSandbox(real, perfil.NomeDoExecutavel, pedido.Modo, trabalho, adicionais, gits, estado.Caminho,
-                comRede, nuget, postgreSql, ponte is not null);
+                comRede, nuget, postgreSql, ponte is not null, montagensDoProjeto);
             var inicio = new ProcessStartInfo(opcoes.Bubblewrap)
             {
                 UseShellExecute = false, WorkingDirectory = isolada ? estado.Trabalho : trabalho, CreateNoWindow = true,
@@ -201,7 +222,8 @@ public sealed class SandboxDeSo : ICredencialDoAgente
                 StandardErrorEncoding = modelo.StandardErrorEncoding
             };
             inicio.Environment.Clear();
-            var ambiente = AmbienteDoSandbox.Montar(perfil, request.EnvironmentVariables, comRede, gits.Length > 0, nuget is not null);
+            var ambiente = AmbienteDoSandbox.Montar(perfil, request.EnvironmentVariables, comRede, gits.Length > 0, nuget is not null,
+                ferramentasDoProjeto?.Ambiente);
             if (pedido.PostgreSqlDeTeste is { } teste)
                 ambiente["DANTE_TEST_POSTGRES"] = $"Host={AmbienteDoSandbox.DiretorioDoPostgreSql};Username={teste.Usuario};" +
                     $"Password={teste.Senha};Database={teste.Banco}";
@@ -209,8 +231,8 @@ public sealed class SandboxDeSo : ICredencialDoAgente
             foreach (var argumento in MontagemDoBubblewrap.Argumentos(plano, request.Arguments)) inicio.ArgumentList.Add(argumento);
 
             logger?.LogInformation(
-                "Sandbox de SO {Unidade}: provider {Provider}, modo {Modo}, {Raizes} raiz(es), rede {Rede}, ferramentas {Ferramentas}, credencial vence {Vencimento:u}",
-                estado.Unidade, request.Agent, pedido.Modo, raizes.Length,
+                "Sandbox de SO {Unidade}: provider {Provider}, modo {Modo}, {Raizes} raiz(es), {Montagens} montagem(ns) de projeto, rede {Rede}, ferramentas {Ferramentas}, credencial vence {Vencimento:u}",
+                estado.Unidade, request.Agent, pedido.Modo, raizes.Length, montagensDoProjeto.Count,
                 comRede ? string.Join(",", perfil.Egress) : "nenhuma",
                 ferramentas.Count == 0 ? "nenhuma" : string.Join(",", ferramentas.Select(canal => canal.Nome)), vencimento);
             var contido = await ContencaoSystemd.IniciarAsync(inicio, cancellationToken, identificador: estado.Id,

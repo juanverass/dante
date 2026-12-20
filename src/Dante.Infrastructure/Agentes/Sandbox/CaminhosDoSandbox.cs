@@ -16,6 +16,16 @@ internal static class CaminhosDoSandbox
         return p.Length == 0 || c == p || c.StartsWith(p + "/", StringComparison.Ordinal);
     }
 
+    // Regras de caminho das montagens só leitura de ferramentas sob /base (#369 e #463, AD-98 e AD-146), as mesmas na validação
+    // do artefato e na sessão de escrita: o destino fica sob /base, normalizado; a origem é um diretório próprio do host,
+    // absoluto e normalizado, nunca a raiz, um diretório de primeiro nível, a home ou um ancestral dela.
+    internal static bool DestinoSobABase(string? destino) =>
+        destino is not null && destino.StartsWith("/base/", StringComparison.Ordinal) && Path.GetFullPath(destino) == destino;
+
+    internal static bool OrigemPropria(string? origem, string homeDoHost) =>
+        origem is not null && Path.IsPathFullyQualified(origem) && Path.GetFullPath(origem).TrimEnd('/') == origem &&
+        origem.Count(c => c == '/') >= 2 && !Contem(origem, homeDoHost);
+
     // Diretório existente, absoluto, normalizado e sem link em nenhum componente.
     internal static string DiretorioReal(string caminho, string papel)
     {
@@ -28,6 +38,31 @@ internal static class CaminhosDoSandbox
         SemLinks(normalizado, papel);
         if (!Directory.Exists(normalizado)) throw new AgentProcessStartException($"{papel}: diretório inexistente.");
         return normalizado;
+    }
+
+    // Caminho real de um diretório do host, com os links de qualquer componente seguidos; a parte que não existe fica
+    // como está. Nulo quando não dá para resolver (laço de links, sem permissão). Só para comparar, nunca para montar.
+    internal static string? CaminhoResolvido(string caminho, int saltos = 40)
+    {
+        if (saltos <= 0 || !Path.IsPathFullyQualified(caminho)) return null;
+        try
+        {
+            var atual = "/";
+            var partes = Path.GetFullPath(caminho).Split('/', StringSplitOptions.RemoveEmptyEntries);
+            for (var i = 0; i < partes.Length; i++)
+            {
+                atual = Path.Combine(atual, partes[i]);
+                var info = new FileInfo(atual);
+                if (info.LinkTarget is not { } alvo) continue;
+                var destino = Path.GetFullPath(alvo, Path.GetDirectoryName(atual) ?? "/");
+                return CaminhoResolvido(Path.Combine([destino, .. partes[(i + 1)..]]), saltos - 1);
+            }
+            return atual;
+        }
+        catch (Exception falha) when (falha is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     internal static void SemLinks(string caminho, string papel)
