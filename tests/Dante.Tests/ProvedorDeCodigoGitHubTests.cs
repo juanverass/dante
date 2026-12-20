@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Dante.Application.Esteira;
 using Dante.Application.IntegracaoDeCi;
 using Dante.Application.IntegracaoDeCodigo;
 using Dante.Infrastructure.Contextos;
@@ -146,7 +147,7 @@ public sealed class ProvedorDeCodigoGitHubTests : IDisposable
         foreach (var invalida in new[]
                  {
                      "não é json",
-                     """{"versao":1,"repositorio":"dono/app","labelsExigidas":["status:ready"],"labelsBloqueantes":["type:epic"],"autorizadores":[1001]}""",
+                     """{"versao":1,"repositorio":"dono/app","labelsExigidas":["esteira:autorizada"],"labelsBloqueantes":["type:epic"],"autorizadores":[1001]}""",
                      """{"versao":1,"repositorio":"dono/app","labelsExigidas":["status:ready","esteira:autorizada"],"labelsBloqueantes":[],"autorizadores":[1001]}""",
                      """{"versao":1,"repositorio":"dono/app","labelsExigidas":["status:ready","esteira:autorizada"],"labelsBloqueantes":["type:epic"],"autorizadores":[]}""",
                      """{"versao":0,"repositorio":"dono/app","labelsExigidas":["status:ready","esteira:autorizada"],"labelsBloqueantes":["type:epic"],"autorizadores":[1001]}""",
@@ -397,8 +398,267 @@ public sealed class ProvedorDeCodigoGitHubTests : IDisposable
             new(16, MotivoDaExclusaoDaCandidata.AutoDependencia, 16),
             new ExclusaoDaCandidataDto(17, MotivoDaExclusaoDaCandidata.DependenciasAmbiguas)
         ], resultado.Excluidas);
+        // Só as autorizadas que esperam dependência entram na conta de quem destrava, com todas as declaradas (#464). A que
+        // depende de Issue ilegível (#13, #14) fica no mapa, e a ilegível é devolvida para impedi-la na contagem; a que depende
+        // de si mesma (#16), tem declaração ilegível (#17) ou externa (#15) também é devolvida como impedida.
+        Assert.Equal([11, 12, 13, 14], resultado.Bloqueadas.Keys.Order());
+        Assert.Equal([3], resultado.Bloqueadas[11]);
+        Assert.Equal([5, 6, 15, 16, 17], resultado.Ilegiveis);
+        Assert.Equal(0, OrdemDaEsteira.Destravadas(resultado.Bloqueadas, [5], resultado.Ilegiveis)[5]);
         // Cada dependência é lida uma vez por seleção.
         Assert.Single(github.Requisicoes, r => r.Url == $"{Raiz}/issues/1");
+    }
+
+    // #464 (AD-147): a #20 declara a #1, ilegível, e a #8. Contada, daria um ponto à #8 e a faria vencer a #7 empatada. A #21 declara
+    // a #8 e a #30; para na #8, ainda aberta, mas a #22, avaliada depois, mostra a #30 ilegível na mesma seleção, e a #21 também não
+    // conta. A #23 declara a #8 e a #20: presa à #20, também não conta. Todas continuam excluídas, cada dependência lida uma vez.
+    [Fact]
+    public async Task DependenciaIlegivelNaoDaPontoAsOutrasDeclaradas()
+    {
+        Politica();
+        Repositorio();
+        var corpos = new Dictionary<int, string>
+        {
+            [7] = "## Dependências\n\nNenhuma.",
+            [8] = "## Dependências\n\nNenhuma.",
+            [20] = "## Dependências\n\n- #1\n- #8",
+            [21] = "## Dependências\n\n- #8\n- #30",
+            [22] = "## Dependências\n\n- #30",
+            [23] = "## Dependências\n\n- #8\n- #20"
+        };
+        github.Em(Listagem, Ok(Lista(corpos.Select(c => Issue(c.Key, corpo: c.Value)).ToArray())));
+        foreach (var (n, corpo) in corpos)
+        {
+            github.Em($"{Raiz}/issues/{n}", Ok(Issue(n, corpo: corpo)));
+            github.Em($"{Raiz}/issues/{n}/events?per_page=100&page=1", Ok(Autorizada()));
+        }
+        github.Em($"{Raiz}/issues/1", Status(HttpStatusCode.NotFound, """{"message":"Not Found"}"""));
+        github.Em($"{Raiz}/issues/30", Status(HttpStatusCode.NotFound, """{"message":"Not Found"}"""));
+
+        var resultado = await Selecao().SelecionarAsync("@app");
+
+        Assert.Equal(SituacaoDaSelecao.Concluida, resultado.Situacao);
+        Assert.Equal([7, 8], resultado.Candidatas.Select(c => c.Identidade.Numero));
+        Assert.Equal(
+        [
+            new(20, MotivoDaExclusaoDaCandidata.DependenciaNaoEncontrada, 1),
+            new(21, MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida, 8),
+            new(22, MotivoDaExclusaoDaCandidata.DependenciaNaoEncontrada, 30),
+            new(23, MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida, 8)
+        ], resultado.Excluidas);
+        Assert.Equal([1, 30], resultado.Ilegiveis);
+        var destrava = OrdemDaEsteira.Destravadas(resultado.Bloqueadas, [7, 8], resultado.Ilegiveis);
+        Assert.Equal(0, destrava[8]);
+        var ordem = OrdemDaEsteira.Ordenar(resultado.Candidatas.Select(c => new OpcaoDaEsteira(c.Identidade.Numero, 0, false)
+            { Destrava = destrava[c.Identidade.Numero] }), DateTimeOffset.UnixEpoch, TimeSpan.FromHours(6));
+        Assert.Equal([7, 8], ordem.Select(o => o.Issue));
+        // Sem leitura a mais: cada Issue da lista é relida uma vez nos gates e cada dependência uma vez por seleção (a #8 é as
+        // duas coisas; a #23 para na #8, aberta, e não lê a #20); a contagem só usa o que os gates já leram.
+        foreach (var (n, leituras) in new[] { (1, 1), (7, 1), (8, 2), (20, 1), (21, 1), (22, 1), (23, 1), (30, 1) })
+            Assert.Equal(leituras, github.Requisicoes.Count(r => r.Url == $"{Raiz}/issues/{n}"));
+    }
+
+    // #464 (AD-147): a #20 depende de si mesma e a #21 tem declaração ilegível; ambas saem antes de esperar dependência e
+    // nunca ficam livres. A #22 declara a #8 e a #20, a #23 declara a #8 e a #21: contadas, dariam pontos à #8 e a fariam vencer a
+    // #7 empatada. Todas continuam excluídas pelos mesmos motivos, sem leitura a mais.
+    [Fact]
+    public async Task AutodependenciaOuDeclaracaoIlegivelNaoDaPontoAsOutrasDeclaradas()
+    {
+        Politica();
+        Repositorio();
+        var corpos = new Dictionary<int, string>
+        {
+            [7] = "## Dependências\n\nNenhuma.",
+            [8] = "## Dependências\n\nNenhuma.",
+            [20] = "## Dependências\n\n- #20",
+            [21] = "## Dependências\n\nNenhuma para a análise; depende das decisões D1–D9.",
+            [22] = "## Dependências\n\n- #8\n- #20",
+            [23] = "## Dependências\n\n- #8\n- #21"
+        };
+        github.Em(Listagem, Ok(Lista(corpos.Select(c => Issue(c.Key, corpo: c.Value)).ToArray())));
+        foreach (var (n, corpo) in corpos)
+        {
+            github.Em($"{Raiz}/issues/{n}", Ok(Issue(n, corpo: corpo)));
+            github.Em($"{Raiz}/issues/{n}/events?per_page=100&page=1", Ok(Autorizada()));
+        }
+
+        var resultado = await Selecao().SelecionarAsync("@app");
+
+        Assert.Equal(SituacaoDaSelecao.Concluida, resultado.Situacao);
+        Assert.Equal([7, 8], resultado.Candidatas.Select(c => c.Identidade.Numero));
+        Assert.Equal(
+        [
+            new(20, MotivoDaExclusaoDaCandidata.AutoDependencia, 20),
+            new ExclusaoDaCandidataDto(21, MotivoDaExclusaoDaCandidata.DependenciasAmbiguas),
+            new(22, MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida, 8),
+            new(23, MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida, 8)
+        ], resultado.Excluidas);
+        Assert.Equal([22, 23], resultado.Bloqueadas.Keys.Order());
+        Assert.Equal([20, 21], resultado.Ilegiveis);
+        var destrava = OrdemDaEsteira.Destravadas(resultado.Bloqueadas, [7, 8], resultado.Ilegiveis);
+        Assert.Equal(0, destrava[8]);
+        var ordem = OrdemDaEsteira.Ordenar(resultado.Candidatas.Select(c => new OpcaoDaEsteira(c.Identidade.Numero, 0, false)
+            { Destrava = destrava[c.Identidade.Numero] }), DateTimeOffset.UnixEpoch, TimeSpan.FromHours(6));
+        Assert.Equal([7, 8], ordem.Select(o => o.Issue));
+        // Sem leitura a mais: cada Issue da lista é relida uma vez nos gates; a #8 também como dependência; a #20 e a #21 não são
+        // relidas como dependência, porque a #22 e a #23 param na #8, aberta.
+        foreach (var (n, leituras) in new[] { (7, 1), (8, 2), (20, 1), (21, 1), (22, 1), (23, 1) })
+            Assert.Equal(leituras, github.Requisicoes.Count(r => r.Url == $"{Raiz}/issues/{n}"));
+    }
+
+    // #464 (AD-147): toda Issue que a própria declaração de dependências exclui nunca fica livre, qualquer que seja o motivo. A
+    // #20 tem a seção vazia, a #21 não tem a seção, a #24 declara Issue de outro repositório e a #25 declara dependências demais.
+    // A #22, a #23, a #26 e a #27 declaram a #8 e uma delas; param na #8, aberta, e não as releem. Contadas, dariam pontos à #8 e
+    // a fariam vencer a #7 empatada. Todas continuam excluídas pelos mesmos motivos, sem leitura a mais.
+    [Fact]
+    public async Task TodaExclusaoPelaDeclaracaoDeDependenciasImpedeQuemDependeDela()
+    {
+        Politica();
+        Repositorio();
+        var demais = string.Join('\n', Enumerable.Range(100, DependenciasDaIssue.MaximoDeDependencias + 1).Select(n => $"- #{n}"));
+        var corpos = new Dictionary<int, string>
+        {
+            [7] = "## Dependências\n\nNenhuma.",
+            [8] = "## Dependências\n\nNenhuma.",
+            [20] = "## Dependências\n\n",
+            [21] = "Sem a seção.",
+            [22] = "## Dependências\n\n- #8\n- #20",
+            [23] = "## Dependências\n\n- #8\n- #21",
+            [24] = "## Dependências\n\n- outro/repo#1",
+            [25] = $"## Dependências\n\n{demais}",
+            [26] = "## Dependências\n\n- #8\n- #24",
+            [27] = "## Dependências\n\n- #8\n- #25"
+        };
+        github.Em(Listagem, Ok(Lista(corpos.Select(c => Issue(c.Key, corpo: c.Value)).ToArray())));
+        foreach (var (n, corpo) in corpos)
+        {
+            github.Em($"{Raiz}/issues/{n}", Ok(Issue(n, corpo: corpo)));
+            github.Em($"{Raiz}/issues/{n}/events?per_page=100&page=1", Ok(Autorizada()));
+        }
+
+        var resultado = await Selecao().SelecionarAsync("@app");
+
+        Assert.Equal(SituacaoDaSelecao.Concluida, resultado.Situacao);
+        Assert.Equal([7, 8], resultado.Candidatas.Select(c => c.Identidade.Numero));
+        Assert.Equal(
+        [
+            new ExclusaoDaCandidataDto(20, MotivoDaExclusaoDaCandidata.DependenciasNaoDeclaradas),
+            new ExclusaoDaCandidataDto(21, MotivoDaExclusaoDaCandidata.DependenciasNaoDeclaradas),
+            new(22, MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida, 8),
+            new(23, MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida, 8),
+            new ExclusaoDaCandidataDto(24, MotivoDaExclusaoDaCandidata.DependenciaExterna),
+            new ExclusaoDaCandidataDto(25, MotivoDaExclusaoDaCandidata.DependenciasDemais),
+            new(26, MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida, 8),
+            new(27, MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida, 8)
+        ], resultado.Excluidas);
+        Assert.Equal([22, 23, 26, 27], resultado.Bloqueadas.Keys.Order());
+        Assert.Equal([20, 21, 24, 25], resultado.Ilegiveis);
+        var destrava = OrdemDaEsteira.Destravadas(resultado.Bloqueadas, [7, 8], resultado.Ilegiveis);
+        Assert.Equal(0, destrava[8]);
+        var ordem = OrdemDaEsteira.Ordenar(resultado.Candidatas.Select(c => new OpcaoDaEsteira(c.Identidade.Numero, 0, false)
+            { Destrava = destrava[c.Identidade.Numero] }), DateTimeOffset.UnixEpoch, TimeSpan.FromHours(6));
+        Assert.Equal([7, 8], ordem.Select(o => o.Issue));
+        // Sem leitura a mais: cada Issue da lista é relida uma vez nos gates; a #8 também como dependência; as excluídas pela
+        // declaração não são relidas como dependência, porque quem as declara para na #8, aberta.
+        foreach (var (n, leituras) in new[] { (7, 1), (8, 2), (20, 1), (21, 1), (22, 1), (23, 1), (24, 1), (25, 1), (26, 1), (27, 1) })
+            Assert.Equal(leituras, github.Requisicoes.Count(r => r.Url == $"{Raiz}/issues/{n}"));
+        Assert.DoesNotContain(github.Requisicoes, r => Enumerable.Range(100, DependenciasDaIssue.MaximoDeDependencias + 1)
+            .Any(n => r.Url == $"{Raiz}/issues/{n}"));
+    }
+
+    // #464 (AD-147): a #20 está na lista, mas a releitura dá 404. A #22 declara a #8 e a #20; para na #8, aberta, e não relê a
+    // #20. Contada, daria um ponto à #8 e a faria vencer a #7 empatada: a #20 lida e não encontrada nos gates vale como ilegível.
+    // A #21, listada e relida já concluída, não é ilegível: a #23, que só depende dela, continua candidata.
+    [Fact]
+    public async Task IssueListadaNaoEncontradaNaReleituraNaoDaPontoAsOutrasDeclaradas()
+    {
+        Politica();
+        Repositorio();
+        var corpos = new Dictionary<int, string>
+        {
+            [7] = "## Dependências\n\nNenhuma.",
+            [8] = "## Dependências\n\nNenhuma.",
+            [20] = "## Dependências\n\nNenhuma.",
+            [21] = "## Dependências\n\nNenhuma.",
+            [22] = "## Dependências\n\n- #8\n- #20",
+            [23] = "## Dependências\n\n- #21"
+        };
+        github.Em(Listagem, Ok(Lista(corpos.Select(c => Issue(c.Key, corpo: c.Value)).ToArray())));
+        foreach (var (n, corpo) in corpos)
+        {
+            github.Em($"{Raiz}/issues/{n}", Ok(Issue(n, corpo: corpo)));
+            github.Em($"{Raiz}/issues/{n}/events?per_page=100&page=1", Ok(Autorizada()));
+        }
+        github.Em($"{Raiz}/issues/20", Status(HttpStatusCode.NotFound, """{"message":"Not Found"}"""));
+        github.Em($"{Raiz}/issues/21", Ok(Issue(21, estado: "closed", motivo: "completed")));
+
+        var resultado = await Selecao().SelecionarAsync("@app");
+
+        Assert.Equal(SituacaoDaSelecao.Concluida, resultado.Situacao);
+        Assert.Equal([7, 8, 23], resultado.Candidatas.Select(c => c.Identidade.Numero));
+        Assert.Equal(
+        [
+            new ExclusaoDaCandidataDto(20, MotivoDaExclusaoDaCandidata.MudouDuranteALeitura),
+            new ExclusaoDaCandidataDto(21, MotivoDaExclusaoDaCandidata.MudouDuranteALeitura),
+            new(22, MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida, 8)
+        ], resultado.Excluidas);
+        Assert.Equal([22], resultado.Bloqueadas.Keys);
+        Assert.Equal([20], resultado.Ilegiveis);
+        var destrava = OrdemDaEsteira.Destravadas(resultado.Bloqueadas, [7, 8], resultado.Ilegiveis);
+        Assert.Equal(0, destrava[8]);
+        var ordem = OrdemDaEsteira.Ordenar(resultado.Candidatas.Where(c => c.Identidade.Numero is 7 or 8)
+            .Select(c => new OpcaoDaEsteira(c.Identidade.Numero, 0, false) { Destrava = destrava[c.Identidade.Numero] }),
+            DateTimeOffset.UnixEpoch, TimeSpan.FromHours(6));
+        Assert.Equal([7, 8], ordem.Select(o => o.Issue));
+        // Sem leitura a mais: a #20 só é relida nos gates; a #8 e a #21 também como dependência, uma vez por seleção.
+        foreach (var (n, leituras) in new[] { (7, 1), (8, 2), (20, 1), (21, 2), (22, 1), (23, 1) })
+            Assert.Equal(leituras, github.Requisicoes.Count(r => r.Url == $"{Raiz}/issues/{n}"));
+    }
+
+    // #464 (AD-147): a #10 declara a #20 e a lê concluída; depois a releitura da própria #20, listada, dá 404. A #30 também
+    // depende da #20 e continua candidata pela mesma leitura concluída: o 404 da Issue listada não sobrescreve o cache de
+    // dependências, que decide elegibilidade. Na contagem do desempate a #20 continua ilegível: a #31, que declara a #8 e a #20,
+    // não dá ponto à #8, e nada é relido para isso.
+    [Fact]
+    public async Task IssueListadaNaoEncontradaNaoTiraAElegibilidadeDeQuemJaALeuConcluida()
+    {
+        Politica();
+        Repositorio();
+        var corpos = new Dictionary<int, string>
+        {
+            [7] = "## Dependências\n\nNenhuma.",
+            [8] = "## Dependências\n\nNenhuma.",
+            [10] = "## Dependências\n\n- #20",
+            [20] = "## Dependências\n\nNenhuma.",
+            [30] = "## Dependências\n\n- #20",
+            [31] = "## Dependências\n\n- #8\n- #20"
+        };
+        github.Em(Listagem, Ok(Lista(corpos.Select(c => Issue(c.Key, corpo: c.Value)).ToArray())));
+        foreach (var (n, corpo) in corpos)
+        {
+            github.Em($"{Raiz}/issues/{n}", Ok(Issue(n, corpo: corpo)));
+            github.Em($"{Raiz}/issues/{n}/events?per_page=100&page=1", Ok(Autorizada()));
+        }
+        // Primeira leitura (dependência da #10): concluída; a seguinte (releitura da própria #20): 404.
+        github.Em($"{Raiz}/issues/20", Ok(Issue(20, estado: "closed", motivo: "completed")),
+            Status(HttpStatusCode.NotFound, """{"message":"Not Found"}"""));
+
+        var resultado = await Selecao().SelecionarAsync("@app");
+
+        Assert.Equal(SituacaoDaSelecao.Concluida, resultado.Situacao);
+        Assert.Equal([7, 8, 10, 30], resultado.Candidatas.Select(c => c.Identidade.Numero));
+        Assert.Equal(
+        [
+            new ExclusaoDaCandidataDto(20, MotivoDaExclusaoDaCandidata.MudouDuranteALeitura),
+            new(31, MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida, 8)
+        ], resultado.Excluidas);
+        Assert.Equal([31], resultado.Bloqueadas.Keys);
+        Assert.Equal([20], resultado.Ilegiveis);
+        var destrava = OrdemDaEsteira.Destravadas(resultado.Bloqueadas, [7, 8], resultado.Ilegiveis);
+        Assert.Equal(0, destrava[8]);
+        // Sem leitura a mais: a #20 é lida como dependência pela #10 e relida nos gates; a #30 e a #31 usam o cache.
+        foreach (var (n, leituras) in new[] { (7, 1), (8, 2), (10, 1), (20, 2), (30, 1), (31, 1) })
+            Assert.Equal(leituras, github.Requisicoes.Count(r => r.Url == $"{Raiz}/issues/{n}"));
     }
 
     // ---- consistência entre leituras ----

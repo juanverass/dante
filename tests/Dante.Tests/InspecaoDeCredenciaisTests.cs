@@ -153,6 +153,41 @@ public sealed class InspecaoDeCredenciaisTests
         Assert.Null(InspecaoDeCredenciais.EmTexto(texto.ToString()));
     }
 
+    // Todos os nomes da lista, lidos da própria lista: um nome novo entra no teste sem editá-lo.
+    private static IEnumerable<string> NomesDaLista()
+    {
+        var tipo = typeof(InspecaoDeCredenciais).Assembly.GetType("Dante.Domain.Execucoes.NomesDeCredencial", throwOnError: true)!;
+        object Campo(string nome) => tipo.GetField(nome, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .GetValue(null)!;
+        var palavras = (IEnumerable<string>)Campo("Palavras");
+        var finais = ((string[])Campo("Finais")).Select(f => "db" + f);
+        var pares = (string[])Campo("Pares");
+        var depoisDeChave = ((IEnumerable<string>)Campo("DepoisDeChave")).Select(p => "chave de " + p);
+        var nomes = palavras.Concat(finais).Concat(pares).Concat(depoisDeChave).ToArray();
+        Assert.True(nomes.Length > 50);
+        return nomes;
+    }
+
+    // #407: "--" no meio da frase recomeçava a leitura dos nomes, e a atribuição depois da opção passava. O nome já reconhecido vale até o
+    // fim da frase; a opção só acrescenta o espaço como atribuição.
+    [Fact]
+    public void OpcaoDeLinhaDeComandoNaoApagaONomeJaLidoNaFrase()
+    {
+        string[] opcoes = ["--force", "--verbose", "--db-host", "--x", "--password", "--token", "--api-key"];
+        // Cada operador da AD-145 (:, =, >, |, tabulação e as formas de compatibilidade) colado na opção, e também com espaço antes e depois.
+        string[] atribuicoes = [":", "=", ">", "|", "\t", "：", "＝", "＞", "｜", "=>", "|>", ":=", ":\n",
+            ": ", "= ", "> ", "| ", " :", " =", " >", " |", " = ", " => ", " > ", " | ", " "];
+        foreach (var nome in NomesDaLista())
+            foreach (var opcao in opcoes)
+                foreach (var atribuicao in atribuicoes)
+                    foreach (var texto in new[] { $"{nome} {opcao}{atribuicao}abc", $"{nome} do banco {opcao} {opcao}{atribuicao}abc" })
+                        Assert.True(InspecaoDeCredenciais.EmTexto(texto) is not null, "passou: " + JsonSerializer.Serialize(texto));
+        // A opção que é nome de credencial continua valendo sozinha, e o fim da frase continua encerrando o nome.
+        Assert.NotNull(InspecaoDeCredenciais.EmTexto("mysql --password abc"));
+        Assert.Null(InspecaoDeCredenciais.EmTexto("Troque a senha. Rode --force: sim"));
+        Assert.Null(InspecaoDeCredenciais.EmTexto("Use --force: sim"));
+    }
+
     // O limite declarado na AD-145: credencial em frase corrida, sem atribuição, não é reconhecida. Mudar isto é mudar a decisão.
     [Theory]
     [InlineData("a senha é abc")]

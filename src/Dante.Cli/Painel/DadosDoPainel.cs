@@ -51,11 +51,19 @@ public sealed class DadosDoPainel(Func<string[], CancellationToken, Task<Respost
             var issues = Lista(a, "issuesAssumidas").ToArray();
             var paradas = issues.Where(i => Texto(i, "estado") == "AguardandoPessoa").ToArray();
             linhas.Add(new(alias, [alias, Texto(a, "estado"), $"{issues.Count(i => Texto(i, "estado") == "EmAndamento")}/{Texto(a, "paralelismo")}",
-                $"{issues.Length}/{Texto(a, "maximoDeIssues")}", Dia(Texto(a, "validaAte")),
-                paradas.Length > 0 ? $"{paradas.Length} esperam você: " + string.Join("; ", paradas.Select(i => $"#{Texto(i, "issue")} {Texto(i, "motivo")}"))
-                    : selecoes.GetValueOrDefault(alias, "")], a, Destaque: paradas.Length > 0));
+                Texto(a, "maximoDeIssues") is { Length: > 0 } maximo ? $"{issues.Length}/{maximo}" : "sem limite",
+                Texto(a, "validaAte") is { Length: > 0 } prazo ? Dia(prazo) : "permanente",
+                Situacao(paradas, selecoes.GetValueOrDefault(alias, ""))], a, Destaque: paradas.Length > 0));
         }
         return linhas;
+    }
+
+    // Uma Issue parada não para as outras: a situação do projeto continua à vista. O motivo de cada parada está em Execuções.
+    private static string Situacao(IReadOnlyCollection<JsonElement> paradas, string selecao)
+    {
+        if (paradas.Count == 0) return selecao;
+        var esperam = $"{(paradas.Count == 1 ? "1 espera" : $"{paradas.Count} esperam")} você: {string.Join(", ", paradas.Select(i => "#" + Texto(i, "issue")))}";
+        return selecao.Length == 0 ? esperam : $"{esperam} · {selecao}";
     }
 
     private async Task<IReadOnlyList<LinhaDoPainel>> ExecucoesAsync(JsonElement esteira, CancellationToken cancellationToken)

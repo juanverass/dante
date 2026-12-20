@@ -48,11 +48,10 @@ public sealed class RenovacaoDoLoginDoClaudeTests : IDisposable
     {
         if (!OperatingSystem.IsLinux()) return;
         var cli = Path.Combine(home, "claude-falso");
-        File.WriteAllText(cli, "#!/bin/sh\n" +
+        ScriptExecutavelDeTeste.Criar(cli, "#!/bin/sh\n" +
             "[ \"$1 $2\" = 'auth login' ] && [ \"$CLAUDE_CODE_OAUTH_REFRESH_TOKEN\" = '" + Refresh + "' ] || exit 3\n" +
             "printf '{\"claudeAiOauth\":{\"accessToken\":\"novo\",\"expiresAt\":5000,\"refreshToken\":\"r2\",\"scopes\":[\"a\"]}}' " +
             "> \"$HOME/.claude/.credentials.json\"\n");
-        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Assert.Null(await new RenovacaoDoLoginDoClaude().RenovarAsync(cli, Origem, home, default));
         Assert.Contains("\"novo\"", File.ReadAllText(Origem));
     }
@@ -70,8 +69,7 @@ public sealed class RenovacaoDoLoginDoClaudeTests : IDisposable
         var despejo = Path.Combine(home, "ambiente.txt");
         var cli = Path.Combine(home, "claude-falso");
         // Imprime o ambiente também nas saídas: nada delas pode voltar na mensagem.
-        File.WriteAllText(cli, $"#!/bin/sh\nenv > '{despejo}'\nenv\nenv >&2\nexit 1\n");
-        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ScriptExecutavelDeTeste.Criar(cli, $"#!/bin/sh\nenv > '{despejo}'\nenv\nenv >&2\nexit 1\n");
         string? falha;
         try
         {

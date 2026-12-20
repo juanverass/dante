@@ -102,6 +102,7 @@ internal static class WorkerComposition
         {
             services.AddSingleton(esteira);
             services.AddSingleton(LimitesDeRecuperacao(configuration));
+            services.AddSingleton(OpcoesDaOrdemDaEsteira(configuration));
             services.AddSingleton<EsteiraContinua>();
             if (esteira.Habilitada) services.AddHostedService(provider => provider.GetRequiredService<EsteiraContinua>());
         }
@@ -164,6 +165,7 @@ internal static class WorkerComposition
         var contas = OpcoesDasContas(configuration);
         services.AddSingleton(provider => new ControleDeContas(contas, provider.GetRequiredService<IUsageQuotaReader>(),
             provider.GetRequiredService<Dante.Application.Agentes.ICredencialDoAgente>(), provider.GetService<TimeProvider>()));
+        services.AddSingleton(provider => new SessoesPorProjeto(provider.GetService<TimeProvider>()));
         services.AddSingleton(IdentidadeDoProcessador.DoProcessoAtual());
         services.AddSingleton<SinalDaFila>();
         services.AddSingleton<MetricasDaFila>();
@@ -228,7 +230,7 @@ internal static class WorkerComposition
         return contas;
     }
 
-    // Orquestracao:Worktrees:{Raiz, LimiteGlobal, LimitePorRepositorio, ParalelismoAutorizado}; ausentes ficam no padrão
+    // Orquestracao:Worktrees:{Raiz, LimiteGlobal, LimitePorRepositorio, ParalelismoAutorizado, EspacoMinimoMiB}; ausentes ficam no padrão
     // (~/.dante/worktrees, 1, 1 e false). Limite global acima de 1 exige as duas coisas (#369, AD-96): ParalelismoAutorizado
     // explícito e a contenção estrita da AD-63 em vigor neste processo. Sem uma delas, a inicialização é recusada.
     internal static OpcoesDeWorktrees OpcoesDeWorktrees(IConfiguration configuration, bool? contencaoEstrita = null)
@@ -239,7 +241,10 @@ internal static class WorkerComposition
         {
             Raiz = secao["Raiz"] is { Length: > 0 } raiz ? raiz : padrao.Raiz,
             LimiteGlobal = Inteiro(secao["LimiteGlobal"]) ?? padrao.LimiteGlobal,
-            LimitePorRepositorio = Inteiro(secao["LimitePorRepositorio"]) ?? padrao.LimitePorRepositorio
+            LimitePorRepositorio = Inteiro(secao["LimitePorRepositorio"]) ?? padrao.LimitePorRepositorio,
+            // Sem pessoa olhando, o disco cheio passaria horas despercebido: com a esteira ligada, o mínimo tem padrão (#469, AD-148).
+            EspacoMinimoMiB = Inteiro(secao["EspacoMinimoMiB"]) ?? (configuration.GetValue<bool>("Orquestracao:Esteira:Habilitada")
+                ? Dante.Application.Execucoes.OpcoesDeWorktrees.EspacoMinimoDaEsteiraMiB : 0)
         };
         opcoes.Validar(secao.GetValue<bool>("ParalelismoAutorizado") &&
             (contencaoEstrita ?? Dante.Infrastructure.Agentes.OpcoesContencaoAgentes.EstritaNoAmbiente));
@@ -263,6 +268,15 @@ internal static class WorkerComposition
         var limites = new LimitesDeRecuperacao(Inteiro(secao["RodadasAdicionais"]) ?? 0, Inteiro(secao["RetomadasDeEscrita"]) ?? 0);
         limites.Validar();
         return limites;
+    }
+
+    // Orquestracao:Esteira:EsperaMaximaDaRetomadaMinutos (#464, AD-147); ausente, 6 horas.
+    internal static Dante.Application.Esteira.OpcoesDaOrdemDaEsteira OpcoesDaOrdemDaEsteira(IConfiguration configuration)
+    {
+        var opcoes = new Dante.Application.Esteira.OpcoesDaOrdemDaEsteira(
+            Inteiro(configuration.GetSection("Orquestracao:Esteira")["EsperaMaximaDaRetomadaMinutos"]) ?? 360);
+        opcoes.Validar();
+        return opcoes;
     }
 
     // Orquestracao:Entrega:{AutorNome, AutorEmail}: obrigatórias para entregar; nunca herdadas do Git do host.

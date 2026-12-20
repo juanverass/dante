@@ -39,6 +39,9 @@ public sealed partial record GrupoAutorizado(string Nome, string HashDaVersao)
 // começou deixa de executar. O conteúdo e o hash são imutáveis; o banco confere de novo (trigger).
 // Pode substituir a autorização em vigor do mesmo projeto (#452, AD-143): ao confirmar, a anterior encerra e o que ela conduzia segue
 // sob esta, desde que coberto por inteiro. Refazer lista as Issues que recomeçam do zero em vez de seguir.
+//
+// A operação permanente (#480, AD-154) é a mesma autorização sem lista, total nem prazo: vale até o dono pausar ou revogar, e a fila é
+// o GitHub. Só a capacidade dela muda sem outra confirmação, porque não amplia o que os agentes podem fazer, só quantos trabalham.
 public sealed partial class AutorizacaoPrevia : EntidadeBase
 {
     // Decidir o artefato no gate do roteiro (AD-69) não é ação do catálogo; aqui ganha nome para ser concedido à parte.
@@ -52,7 +55,8 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     public static IReadOnlyList<string> AcoesAutorizaveis { get; } = new[]
     {
         DecidirArtefato, CatalogoDeAcoes.ReivindicarIssue.Nome, CatalogoDeAcoes.EntregarArtefatoDoRoteiro.Nome,
-        CatalogoDeAcoes.PublicarBranch.Nome, CatalogoDeAcoes.AbrirPullRequest.Nome, CatalogoDeAcoes.EncaminharParaRevisao.Nome
+        CatalogoDeAcoes.PublicarBranch.Nome, CatalogoDeAcoes.AbrirPullRequest.Nome, CatalogoDeAcoes.EncaminharParaRevisao.Nome,
+        CatalogoDeAcoes.DispararCi.Nome, CatalogoDeAcoes.AtualizarBranch.Nome
     }.Order(StringComparer.Ordinal).ToArray();
 
     private readonly List<string> acoes = [];
@@ -67,6 +71,21 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     public AutorizacaoPrevia(string alias, string canalDoDono, long idDoDono, string hashDaPolitica,
         IEnumerable<GrupoAutorizado> grupos, IEnumerable<string> acoes, IEnumerable<int> issues, int paralelismo,
         int maximoDeIssues, DateTimeOffset criadaEm, DateTimeOffset validaAte, Guid? substitui = null, IEnumerable<int>? refazer = null)
+        : this(alias, canalDoDono, idDoDono, hashDaPolitica, grupos, acoes, issues, paralelismo, maximoDeIssues, null, criadaEm, validaAte,
+            substitui, refazer)
+    {
+    }
+
+    // Operação permanente do projeto: demandas em andamento e sessões de agente são limites separados. Uma demanda que espera o CI ocupa
+    // a primeira e nenhuma da segunda.
+    public static AutorizacaoPrevia Permanente(string alias, string canalDoDono, long idDoDono, string hashDaPolitica,
+        IEnumerable<GrupoAutorizado> grupos, IEnumerable<string> acoes, int demandas, int sessoes, DateTimeOffset criadaEm,
+        Guid? substitui = null) =>
+        new(alias, canalDoDono, idDoDono, hashDaPolitica, grupos, acoes, [], demandas, null, sessoes, criadaEm, null, substitui, null);
+
+    private AutorizacaoPrevia(string alias, string canalDoDono, long idDoDono, string hashDaPolitica,
+        IEnumerable<GrupoAutorizado> grupos, IEnumerable<string> acoes, IEnumerable<int> issues, int paralelismo,
+        int? maximoDeIssues, int? sessoes, DateTimeOffset criadaEm, DateTimeOffset? validaAte, Guid? substitui, IEnumerable<int>? refazer)
     {
         if (alias is null || !AliasValido().IsMatch(alias)) throw new ArgumentException("Alias inválido na autorização.", nameof(alias));
         if (string.IsNullOrWhiteSpace(canalDoDono) || canalDoDono.Length > Execucao.TamanhoMaximoDoCanal)
@@ -92,8 +111,7 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
         if (this.refazer.Any(i => i < 1) || this.refazer.Count > maximoDeIssues || (this.issues.Count > 0 && this.refazer.Except(this.issues).Any()))
             throw new ArgumentException("As Issues a refazer precisam estar entre as autorizadas.", nameof(refazer));
         Substitui = substitui;
-        if (paralelismo is < 1 or > TetoDeParalelismo)
-            throw new ArgumentException($"O paralelismo da autorização vai de 1 a {TetoDeParalelismo}.", nameof(paralelismo));
+        ConferirCapacidade(paralelismo, sessoes);
         if (validaAte <= criadaEm || validaAte - criadaEm > ValidadeMaxima)
             throw new ArgumentException($"A autorização vale no máximo {ValidadeMaxima.Days} dias.", nameof(validaAte));
         Alias = alias;
@@ -102,9 +120,10 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
         HashDaPolitica = hashDaPolitica;
         Paralelismo = paralelismo;
         MaximoDeIssues = maximoDeIssues;
+        Sessoes = sessoes;
         // O banco guarda microssegundos; o instante gravado precisa ser o do hash.
         CriadaEm = Truncar(criadaEm);
-        ValidaAte = Truncar(validaAte);
+        ValidaAte = validaAte is { } prazo ? Truncar(prazo) : null;
         Conteudo = Canonico();
         Hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Conteudo)));
     }
@@ -121,10 +140,15 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     public Guid? Substitui { get; private set; }
     // Issues da substituída que não seguem: entram de novo na seleção, com execução e worktree novas.
     public IReadOnlyList<int> Refazer => refazer;
+    // Demandas em andamento ao mesmo tempo, com ou sem agente trabalhando nelas.
     public int Paralelismo { get; private set; }
-    public int MaximoDeIssues { get; private set; }
+    // Nulo só na operação permanente, como o prazo.
+    public int? MaximoDeIssues { get; private set; }
+    // Sessões de agente que o projeto ocupa ao mesmo tempo; nulo nas autorizações com prazo, em que só as vagas da conta limitam.
+    public int? Sessoes { get; private set; }
     public DateTimeOffset CriadaEm { get; private set; }
-    public DateTimeOffset ValidaAte { get; private set; }
+    public DateTimeOffset? ValidaAte { get; private set; }
+    public bool EhPermanente => ValidaAte is null;
     public string Conteudo { get; private set; } = "";
     public string Hash { get; private set; } = "";
     public EstadoDaAutorizacaoPrevia Estado { get; private set; } = EstadoDaAutorizacaoPrevia.Proposta;
@@ -134,7 +158,9 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
 
     public IReadOnlyList<GrupoAutorizado> GruposAutorizados => grupos.Select(GrupoAutorizado.Ler).ToArray();
 
-    public bool Vigente(DateTimeOffset quando) => Estado == EstadoDaAutorizacaoPrevia.Ativa && quando < ValidaAte;
+    public bool Vigente(DateTimeOffset quando) => Estado == EstadoDaAutorizacaoPrevia.Ativa && !Venceu(quando);
+
+    public bool Venceu(DateTimeOffset quando) => ValidaAte is { } prazo && quando >= prazo;
 
     public bool Cobre(string acao, string? alias, DateTimeOffset quando) => Vigente(quando) && alias == Alias && acoes.Contains(acao);
 
@@ -146,6 +172,9 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
         ArgumentNullException.ThrowIfNull(issue);
         ArgumentNullException.ThrowIfNull(anterior);
         ArgumentNullException.ThrowIfNull(grupo);
+        // Mudar a configuração de um projeto não espera a fila: o que está em curso termina com o grupo e a política em que nasceu, e só
+        // as ações passam a ser as desta.
+        if (EhPermanente) return null;
         if (!AdmiteIssue(issue.Issue)) return $"a Issue #{issue.Issue} não está na lista";
         if (HashDaPolitica != anterior.HashDaPolitica) return $"a política do projeto é outra, e a Issue #{issue.Issue} segue pela anterior";
         if (!grupos.Contains(grupo.ToString())) return $"o grupo {grupo.Nome}, na versão da Issue #{issue.Issue}, não está autorizado";
@@ -159,7 +188,7 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     {
         Exigir(EstadoDaAutorizacaoPrevia.Ativa, EstadoDaAutorizacaoPrevia.Proposta);
         ConferirDono(canal, idDoDecisor);
-        if (quando >= ValidaAte) throw new InvalidOperationException("A autorização proposta já venceu; proponha outra.");
+        if (Venceu(quando)) throw new InvalidOperationException("A autorização proposta já venceu; proponha outra.");
         if (!PedidoDeAprovacao.ConfereHash(Hash, hashConfirmado))
             throw new InvalidOperationException("O hash confirmado não é o da autorização proposta (ao menos 12 caracteres).");
         Estado = EstadoDaAutorizacaoPrevia.Ativa;
@@ -178,7 +207,7 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     {
         Exigir(EstadoDaAutorizacaoPrevia.Ativa, EstadoDaAutorizacaoPrevia.Pausada);
         ConferirDono(canal, idDoDecisor);
-        if (quando >= ValidaAte) throw new InvalidOperationException("A autorização venceu; proponha outra.");
+        if (Venceu(quando)) throw new InvalidOperationException("A autorização venceu; proponha outra.");
         Estado = EstadoDaAutorizacaoPrevia.Ativa;
         Motivo = null;
     }
@@ -191,6 +220,25 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
         Estado = EstadoDaAutorizacaoPrevia.Revogada;
         Motivo = Execucao.TextoOpcional(motivo);
         EncerradaEm = quando;
+    }
+
+    // Vale para os próximos despachos. Menos do que já está em curso é aceito: nada é cancelado, e nada novo começa até caber.
+    public void AlterarCapacidade(string canal, long idDoDecisor, int demandas, int sessoes)
+    {
+        ConferirDono(canal, idDoDecisor);
+        if (!EhPermanente) throw new InvalidOperationException("Só a capacidade de uma operação permanente muda sem outra autorização.");
+        if (Estado is not (EstadoDaAutorizacaoPrevia.Ativa or EstadoDaAutorizacaoPrevia.Pausada))
+            throw new InvalidOperationException("A operação não está em vigor.");
+        ConferirCapacidade(demandas, sessoes);
+        (Paralelismo, Sessoes) = (demandas, sessoes);
+    }
+
+    private static void ConferirCapacidade(int paralelismo, int? sessoes)
+    {
+        if (paralelismo is < 1 or > TetoDeParalelismo)
+            throw new ArgumentException($"O paralelismo da autorização vai de 1 a {TetoDeParalelismo}.", nameof(paralelismo));
+        if (sessoes is < 1 or > TetoDeParalelismo)
+            throw new ArgumentException($"As sessões simultâneas do projeto vão de 1 a {TetoDeParalelismo}.", nameof(sessoes));
     }
 
     private void Exigir(EstadoDaAutorizacaoPrevia para, params EstadoDaAutorizacaoPrevia[] de)
@@ -216,14 +264,16 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
             json.WriteString("criadaEm", Instante(CriadaEm));
             json.WriteNumber("dono", IdDoDono);
             // O formato 1 não muda: as autorizações já confirmadas continuam com o mesmo texto e o mesmo hash.
-            json.WriteString("formato", Substitui is null ? "1" : "2");
+            json.WriteString("formato", EhPermanente ? "3" : Substitui is null ? "1" : "2");
             Lista(json, "grupos", grupos);
             json.WriteStartArray("issues");
             foreach (var issue in issues) json.WriteNumberValue(issue);
             json.WriteEndArray();
-            json.WriteNumber("maximoDeIssues", MaximoDeIssues);
+            if (MaximoDeIssues is { } maximo) json.WriteNumber("maximoDeIssues", maximo);
             json.WriteNumber("paralelismo", Paralelismo);
             json.WriteString("politica", HashDaPolitica);
+            // Capacidade do formato 3: a da confirmação. A vigente fica nas colunas, e cada mudança, nos eventos da autorização.
+            if (Sessoes is { } simultaneas) json.WriteNumber("sessoes", simultaneas);
             if (Substitui is { } anterior)
             {
                 json.WriteStartArray("refazer");
@@ -231,7 +281,7 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
                 json.WriteEndArray();
                 json.WriteString("substitui", anterior.ToString("D"));
             }
-            json.WriteString("validaAte", Instante(ValidaAte));
+            if (ValidaAte is { } prazo) json.WriteString("validaAte", Instante(prazo));
             json.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.ToArray());

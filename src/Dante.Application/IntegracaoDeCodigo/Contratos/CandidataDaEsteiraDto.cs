@@ -11,4 +11,6 @@ public sealed record CandidataDaEsteiraDto
     public IReadOnlyList<string> Labels { get; init; } = [];
     public IReadOnlyList<int> Dependencias { get; init; } = [];
     public IReadOnlyList<UsuarioDeCodigoDto> AutorizadaPor { get; init; } = [];
+    // Última aplicação de status:ready: distingue a Issue devolvida à fila da que só ficou com a label (AD-154).
+    public DateTimeOffset? ProntaDesde { get; init; }
 }

@@ -44,7 +44,8 @@ internal static class IntegracaoDeCodigoServiceCollectionExtensions
                 transporte.Http,
                 transporte.Tokens,
                 provider.GetRequiredService<PublicacaoDeBranchesGit>(),
-                provider.GetService<IConferenciaDeMutacaoAutorizada>());
+                provider.GetService<IConferenciaDeMutacaoAutorizada>(),
+                disparos: provider.GetService<IDisparosDeCi>());
         });
         services.AddSingleton<IRepositoriosDeCodigo>(provider => new RepositoriosDeCodigoConfigurados(
             provider.GetRequiredService<ConexoesDeCodigoAutorizadas>(), provider.GetRequiredService<RepositoryRegistry>()));
@@ -59,16 +60,23 @@ internal static class IntegracaoDeCodigoServiceCollectionExtensions
         services.AddSingleton<IPoliticasDaEsteira>(provider =>
             new PoliticasDaEsteiraEmArquivo(provider.GetRequiredService<ArquivosDaEsteira>()));
         // Build e testes do artefato em sandbox (#369, AD-98): só roda para projeto com validação declarada pelo dono do host.
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var raizDaValidacao = configuration["Orquestracao:Validacao:RaizDoEstado"] is { Length: > 0 } raiz ? raiz
+            : Path.Combine(home, ".dante", "validacao");
+        services.AddSingleton<Dante.Application.Execucoes.IEspacoDoHost>(provider =>
+        {
+            var opcoes = provider.GetService<Dante.Application.Execucoes.OpcoesDeWorktrees>() ?? new Dante.Application.Execucoes.OpcoesDeWorktrees();
+            return new EspacoEmDiscoDoHost([("as worktrees", opcoes.Raiz), ("a validação", raizDaValidacao)], opcoes.EspacoMinimoMiB);
+        });
         services.AddSingleton<Dante.Application.Execucoes.IValidacaoDoArtefato>(provider =>
         {
-            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             return new Dante.Infrastructure.Validacao.ValidacaoNoSandbox(provider.GetRequiredService<ArquivosDaEsteira>(),
                 provider.GetRequiredService<Dante.Application.Execucoes.IGerenciadorDeWorktrees>(),
-                configuration["Orquestracao:Validacao:RaizDoEstado"] is { Length: > 0 } raiz ? raiz : Path.Combine(home, ".dante", "validacao"),
-                home, configuration["Orquestracao:Validacao:Simultaneas"] is not { Length: > 0 } simultaneas ? 1
+                raizDaValidacao, home, configuration["Orquestracao:Validacao:Simultaneas"] is not { Length: > 0 } simultaneas ? 1
                     : int.TryParse(simultaneas, out var vagas) && vagas is >= 1 and <= 16 ? vagas
                     : throw new ArgumentException("Orquestracao:Validacao:Simultaneas vai de 1 a 16."),
-                provider.GetService<Microsoft.Extensions.Logging.ILogger<Dante.Infrastructure.Validacao.ValidacaoNoSandbox>>());
+                provider.GetService<Microsoft.Extensions.Logging.ILogger<Dante.Infrastructure.Validacao.ValidacaoNoSandbox>>(),
+                espaco: provider.GetRequiredService<Dante.Application.Execucoes.IEspacoDoHost>());
         });
     }
 }

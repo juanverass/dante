@@ -694,6 +694,12 @@ internal sealed class RoteirosFalso : IRoteirosAppService
     public Task SolicitarObjetivoAsync(PosseDoTrabalho posse, Guid idEtapa, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<ResultadoDaDecisaoDto> DecidirAsync(ProprietarioDaExecucao proprietario, string codigo, DecisaoHumanaDto decisao, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<VersaoDoAgenteDto> ObterVersaoDoParticipanteAsync(Guid idExecucao, string papel, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<EsperaDaValidacaoDto> ObterEsperaDaValidacaoAsync(Guid idExecucao, string hashDoArtefato,
+        CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<RevalidacaoDto?> PrepararRevalidacaoAsync(Guid idExecucao, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+    public Task RegistrarRevalidacaoAsync(RevalidacaoDto revalidacao, ResultadoDaValidacaoDto resultado,
+        CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<VereditoRegistrado?> ObterVereditoAsync(Guid idEtapa, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<bool> SubstituirObjetivoAsync(ProprietarioDaExecucao proprietario, string codigo, string objetivo, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<ResultadoDaDecisaoDto> RevisarNovamenteAsync(ProprietarioDaExecucao proprietario, string codigo, CancellationToken cancellationToken = default) => throw new NotSupportedException();

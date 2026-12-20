@@ -64,6 +64,11 @@ public sealed class CodexSessionDriver(
     private bool ended;
     private long nextRequestId;
     private int started;
+    // Provider refusals go here before any cleanup (#403): a 429 at thread/start or turn/start closes the account first.
+    private Action<string>? providerError;
+    // The terminal error notification (willRetry absent or false) of the current turn, already reported: a failed completion with
+    // this same text repeats it (#403). A retried error, or another text, is not what the completion carries, so it is reported.
+    private string? turnTerminalError;
 
     public AgentDriverCapabilities Capabilities => AgentDriverCapabilities.Codex;
 
@@ -76,6 +81,7 @@ public sealed class CodexSessionDriver(
         {
             throw new InvalidOperationException("Este driver já iniciou uma sessão.");
         }
+        providerError = options.ProviderError;
 
         // Isolated read (#401, AD-105) needs the OS sandbox of the whole CLI, which has no Codex profile: refused here.
         if (options.LeituraIsolada)
@@ -374,8 +380,9 @@ public sealed class CodexSessionDriver(
         }
     }
 
-    // While a compaction runs, every notification of the thread belongs to its turn and nothing becomes a session event.
-    private static void HandleCompaction(Compaction compact, string method, JsonObject parameters)
+    // While a compaction runs, every notification of the thread belongs to its turn and nothing becomes a session event. Its
+    // refusals still reach the sink, once each, with the explicit limit indicators (#403, AD-133).
+    private void HandleCompaction(Compaction compact, string method, JsonObject parameters)
     {
         switch (method)
         {
@@ -386,11 +393,18 @@ public sealed class CodexSessionDriver(
                 compact.ItemCompleted = true;
                 break;
             case "error" when parameters["error"] is JsonObject error:
-                compact.Error = GetString(error, "message");
+                compact.Error = ErrorText(error);
+                ReportProviderError(compact.Error);
                 break;
             case "turn/completed" when parameters["turn"] is JsonObject turn:
                 compact.Status = GetString(turn, "status");
-                compact.Error ??= GetString(turn["error"] as JsonObject, "message");
+                if (turn["error"] is JsonObject failure && ErrorText(failure) is var failed &&
+                    !string.Equals(failed, compact.Error, StringComparison.Ordinal))
+                {
+                    ReportProviderError(failed);
+                    compact.Error ??= failed;
+                }
+
                 compact.Result.TrySetResult();
                 break;
         }
@@ -1037,13 +1051,60 @@ public sealed class CodexSessionDriver(
 
         if (message["error"] is JsonObject error)
         {
-            // A rejected request (e.g. steer after the turn ended) fails that call, not the session.
-            waiter.TrySetException(new InvalidOperationException(
-                $"O Codex recusou a solicitação: {GetString(error, "message") ?? "erro desconhecido"}."));
+            // A rejected request (e.g. steer after the turn ended) fails that call, not the session. The provider's text is
+            // reported before the caller sees the failure (and, at start, before the driver disposes itself).
+            var refused = ErrorText(error);
+            ReportProviderError(refused);
+            waiter.TrySetException(AgentProviderRefusal.Create($"O Codex recusou a solicitação: {refused}.", refused));
         }
         else
         {
             waiter.TrySetResult(message["result"] as JsonObject ?? []);
+        }
+    }
+
+    private void ReportProviderError(string? message) => AgentProviderRefusal.Report(providerError, message);
+
+    // The provider's text of an error object (JSON-RPC error, error notification, failed turn), with the explicit limit indicator
+    // it carries (#403, AD-133): JSON-RPC code 429, codexErrorInfo usageLimitExceeded, or an HTTP 429 inside codexErrorInfo
+    // (also under the JSON-RPC data). A generic message with one of them is still the account's limit, recognized before the
+    // event is queued or the session cleaned up; the same text is compared to tell a repetition from a new refusal.
+    private static string ErrorText(JsonObject? error, string? fallback = null)
+    {
+        var message = GetString(error, "message") ?? fallback ?? "erro desconhecido";
+        return LimitIndicator(error) is { } indicator ? AgentProviderRefusal.Limit(message, indicator) : message;
+    }
+
+    private static string? LimitIndicator(JsonObject? error)
+    {
+        if (error is null) return null;
+        if (error["code"] is JsonValue code && code.GetValueKind() == JsonValueKind.Number &&
+            code.TryGetValue<long>(out var number) && number == 429)
+            return "código 429";
+        return ErrorInfoIndicator(error["codexErrorInfo"]) ??
+               ErrorInfoIndicator((error["data"] as JsonObject)?["codexErrorInfo"]);
+    }
+
+    // codexErrorInfo is a name ("usageLimitExceeded") or an object keyed by the name, whose value may carry httpStatusCode.
+    private static string? ErrorInfoIndicator(JsonNode? info)
+    {
+        switch (info)
+        {
+            case JsonValue value when value.GetValueKind() == JsonValueKind.String:
+                return string.Equals(value.GetValue<string>(), "usageLimitExceeded", StringComparison.OrdinalIgnoreCase)
+                    ? "usageLimitExceeded" : null;
+            case JsonObject entries:
+                foreach (var (name, detail) in entries)
+                {
+                    if (string.Equals(name, "usageLimitExceeded", StringComparison.OrdinalIgnoreCase)) return "usageLimitExceeded";
+                    if (detail is JsonObject details && details["httpStatusCode"] is JsonValue status &&
+                        status.GetValueKind() == JsonValueKind.Number && status.TryGetValue<long>(out var http) && http == 429)
+                        return "HTTP 429";
+                }
+
+                return null;
+            default:
+                return null;
         }
     }
 
@@ -1212,8 +1273,16 @@ public sealed class CodexSessionDriver(
 
                 break;
             case "error" when parameters["error"] is JsonObject error:
-                var text = GetString(error, "message") ?? "erro desconhecido";
-                await EmitAsync(parameters["willRetry"]?.GetValueKind() == JsonValueKind.True
+                var text = ErrorText(error);
+                // Each error notification is one refusal of the provider, reported once and before the bounded channel, whose
+                // consumer may be late. Also when Codex will retry: a 429 retried is still the account's limit, the warning that
+                // follows is not read by the queue's observers, and another 429 later is another refusal (#403).
+                var willRetry = parameters["willRetry"]?.GetValueKind() == JsonValueKind.True;
+                // Only the terminal error is what a failed turn/completed may repeat; after a retried one (a disconnect, a 429
+                // already expired) the completion's own failure is still a new refusal.
+                lock (gate) turnTerminalError = willRetry ? null : text;
+                ReportProviderError(text);
+                await EmitAsync(willRetry
                     ? new WarningEvent(text)
                     : new ErrorEvent(text));
                 break;
@@ -1332,6 +1401,7 @@ public sealed class CodexSessionDriver(
     private async Task HandleTurnCompletedAsync(JsonObject? turn)
     {
         AgentTokenUsage? usage;
+        string? reported;
         lock (gate)
         {
             completedTurnId = GetString(turn, "id");
@@ -1339,15 +1409,21 @@ public sealed class CodexSessionDriver(
             pendingRequests.Clear();
             usage = turnUsage;
             turnUsage = null;
+            reported = turnTerminalError;
+            turnTerminalError = null;
         }
 
-        await EmitAsync(GetString(turn, "status") switch
+        var completed = GetString(turn, "status") switch
         {
             "completed" => new TurnCompletedEvent(AgentTurnOutcome.Completed, Usage: usage),
             "interrupted" => new TurnCompletedEvent(AgentTurnOutcome.Interrupted),
             var status => new TurnCompletedEvent(AgentTurnOutcome.Failed,
-                GetString(turn?["error"] as JsonObject, "message") ?? status)
-        });
+                turn?["error"] is JsonObject error ? ErrorText(error, status) : status)
+        };
+        // A failed turn is its own refusal, unless it repeats the very terminal error notification already reported (#403).
+        if (completed.Outcome == AgentTurnOutcome.Failed && !string.Equals(completed.Error, reported, StringComparison.Ordinal))
+            ReportProviderError(completed.Error);
+        await EmitAsync(completed);
     }
 
     private async Task<JsonObject> SendRequestAsync(string method, JsonObject parameters,

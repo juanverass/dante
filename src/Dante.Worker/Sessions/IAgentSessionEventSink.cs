@@ -6,3 +6,16 @@ public interface IAgentSessionEventSink
 {
     Task PublishAsync(AgentSessionSnapshot session, AgentEvent agentEvent, CancellationToken cancellationToken);
 }
+
+// Observer of a reserved session that wants every refusal of the provider (429, usage limit) as soon as it is seen: when the
+// driver receives it and before the registry cleans the session up or replaces the text by a generic error (#403, AD-133).
+// Called from the driver's reading loop and from the registry: must not block nor throw.
+public interface IAgentProviderErrorSink
+{
+    // A new refusal, reported by the driver once per refusal received from the provider (a 429 retried and another 429 later
+    // are two calls).
+    void ProviderRefusal(string message);
+
+    // A failure seen by the registry, which may repeat a refusal the driver already reported.
+    void ProviderError(string message);
+}

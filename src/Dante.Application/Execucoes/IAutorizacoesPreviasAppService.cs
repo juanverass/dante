@@ -8,6 +8,14 @@ public interface IAutorizacoesPreviasAppService
     Task<AutorizacaoPreviaDto> ProporAsync(ProprietarioDaExecucao dono, NovaAutorizacaoPreviaDto nova,
         CancellationToken cancellationToken = default);
 
+    // Operação permanente do projeto (#480, AD-154), no lugar da autorização em vigor, se houver. Vale depois de ConfirmarAsync.
+    Task<AutorizacaoPreviaDto> ProporOperacaoAsync(ProprietarioDaExecucao dono, NovaOperacaoDto nova,
+        CancellationToken cancellationToken = default);
+
+    // Demandas em andamento e sessões simultâneas de uma operação em vigor, para os próximos despachos. Reduzir nunca cancela nada.
+    Task<AutorizacaoPreviaDto?> AlterarCapacidadeAsync(ProprietarioDaExecucao dono, Guid id, int demandas, int sessoes,
+        CancellationToken cancellationToken = default);
+
     Task<AutorizacaoPreviaDto?> ConfirmarAsync(ProprietarioDaExecucao dono, Guid id, string? hash,
         CancellationToken cancellationToken = default);
 

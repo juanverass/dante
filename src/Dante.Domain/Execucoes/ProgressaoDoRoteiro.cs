@@ -49,9 +49,10 @@ public static class ProgressaoDoRoteiro
     {
         if (!temCorrecao)
             return ProximoPassoDoRoteiro.Bloquear($"O roteiro não tem o passo corrigir e {origem}; nada é aprovado sem decisão.");
+        // As rodadas feitas, que passam do limite do grupo quando a esteira concedeu adicionais (AD-142).
         if (rodada + 1 > rodadasMaximas)
             return ProximoPassoDoRoteiro.Bloquear(
-                $"Limite de {rodadasMaximas} rodada(s) de correção atingido e {origem}; nada é aprovado sem decisão.");
+                $"Limite de {rodada} rodada(s) de correção atingido e {origem}; nada é aprovado sem decisão.");
         return ProximoPassoDoRoteiro.Executar(TipoDePassoDoRoteiro.Corrigir, rodada + 1);
     }
 }

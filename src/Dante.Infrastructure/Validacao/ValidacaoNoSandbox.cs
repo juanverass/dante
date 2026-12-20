@@ -17,7 +17,8 @@ namespace Dante.Infrastructure.Validacao;
 // * o hash do artefato é conferido antes e depois: o que foi validado é o que o revisor e o gate veem;
 // * quem decide é o código de saída de cada etapa, lido pelo host. A saída é só diagnóstico, cortada e redigida.
 internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciadorDeWorktrees worktrees, string raizDoEstado,
-    string homeDoHost, int simultaneas = 1, ILogger<ValidacaoNoSandbox>? logger = null, string bubblewrap = "/usr/bin/bwrap")
+    string homeDoHost, int simultaneas = 1, ILogger<ValidacaoNoSandbox>? logger = null, string bubblewrap = "/usr/bin/bwrap",
+    IEspacoDoHost? espaco = null)
     : IValidacaoDoArtefato
 {
     internal const int LimiteDaSaida = 12_000;
@@ -88,6 +89,7 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
         ConfiguracaoDaValidacao configuracao, CancellationToken cancellationToken)
     {
         if (!File.Exists(bubblewrap)) throw new AgentProcessStartException($"Validação indisponível: bubblewrap ausente ({bubblewrap}).");
+        if (espaco?.Falta() is { } falta) return new(SituacaoDaValidacao.Indisponivel, hash, Motivo: falta + ".");
         if (await HashAtualAsync(worktree, cancellationToken) != hash) return Mudou(hash);
         var raiz = CaminhosDoSandbox.RaizDeTrabalho(worktree.Caminho, homeDoHost, raizDoEstado);
         var git = CaminhosDoSandbox.DiretorioGitComum(raiz) ??
@@ -112,6 +114,10 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
                 // O preparo só usa Git e arquivos: falhar ali é do ambiente, não do artefato.
                 if (preparo)
                     return new(SituacaoDaValidacao.Indisponivel, hash, etapa.Nome, "A fonte não pôde ser preparada.", Diagnostico(saida));
+                // Com o disco no fim, compilador e testes falham por causa que não é do artefato (#469, AD-148). O estado desta validação
+                // ainda está no disco aqui, então a leitura vê o que a etapa encontrou.
+                if (espaco?.Esgotado() is { } esgotado)
+                    return new(SituacaoDaValidacao.Indisponivel, hash, etapa.Nome, esgotado + ".");
                 return codigo is null ? Prazo(etapa.Nome, saida)
                     : new(SituacaoDaValidacao.Reprovada, hash, etapa.Nome, $"A etapa terminou com código {codigo}.", Diagnostico(saida));
             }

@@ -12,6 +12,9 @@ public interface IAutorizacaoPreviaRepository : IRepository<AutorizacaoPrevia>
     // Relida com a linha travada até o fim da transação, que é obrigatória.
     Task<AutorizacaoPrevia?> ObterParaAtualizarAsync(Guid id, CancellationToken cancellationToken = default);
 
+    // Ativa ou pausada; no máximo uma por projeto.
+    Task<AutorizacaoPrevia?> ObterEmVigorAsync(string alias, CancellationToken cancellationToken = default);
+
     // Do dono (de qualquer identidade ligada a ele, #402), mais novas primeiro.
     Task<IReadOnlyList<AutorizacaoPrevia>> ListarDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades, int limite,
         CancellationToken cancellationToken = default);

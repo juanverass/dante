@@ -46,6 +46,14 @@ public sealed class ClaudeSessionDriver(
     private bool ended;
     private long nextControlId;
     private int started;
+    // Provider refusals go here before the event channel and before any cleanup (#403, AD-133).
+    private Action<string>? providerError;
+    // Limit refusals already reported in the active turn by an explicit structured signal (#403, AD-133). Each rejected
+    // rate_limit_event is keyed by its window and reset ("five_hour|1735689600"): the identical signal repeated is the same
+    // refusal, while another window or another reset is a new refusal that reaches the account (it may carry a longer reset).
+    // The assistant error rate_limit and the failed result carry no window: they repeat whatever was already reported and only
+    // count when nothing was. The result ends the turn and clears the set; an allowed status closes the rejection of its window.
+    private readonly HashSet<string> reportedRefusals = new(StringComparer.Ordinal);
 
     public AgentDriverCapabilities Capabilities => AgentDriverCapabilities.Claude;
 
@@ -58,6 +66,7 @@ public sealed class ClaudeSessionDriver(
         {
             throw new InvalidOperationException("Este driver já iniciou uma sessão.");
         }
+        providerError = options.ProviderError;
 
         // #307: permission modes are not an OS sandbox. A confined write session only starts when the host authorized
         // Claude writes through the OS sandbox (AD-79) AND the launcher runs the whole CLI process in the OS sandbox of
@@ -594,9 +603,16 @@ public sealed class ClaudeSessionDriver(
 
     private async Task HandleAsync(JsonObject message)
     {
+        // Before the context operation takes the message and before any event is queued: an explicit limit stops the account
+        // even while the result is still pending (#403, AD-133).
+        ReportLimitSignal(message);
         ContextOperation? current;
         lock (gate) current = operation;
-        if (current is not null && HandleOperation(current, message)) return;
+        if (current is not null && HandleOperation(current, message))
+        {
+            if (GetString(message, "type") == "result") lock (gate) reportedRefusals.Clear();
+            return;
+        }
         switch (GetString(message, "type"))
         {
             case "control_response":
@@ -624,9 +640,66 @@ public sealed class ClaudeSessionDriver(
             case "result":
                 await HandleResultAsync(message);
                 break;
-            // system (init, status), rate_limit_event and future types carry nothing the session needs.
+            // system (init, status) and future types carry nothing the session needs; rate_limit_event only matters to the
+            // account, in ReportLimitSignal.
         }
     }
+
+    // The explicit limit signals of stream-json (#403, AD-133): rate_limit_event with rate_limit_info.status "rejected" (the
+    // provider refused for the window; "allowed" and "allowed_warning" are not refusals and close a previous rejection of the
+    // same window) and the assistant envelope with error "rate_limit". Reported before the result, once per distinct refusal:
+    // a rejection of another window, or of the same window with another reset, is reported too, so the account rereads the
+    // reset and keeps the longer deadline; the identical rejection repeated, the assistant error after a rejection and the
+    // failed result that follows are the same refusal and are not reported again.
+    private void ReportLimitSignal(JsonObject message)
+    {
+        string? refused = null;
+        lock (gate)
+        {
+            switch (GetString(message, "type"))
+            {
+                case "rate_limit_event":
+                    var info = message["rate_limit_info"] as JsonObject;
+                    var status = GetString(info, "status");
+                    var window = GetString(info, "rateLimitType");
+                    if (status == "rejected")
+                    {
+                        if (reportedRefusals.Add(RefusalKey(window, info?["resetsAt"]?.ToJsonString())))
+                        {
+                            refused = AgentProviderRefusal.Limit(
+                                "O Claude recusou o turno pelo limite de uso" + (window is not null ? $" ({window})" : "") + ".",
+                                "rate_limit_event rejected");
+                        }
+                    }
+                    else if (status is not null)
+                    {
+                        // The window is allowed again: its next rejection is a new refusal. Without a window, every one is.
+                        if (window is null) reportedRefusals.Clear();
+                        else reportedRefusals.RemoveWhere(key => key.StartsWith(window + "|", StringComparison.Ordinal) ||
+                                                                 key == AssistantRefusal);
+                    }
+
+                    break;
+                case "assistant" when GetString(message, "error") == "rate_limit" && reportedRefusals.Count == 0:
+                    reportedRefusals.Add(AssistantRefusal);
+                    refused = AgentProviderRefusal.Limit(AssistantText(message["message"] as JsonObject),
+                        "assistant error rate_limit");
+                    break;
+            }
+        }
+
+        AgentProviderRefusal.Report(providerError, refused);
+    }
+
+    private const string AssistantRefusal = "assistant";
+
+    private static string RefusalKey(string? window, string? resetsAt) => $"{window ?? "?"}|{resetsAt ?? "?"}";
+
+    private static string? AssistantText(JsonObject? message) =>
+        string.Join(" ", (message?["content"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(block => GetString(block, "type") == "text")
+            .Select(block => GetString(block, "text"))
+            .Where(text => !string.IsNullOrWhiteSpace(text))) is { Length: > 0 } text ? text : null;
 
     // While a context operation runs, its reset, init and result belong to it and nothing becomes a conversation event.
     // Control messages (responses, cancellations) keep their normal path.
@@ -678,8 +751,11 @@ public sealed class ClaudeSessionDriver(
         }
         else
         {
-            waiter.TrySetException(new AgentProtocolException(
-                $"O Claude recusou a solicitação de controle: {GetString(response, "error") ?? "erro desconhecido"}."));
+            // The refusal (e.g. a 429 at initialize) reaches the sink before the caller sees the failure and, at start, before
+            // the driver disposes itself (#403).
+            var refused = GetString(response, "error") ?? "erro desconhecido";
+            AgentProviderRefusal.Report(providerError, refused);
+            waiter.TrySetException(new AgentProtocolException($"O Claude recusou a solicitação de controle: {refused}."));
         }
     }
 
@@ -814,16 +890,28 @@ public sealed class ClaudeSessionDriver(
     private async Task HandleResultAsync(JsonObject result)
     {
         bool interrupted;
+        bool alreadyReported;
         lock (gate)
         {
             interrupted = interruptRequested;
             interruptRequested = false;
+            alreadyReported = reportedRefusals.Count > 0;
+            reportedRefusals.Clear();
             pendingControls.Clear();
             tools.Clear();
         }
 
         var succeeded = GetString(result, "subtype") == "success" &&
                         result["is_error"]?.GetValueKind() != JsonValueKind.True;
+        var errors = (result["errors"] as JsonArray ?? []).Select(error => error?.ToString())
+            .Where(error => !string.IsNullOrWhiteSpace(error)).ToArray();
+        // #403 (AD-133): the failed result is one refusal, reported once with every error field it carries (result and errors),
+        // before the outcome is chosen: a generic result with the 429 only in errors, or an interrupt already requested, still
+        // closes the account, and before the bounded channel, whose consumer may be late. A limit already reported in this turn
+        // by an explicit signal is the same refusal and is not reported again.
+        if (!succeeded && !alreadyReported)
+            AgentProviderRefusal.Report(providerError, string.Join("; ",
+                new[] { GetString(result, "result") }.Concat(errors).Where(text => !string.IsNullOrWhiteSpace(text))));
         if (succeeded)
         {
             await EmitAsync(new TurnCompletedEvent(AgentTurnOutcome.Completed, Usage: Usage(result["usage"] as JsonObject)));
@@ -834,8 +922,6 @@ public sealed class ClaudeSessionDriver(
         }
         else
         {
-            var errors = (result["errors"] as JsonArray ?? []).Select(error => error?.ToString())
-                .Where(error => !string.IsNullOrWhiteSpace(error));
             var error = GetString(result, "result") is { Length: > 0 } text
                 ? text
                 : string.Join("; ", errors) is { Length: > 0 } joined ? joined : GetString(result, "subtype");

@@ -26,6 +26,8 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
 
             modelBuilder.HasSequence("seq_eventos");
 
+            modelBuilder.HasSequence("seq_numero_da_demanda");
+
             modelBuilder.HasSequence("seq_numero_da_execucao");
 
             modelBuilder.HasSequence("seq_numero_da_sessao");
@@ -238,6 +240,261 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Dante.Domain.Demandas.Demanda", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("AtualizadaEm")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("atualizada_em");
+
+                    b.Property<string>("CanalDoDono")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("canal_do_dono");
+
+                    b.Property<string>("ChaveDeDeduplicacao")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("chave_de_deduplicacao");
+
+                    b.Property<DateTimeOffset>("CriadaEm")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("criada_em");
+
+                    b.PrimitiveCollection<string[]>("CriteriosDeAceite")
+                        .IsRequired()
+                        .HasColumnType("text[]")
+                        .HasColumnName("criterios_de_aceite");
+
+                    b.Property<string>("Destinatario")
+                        .IsRequired()
+                        .HasMaxLength(31)
+                        .HasColumnType("character varying(31)")
+                        .HasColumnName("destinatario");
+
+                    b.Property<int>("Estado")
+                        .HasColumnType("integer")
+                        .HasColumnName("estado");
+
+                    b.Property<string>("HashDoObjetivoOriginal")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("hash_do_objetivo_original")
+                        .IsFixedLength();
+
+                    b.Property<long>("IdDoDono")
+                        .HasColumnType("bigint")
+                        .HasColumnName("id_do_dono");
+
+                    b.Property<Guid>("IdProjeto")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_projeto");
+
+                    b.Property<string>("Motivo")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("motivo");
+
+                    b.Property<long>("Numero")
+                        .HasColumnType("bigint")
+                        .HasColumnName("numero");
+
+                    b.Property<string>("Objetivo")
+                        .IsRequired()
+                        .HasMaxLength(8000)
+                        .HasColumnType("character varying(8000)")
+                        .HasColumnName("objetivo");
+
+                    b.Property<int>("Origem")
+                        .HasColumnType("integer")
+                        .HasColumnName("origem");
+
+                    b.Property<DateTimeOffset?>("Prazo")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("prazo");
+
+                    b.Property<int>("Prioridade")
+                        .HasColumnType("integer")
+                        .HasColumnName("prioridade");
+
+                    b.Property<string>("ReferenciaDaOrigem")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("referencia_da_origem");
+
+                    b.Property<int>("TipoDeDestinatario")
+                        .HasColumnType("integer")
+                        .HasColumnName("tipo_de_destinatario");
+
+                    b.Property<string>("Titulo")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("titulo");
+
+                    b.Property<uint>("Versao")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Numero")
+                        .IsUnique();
+
+                    b.HasIndex("IdProjeto", "ChaveDeDeduplicacao")
+                        .IsUnique();
+
+                    b.HasIndex("CanalDoDono", "IdDoDono", "Estado");
+
+                    b.ToTable("demandas", "orquestracao", t =>
+                        {
+                            t.HasCheckConstraint("ck_demandas_criterios", "estado IN (0, 5) OR cardinality(criterios_de_aceite) >= 1");
+
+                            t.HasCheckConstraint("ck_demandas_destinatario", "destinatario ~ '^[a-z][a-z0-9-]{1,30}$'");
+
+                            t.HasCheckConstraint("ck_demandas_enums", "estado BETWEEN 0 AND 5 AND prioridade BETWEEN 0 AND 3 AND tipo_de_destinatario BETWEEN 0 AND 1 AND origem BETWEEN 0 AND 3");
+
+                            t.HasCheckConstraint("ck_demandas_hash_do_objetivo", "hash_do_objetivo_original ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("ck_demandas_numero_positivo", "numero > 0");
+
+                            t.HasCheckConstraint("ck_demandas_prazo", "prazo IS NULL OR prazo > criada_em");
+                        });
+                });
+
+            modelBuilder.Entity("Dante.Domain.Demandas.DependenciaDeDemanda", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CriadaEm")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("criada_em");
+
+                    b.Property<Guid>("IdDemanda")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_demanda");
+
+                    b.Property<Guid>("IdDependeDe")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_depende_de");
+
+                    b.Property<uint>("Versao")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdDependeDe");
+
+                    b.HasIndex("IdDemanda", "IdDependeDe")
+                        .IsUnique();
+
+                    b.ToTable("dependencias_de_demanda", "orquestracao", t =>
+                        {
+                            t.HasCheckConstraint("ck_dependencias_de_demanda_distintas", "id_demanda <> id_depende_de");
+                        });
+                });
+
+            modelBuilder.Entity("Dante.Domain.Demandas.ProjetoOperacional", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.PrimitiveCollection<string[]>("Agentes")
+                        .IsRequired()
+                        .HasColumnType("text[]")
+                        .HasColumnName("agentes");
+
+                    b.PrimitiveCollection<string[]>("AliasesDeRepositorio")
+                        .IsRequired()
+                        .HasColumnType("text[]")
+                        .HasColumnName("aliases_de_repositorio");
+
+                    b.Property<DateTimeOffset>("AtualizadoEm")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("atualizado_em");
+
+                    b.Property<string>("CanalDoDono")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("canal_do_dono");
+
+                    b.Property<string>("Chave")
+                        .IsRequired()
+                        .HasMaxLength(31)
+                        .HasColumnType("character varying(31)")
+                        .HasColumnName("chave");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("criado_em");
+
+                    b.Property<int>("Estado")
+                        .HasColumnType("integer")
+                        .HasColumnName("estado");
+
+                    b.PrimitiveCollection<string[]>("Grupos")
+                        .IsRequired()
+                        .HasColumnType("text[]")
+                        .HasColumnName("grupos");
+
+                    b.Property<long>("IdDoDono")
+                        .HasColumnType("bigint")
+                        .HasColumnName("id_do_dono");
+
+                    b.Property<Guid?>("IdEspacoDoBrain")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_espaco_do_brain");
+
+                    b.Property<Guid?>("IdProjetoDoBrain")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_projeto_do_brain");
+
+                    b.Property<string>("Nome")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("nome");
+
+                    b.Property<uint>("Versao")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Chave")
+                        .IsUnique();
+
+                    b.HasIndex("CanalDoDono", "IdDoDono");
+
+                    b.ToTable("projetos_operacionais", "orquestracao", t =>
+                        {
+                            t.HasCheckConstraint("ck_projetos_operacionais_brain", "id_projeto_do_brain IS NULL OR id_espaco_do_brain IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_projetos_operacionais_chave", "chave ~ '^[a-z][a-z0-9-]{1,30}$'");
+
+                            t.HasCheckConstraint("ck_projetos_operacionais_estado", "estado BETWEEN 0 AND 1");
+
+                            t.HasCheckConstraint("ck_projetos_operacionais_participantes", "cardinality(grupos) + cardinality(agentes) >= 1");
+                        });
+                });
+
             modelBuilder.Entity("Dante.Domain.Execucoes.AprovacaoDeAcao", b =>
                 {
                     b.Property<Guid>("Id")
@@ -383,7 +640,7 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
 
                     b.ToTable("aprovacoes_de_acao", "orquestracao", t =>
                         {
-                            t.HasCheckConstraint("ck_aprovacoes_de_acao_acao", "(acao, risco) IN (('dante.entregar_artefato_do_roteiro', 1), ('github.reivindicar_issue', 2), ('github.publicar_branch', 2), ('github.abrir_pull_request', 2), ('github.comentar_revisao', 2), ('github.encaminhar_para_revisao', 2))");
+                            t.HasCheckConstraint("ck_aprovacoes_de_acao_acao", "(acao, risco) IN (('dante.entregar_artefato_do_roteiro', 1), ('github.reivindicar_issue', 2), ('github.publicar_branch', 2), ('github.abrir_pull_request', 2), ('github.comentar_revisao', 2), ('github.encaminhar_para_revisao', 2), ('github.disparar_ci', 2), ('github.atualizar_branch', 2), ('mensagem.enviar', 2), ('conector.executar', 2), ('planilha.escrever', 2))");
 
                             t.HasCheckConstraint("ck_aprovacoes_de_acao_decisao", "(canal_do_decisor IS NULL) = (id_do_decisor IS NULL) AND (id_do_decisor IS NULL) = (decidida_em IS NULL) AND (estado <> 0 OR decidida_em IS NULL) AND (estado NOT IN (1, 2, 5, 6, 7, 8) OR decidida_em IS NOT NULL)");
 
@@ -462,7 +719,7 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("id_do_dono");
 
-                    b.Property<int>("MaximoDeIssues")
+                    b.Property<int?>("MaximoDeIssues")
                         .HasColumnType("integer")
                         .HasColumnName("maximo_de_issues");
 
@@ -475,11 +732,15 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("paralelismo");
 
+                    b.Property<int?>("Sessoes")
+                        .HasColumnType("integer")
+                        .HasColumnName("sessoes");
+
                     b.Property<Guid?>("Substitui")
                         .HasColumnType("uuid")
                         .HasColumnName("substitui");
 
-                    b.Property<DateTimeOffset>("ValidaAte")
+                    b.Property<DateTimeOffset?>("ValidaAte")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("valida_ate");
 
@@ -522,13 +783,13 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
 
                     b.ToTable("autorizacoes_previas", "orquestracao", t =>
                         {
-                            t.HasCheckConstraint("ck_autorizacoes_previas_conteudo", "conteudo::jsonb ->> 'alias' = alias AND conteudo::jsonb ->> 'canal' = canal_do_dono AND conteudo::jsonb ->> 'dono' = id_do_dono::text AND conteudo::jsonb ->> 'politica' = hash_da_politica::text AND conteudo::jsonb -> 'acoes' = to_jsonb(acoes) AND conteudo::jsonb -> 'grupos' = to_jsonb(grupos) AND conteudo::jsonb -> 'issues' = to_jsonb(issues) AND conteudo::jsonb ->> 'paralelismo' = paralelismo::text AND conteudo::jsonb ->> 'maximoDeIssues' = maximo_de_issues::text AND (conteudo::jsonb ->> 'validaAte')::timestamptz = valida_ate AND conteudo::jsonb ->> 'substitui' IS NOT DISTINCT FROM substitui::text AND COALESCE(conteudo::jsonb -> 'refazer', '[]'::jsonb) = to_jsonb(refazer)");
+                            t.HasCheckConstraint("ck_autorizacoes_previas_conteudo", "conteudo::jsonb ->> 'alias' = alias AND conteudo::jsonb ->> 'canal' = canal_do_dono AND conteudo::jsonb ->> 'dono' = id_do_dono::text AND conteudo::jsonb ->> 'politica' = hash_da_politica::text AND conteudo::jsonb -> 'acoes' = to_jsonb(acoes) AND conteudo::jsonb -> 'grupos' = to_jsonb(grupos) AND conteudo::jsonb -> 'issues' = to_jsonb(issues) AND (valida_ate IS NULL OR conteudo::jsonb ->> 'paralelismo' = paralelismo::text) AND conteudo::jsonb ->> 'maximoDeIssues' IS NOT DISTINCT FROM maximo_de_issues::text AND (conteudo::jsonb ->> 'validaAte')::timestamptz IS NOT DISTINCT FROM valida_ate AND (conteudo::jsonb ->> 'formato' IS NOT DISTINCT FROM '3') = (valida_ate IS NULL) AND conteudo::jsonb ->> 'substitui' IS NOT DISTINCT FROM substitui::text AND COALESCE(conteudo::jsonb -> 'refazer', '[]'::jsonb) = to_jsonb(refazer)");
 
                             t.HasCheckConstraint("ck_autorizacoes_previas_estado", "estado BETWEEN 0 AND 3 AND (estado = 3) = (encerrada_em IS NOT NULL) AND (estado NOT IN (1, 2) OR confirmada_em IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_autorizacoes_previas_hash", "hash ~ '^[0-9a-f]{64}$' AND hash = encode(sha256(convert_to(conteudo, 'UTF8')), 'hex')");
 
-                            t.HasCheckConstraint("ck_autorizacoes_previas_limites", "paralelismo BETWEEN 1 AND 16 AND maximo_de_issues BETWEEN 1 AND 100 AND valida_ate > criada_em AND valida_ate <= criada_em + interval '720 hours' AND cardinality(grupos) >= 1 AND cardinality(acoes) >= 1 AND acoes <@ ARRAY['dante.decidir_artefato', 'dante.entregar_artefato_do_roteiro', 'github.abrir_pull_request', 'github.encaminhar_para_revisao', 'github.publicar_branch', 'github.reivindicar_issue']::text[]");
+                            t.HasCheckConstraint("ck_autorizacoes_previas_limites", "paralelismo BETWEEN 1 AND 16 AND ((valida_ate IS NOT NULL AND maximo_de_issues IS NOT NULL AND sessoes IS NULL AND maximo_de_issues BETWEEN 1 AND 100 AND valida_ate > criada_em AND valida_ate <= criada_em + interval '720 hours') OR (valida_ate IS NULL AND maximo_de_issues IS NULL AND sessoes IS NOT NULL AND sessoes BETWEEN 1 AND 16 AND cardinality(issues) = 0 AND cardinality(refazer) = 0)) AND cardinality(grupos) >= 1 AND cardinality(acoes) >= 1 AND acoes <@ ARRAY['dante.decidir_artefato', 'dante.entregar_artefato_do_roteiro', 'github.abrir_pull_request', 'github.atualizar_branch', 'github.disparar_ci', 'github.encaminhar_para_revisao', 'github.publicar_branch', 'github.reivindicar_issue']::text[]");
 
                             t.HasCheckConstraint("ck_autorizacoes_previas_substituicao", "(substitui IS NULL OR substitui <> id) AND (cardinality(refazer) = 0 OR substitui IS NOT NULL) AND (cardinality(issues) = 0 OR refazer <@ issues)");
                         });
@@ -1224,6 +1485,51 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Dante.Domain.Execucoes.EventoDaAutorizacao", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Autor")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("autor");
+
+                    b.Property<string>("Detalhe")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("detalhe");
+
+                    b.Property<Guid>("IdAutorizacao")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_autorizacao");
+
+                    b.Property<DateTimeOffset>("Quando")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("quando");
+
+                    b.Property<int>("Tipo")
+                        .HasColumnType("integer")
+                        .HasColumnName("tipo");
+
+                    b.Property<uint>("Versao")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdAutorizacao", "Quando");
+
+                    b.ToTable("eventos_da_autorizacao", "orquestracao", t =>
+                        {
+                            t.HasCheckConstraint("ck_eventos_da_autorizacao_tipo", "tipo BETWEEN 0 AND 5");
+                        });
+                });
+
             modelBuilder.Entity("Dante.Domain.Execucoes.EventoDeOrquestracao", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1324,6 +1630,10 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("estado");
 
+                    b.Property<Guid?>("IdDemanda")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_demanda");
+
                     b.Property<long>("IdDoUsuarioNoCanal")
                         .HasColumnType("bigint")
                         .HasColumnName("id_do_usuario_no_canal");
@@ -1379,6 +1689,8 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("Estado");
+
+                    b.HasIndex("IdDemanda");
 
                     b.HasIndex("IdExecucaoPai");
 
@@ -1450,6 +1762,12 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("pull_request");
 
+                    b.Property<int>("Tentativa")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("tentativa");
+
                     b.Property<uint>("Versao")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
@@ -1466,12 +1784,12 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasDatabaseName("ux_issues_da_esteira_em_curso")
                         .HasFilter("estado IN (0, 2)");
 
-                    b.HasIndex("IdAutorizacao", "Issue")
+                    b.HasIndex("IdAutorizacao", "Issue", "Tentativa")
                         .IsUnique();
 
                     b.ToTable("issues_da_esteira", "orquestracao", t =>
                         {
-                            t.HasCheckConstraint("ck_issues_da_esteira_estado", "issue > 0 AND estado BETWEEN 0 AND 3 AND (pull_request IS NULL OR pull_request > 0)");
+                            t.HasCheckConstraint("ck_issues_da_esteira_estado", "issue > 0 AND estado BETWEEN 0 AND 3 AND (pull_request IS NULL OR pull_request > 0) AND tentativa > 0");
                         });
                 });
 
@@ -2577,6 +2895,30 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Dante.Domain.Demandas.Demanda", b =>
+                {
+                    b.HasOne("Dante.Domain.Demandas.ProjetoOperacional", null)
+                        .WithMany()
+                        .HasForeignKey("IdProjeto")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Dante.Domain.Demandas.DependenciaDeDemanda", b =>
+                {
+                    b.HasOne("Dante.Domain.Demandas.Demanda", null)
+                        .WithMany()
+                        .HasForeignKey("IdDemanda")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Dante.Domain.Demandas.Demanda", null)
+                        .WithMany()
+                        .HasForeignKey("IdDependeDe")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Dante.Domain.Execucoes.AprovacaoDeAcao", b =>
                 {
                     b.HasOne("Dante.Domain.Execucoes.AutorizacaoPrevia", null)
@@ -2782,6 +3124,15 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("Dante.Domain.Execucoes.EventoDaAutorizacao", b =>
+                {
+                    b.HasOne("Dante.Domain.Execucoes.AutorizacaoPrevia", null)
+                        .WithMany()
+                        .HasForeignKey("IdAutorizacao")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Dante.Domain.Execucoes.EventoDeOrquestracao", b =>
                 {
                     b.HasOne("Dante.Domain.Execucoes.Execucao", null)
@@ -2803,6 +3154,11 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
 
             modelBuilder.Entity("Dante.Domain.Execucoes.Execucao", b =>
                 {
+                    b.HasOne("Dante.Domain.Demandas.Demanda", null)
+                        .WithMany()
+                        .HasForeignKey("IdDemanda")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Dante.Domain.Execucoes.Execucao", null)
                         .WithMany()
                         .HasForeignKey("IdExecucaoPai")

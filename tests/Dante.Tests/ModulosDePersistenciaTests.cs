@@ -34,6 +34,15 @@ public sealed class ModulosDePersistenciaTests
 
     public static TheoryData<string> Modulos => new(Nomes);
 
+    // Tabelas de negócio de cada módulo, em ordem ordinal: automacao ganhou as rotinas na #409 (AD-118).
+    private static readonly Dictionary<string, string[]> TabelasDeNegocio = new()
+    {
+        ["automacao"] = ["ativacoes_de_rotina", "rotinas", "versoes_de_rotina"],
+        ["conversas"] = [],
+        ["catalogo"] = [],
+        ["comunicacao"] = []
+    };
+
     [Fact]
     public void QuatroModulosComSchemaContextoEHistoricoProprios()
     {
@@ -49,8 +58,10 @@ public sealed class ModulosDePersistenciaTests
             var npgsql = contexto.GetService<IDbContextOptions>().FindExtension<NpgsqlOptionsExtension>()!;
             Assert.Equal((ModulosDePersistencia.TabelaDeHistorico, modulo.Schema),
                 (npgsql.MigrationsHistoryTableName, npgsql.MigrationsHistoryTableSchema));
-            // Nasce só com a migration que cria o schema: nenhuma tabela, nenhuma sequência.
-            Assert.Empty(contexto.Model.GetEntityTypes());
+            // Cada módulo nasce só com a migration que cria o schema; as tabelas são exatamente as das Issues do módulo, todas
+            // no schema dele, e nenhuma sequência.
+            Assert.Equal(TabelasDeNegocio[modulo.Nome], contexto.Model.GetEntityTypes().Select(e => e.GetTableName()!).Order(StringComparer.Ordinal));
+            Assert.All(contexto.Model.GetEntityTypes(), e => Assert.Equal(modulo.Schema, e.GetSchema()));
             Assert.Empty(contexto.Model.GetSequences());
         }
         Assert.DoesNotContain(OrquestracaoDbContext.Schema, Nomes);
@@ -283,8 +294,10 @@ public sealed class ModulosDePersistenciaTests
             await admin.MigrarModuloAsync(modulo, destino, ambiente, SentinelaDeTeste, CancellationToken.None);
             var depoisDaPrimeira = await EstadoAsync(banco);
             Assert.Equal([modulo.Schema], depoisDaPrimeira.Schemas);
-            Assert.Equal([$"{modulo.Schema}.{ModulosDePersistencia.TabelaDeHistorico}"], depoisDaPrimeira.Tabelas);
-            Assert.Equal(1, depoisDaPrimeira.Historico);
+            Assert.Equal(TabelasDeNegocio[modulo.Nome].Append(ModulosDePersistencia.TabelaDeHistorico)
+                .Select(tabela => $"{modulo.Schema}.{tabela}").Order(StringComparer.Ordinal), depoisDaPrimeira.Tabelas);
+            await using (var contexto = modulo.CriarContexto(banco.ConnectionString))
+                Assert.Equal(contexto.Database.GetMigrations().Count(), depoisDaPrimeira.Historico);
 
             // A segunda migração não executa DDL e não muda nada.
             var gravador = new GravadorDeComandos();
@@ -324,7 +337,8 @@ public sealed class ModulosDePersistenciaTests
         foreach (var modulo in ModulosDePersistencia.Todos)
         {
             await using var contexto = modulo.CriarContexto(banco.ConnectionString);
-            Assert.Single(await contexto.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(contexto.Database.GetMigrations(), await contexto.Database.GetAppliedMigrationsAsync());
+            Assert.NotEmpty(contexto.Database.GetMigrations());
         }
     }
 

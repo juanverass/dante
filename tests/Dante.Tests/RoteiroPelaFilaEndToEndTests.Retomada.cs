@@ -33,16 +33,24 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         var adicional = await e.EscreverAsync("turn:Rodada de correção 2", "abc\n");
         Assert.Equal(primeiro.StartOptions!.WorkingDirectory, adicional.StartOptions!.WorkingDirectory);
         Assert.Contains("falta c", adicional.Calls.Single(c => c.StartsWith("turn:")));
+        // O corretor vê também o que as rodadas anteriores pediram (#471).
+        Assert.Contains("\"itens\":[\"falta b\"]", adicional.Calls.Single(c => c.StartsWith("turn:")));
         // A rodada adicional não aprova nada: o revisor pode pedir outra, e o limite já foi usado.
         await e.RevisarAsync("requer_correcoes", "falta d");
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
         Assert.Empty(e.GitHub.Prs);
+        // O motivo conta as rodadas feitas, não o limite do grupo (#487).
+        Assert.Contains("Limite de 2 rodada(s)", (await e.IssuesAsync(autorizacao)).Single().Motivo);
 
         // Outra instância da esteira conta pelo ledger: com limite 2, resta uma.
         e.Limites = new(RodadasAdicionais: 2);
         await e.ReiniciarAsync();
         await e.ServicoAsync(s => s.RetomarAsync(DonoDaEsteira, codigo));
         await e.EscreverAsync("turn:Rodada de correção 3", "abcd\n");
+        await e.AteAsync(() => e.Revisando().Length == 1);
+        var ultima = e.Revisando().Single().Calls.Single(c => c.StartsWith("turn:"));
+        Assert.Contains(Dante.Worker.Execucoes.ExecutorDeRoteirosDaFila.CriterioDaRevisao, ultima);
+        Assert.All(new[] { "falta b", "falta c", "falta d" }, item => Assert.Contains($"\"itens\":[\"{item}\"]", ultima));
         await e.RevisarAsync("aprovado", "ok");
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
         e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;

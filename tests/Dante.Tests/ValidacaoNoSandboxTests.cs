@@ -108,6 +108,34 @@ public sealed class ValidacaoNoSandboxTests : IDisposable
         Assert.Equal(SituacaoDaValidacao.Indisponivel, (await validacao.ValidarAsync(worktree, new('0', 64))).Situacao);
     }
 
+    // #469 (AD-148): disco no fim antes ou durante a etapa não diz nada sobre o artefato.
+    [SandboxDeSoFact]
+    public async Task DiscoNoFimNaoReprovaOArtefato()
+    {
+        var (validacao, worktree) = await PrepararAsync("echo 'erro CS0016'; exit 1", new EspacoFixo(falta: null, esgotado: "sem espaço"));
+        File.WriteAllText(Path.Combine(worktree.Caminho, "codigo.txt"), "x\n");
+        var durante = await validacao.ValidarAsync(worktree, await HashAsync(worktree));
+        Assert.Equal((SituacaoDaValidacao.Indisponivel, "testar", "sem espaço."), (durante.Situacao, durante.Etapa, durante.Motivo));
+    }
+
+    // O build gasta disco: ficar abaixo do mínimo para começar, sem esgotar, não absolve uma falha real.
+    [SandboxDeSoTheory]
+    [InlineData(null, SituacaoDaValidacao.Reprovada)]
+    [InlineData("sem espaço", SituacaoDaValidacao.Indisponivel)]
+    public async Task SoOMinimoParaComecarNaoAbsolveFalhaReal(string? falta, SituacaoDaValidacao esperada)
+    {
+        var (validacao, worktree) = await PrepararAsync("echo 'erro CS1002'; exit 1", new EspacoFixo(falta, esgotado: null));
+        File.WriteAllText(Path.Combine(worktree.Caminho, "codigo.txt"), "x\n");
+        var resultado = await validacao.ValidarAsync(worktree, await HashAsync(worktree));
+        Assert.Equal((esperada, falta is null ? "testar" : null), (resultado.Situacao, resultado.Etapa));
+    }
+
+    private sealed class EspacoFixo(string? falta, string? esgotado) : IEspacoDoHost
+    {
+        public string? Falta() => falta;
+        public string? Esgotado() => esgotado;
+    }
+
     // Como o servidor de compilação do .NET: fica vivo segurando a saída depois que a etapa termina.
     [SandboxDeSoFact]
     public async Task ProcessoDeixadoPelaEtapaNaoAtrasaNemSobrevive()
@@ -174,7 +202,7 @@ public sealed class ValidacaoNoSandboxTests : IDisposable
 
     private async Task<string> HashAsync(WorktreePlanejada worktree) => (await gerenciador.ResumirAlteracoesAsync(worktree, 0)).Hash;
 
-    private async Task<(ValidacaoNoSandbox, WorktreePlanejada)> PrepararAsync(string? script)
+    private async Task<(ValidacaoNoSandbox, WorktreePlanejada)> PrepararAsync(string? script, IEspacoDoHost? espaco = null)
     {
         var repo = temp.Criar("dante");
         File.WriteAllText(Path.Combine(repo.Caminho, "apagado.txt"), "some\n");
@@ -194,6 +222,6 @@ public sealed class ValidacaoNoSandboxTests : IDisposable
                     new JsonObject { ["nome"] = "depois", ["comando"] = new JsonArray("/usr/bin/true") })
             }.ToJsonString());
         return (new ValidacaoNoSandbox(new ArquivosDaEsteira(pasta, new RepositoryRegistry(Path.Combine(pasta, "repositories.json"))),
-            gerenciador, Path.Combine(pasta, "e"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), worktree);
+            gerenciador, Path.Combine(pasta, "e"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), espaco: espaco), worktree);
     }
 }

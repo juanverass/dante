@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -54,6 +55,7 @@ public sealed class PayloadDaAcao
     private static readonly Regex Branch = new("^[A-Za-z0-9][A-Za-z0-9._/-]*$", RegexOptions.CultureInvariant);
     private static readonly Regex Email = new("^[^\\s@<>\"]+@[^\\s@<>\"]+\\.[^\\s@<>\"]+$", RegexOptions.CultureInvariant);
     private static readonly Regex Inteiro = new("^[1-9][0-9]*$", RegexOptions.CultureInvariant);
+    private static readonly Regex ArquivoDeWorkflow = new("^[A-Za-z0-9][A-Za-z0-9._-]*\\.ya?ml\\z", RegexOptions.CultureInvariant);
     private static readonly Regex Alias = new("^@[a-z][a-z0-9_]*$", RegexOptions.CultureInvariant);
     private static readonly Regex Capacidade = new("^[a-z][a-z0-9_.:-]*$", RegexOptions.CultureInvariant);
 
@@ -185,10 +187,15 @@ public sealed class PayloadDaAcao
             var vistos = new HashSet<string>(StringComparer.Ordinal);
             foreach (var propriedade in raiz.EnumerateObject())
             {
+                // AD-145: nas ações que inspecionam o conteúdo, o nome recebido que não é do catálogo também é conteúdo de quem pede e
+                // nunca vai no motivo; só o nome declarado, que é do catálogo, aparece.
+                var campo = !acao.InspecionaConteudo || Declarado(acao, propriedade.Name) ? " " + propriedade.Name : "";
                 if (!vistos.Add(propriedade.Name))
-                    throw new ArgumentException($"parâmetros: campo repetido {propriedade.Name}.", nameof(json));
+                    throw new ArgumentException($"parâmetros: campo repetido{campo}.", nameof(json));
                 if (!Declarado(acao, propriedade.Name))
-                    throw new ArgumentException($"parâmetros: campo não permitido {propriedade.Name}.", nameof(json));
+                    throw new ArgumentException(campo.Length == 0
+                        ? "parâmetros: campo não permitido (o nome recebido não é repetido aqui)."
+                        : $"parâmetros: campo não permitido{campo}.", nameof(json));
             }
             var ordenados = acao.Parametros.OrderBy(p => p.Nome, StringComparer.Ordinal);
             var valores = new List<(string, string)>();
@@ -196,7 +203,7 @@ public sealed class PayloadDaAcao
             {
                 if (!raiz.TryGetProperty(parametro.Nome, out var valor) || valor.ValueKind != JsonValueKind.String)
                     throw new ArgumentException($"parâmetros: {parametro.Nome} é obrigatório e precisa ser texto.", nameof(json));
-                valores.Add((parametro.Nome, Valor(parametro, valor.GetString()!)));
+                valores.Add((parametro.Nome, Valor(acao, parametro, valor.GetString()!)));
             }
             return valores;
         }
@@ -210,10 +217,14 @@ public sealed class PayloadDaAcao
         return false;
     }
 
-    private static string Valor(ParametroDaAcao parametro, string bruto)
+    private static string Valor(DefinicaoDeAcao acao, ParametroDaAcao parametro, string bruto)
     {
         var nome = $"parâmetros: {parametro.Nome}";
-        var valor = Normalizar(bruto);
+        // JSON: a normalização vale para o texto já decodificado de cada chave e valor (dentro de JsonCanonico), nunca para o JSON cru,
+        // em que um escape como \u0301 só vira caractere depois de ler.
+        var valor = parametro.Tipo == TipoDeParametroDaAcao.Json
+            ? JsonCanonico(bruto.Trim()) ?? throw new ArgumentException($"{nome} fora da forma {parametro.Tipo}.")
+            : Normalizar(bruto);
         if (valor.Length < parametro.Minimo || valor.Length > parametro.Maximo)
             throw new ArgumentException($"{nome} precisa ter de {parametro.Minimo} a {parametro.Maximo} caracteres.");
         var valido = parametro.Tipo switch
@@ -226,10 +237,86 @@ public sealed class PayloadDaAcao
             TipoDeParametroDaAcao.Email => Email.IsMatch(valor),
             TipoDeParametroDaAcao.Inteiro => Inteiro.IsMatch(valor) && long.TryParse(valor, NumberStyles.None,
                 CultureInfo.InvariantCulture, out _),
+            TipoDeParametroDaAcao.ArquivoDeWorkflow => ArquivoDeWorkflow.IsMatch(valor),
+            TipoDeParametroDaAcao.Json => true,
             _ => false
         };
-        return valido ? valor : throw new ArgumentException($"{nome} fora da forma {parametro.Tipo}.");
+        if (!valido) throw new ArgumentException($"{nome} fora da forma {parametro.Tipo}.");
+        // AD-145: só o sinal vai no motivo, nunca o conteúdo.
+        if (acao.InspecionaConteudo && Inspecionar(parametro.Tipo, valor) is { } sinal)
+            throw new ArgumentException($"{nome} recusado: credencial no conteúdo ({sinal}). Use a referência secret://host/NOME.");
+        return valor;
     }
+
+    private static SinalDeCredencial? Inspecionar(TipoDeParametroDaAcao tipo, string valor) => tipo switch
+    {
+        TipoDeParametroDaAcao.Texto or TipoDeParametroDaAcao.TextoLongo => InspecaoDeCredenciais.EmTexto(valor),
+        TipoDeParametroDaAcao.Json => InspecaoDeCredenciais.EmJson(valor),
+        _ => null
+    };
+
+    // Forma canônica de um valor JSON (#407): cada chave e cada texto decodificados e normalizados (NFC e \n), chaves em ordem ordinal
+    // depois de normalizadas, sem espaços, números como vieram. Montar de novo a partir da própria forma canônica dá o mesmo texto e o
+    // mesmo hash. Nulo quando não é JSON, tem chave repetida (também a que só se repete depois de normalizada), texto que não é Unicode
+    // válido ou aninhamento acima do que a inspeção lê.
+    private static string? JsonCanonico(string texto)
+    {
+        try
+        {
+            using var documento = JsonDocument.Parse(texto,
+                new JsonDocumentOptions { MaxDepth = InspecaoDeCredenciais.ProfundidadeMaxima });
+            using var buffer = new MemoryStream();
+            using (var json = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+                if (!EscreverCanonico(json, documento.RootElement)) return null;
+            return Encoding.UTF8.GetString(buffer.ToArray());
+        }
+        catch (Exception falha) when (falha is JsonException or InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static bool EscreverCanonico(Utf8JsonWriter json, JsonElement elemento)
+    {
+        switch (elemento.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var propriedades = new List<KeyValuePair<string, JsonElement>>();
+                foreach (var propriedade in elemento.EnumerateObject())
+                    propriedades.Add(new(NormalizarDecodificado(propriedade.Name), propriedade.Value));
+                propriedades.Sort(CompararPorNome);
+                json.WriteStartObject();
+                for (var i = 0; i < propriedades.Count; i++)
+                {
+                    if (i > 0 && string.Equals(propriedades[i].Key, propriedades[i - 1].Key, StringComparison.Ordinal)) return false;
+                    json.WritePropertyName(propriedades[i].Key);
+                    if (!EscreverCanonico(json, propriedades[i].Value)) return false;
+                }
+                json.WriteEndObject();
+                return true;
+            case JsonValueKind.Array:
+                json.WriteStartArray();
+                foreach (var item in elemento.EnumerateArray())
+                    if (!EscreverCanonico(json, item)) return false;
+                json.WriteEndArray();
+                return true;
+            case JsonValueKind.String:
+                json.WriteStringValue(NormalizarDecodificado(elemento.GetString()!));
+                return true;
+            default:
+                // Número, true, false e null, como vieram.
+                json.WriteRawValue(elemento.GetRawText(), skipInputValidation: true);
+                return true;
+        }
+    }
+
+    private static int CompararPorNome(KeyValuePair<string, JsonElement> a, KeyValuePair<string, JsonElement> b) =>
+        string.CompareOrdinal(a.Key, b.Key);
+
+    // Texto decodificado de dentro de um JSON: NFC e quebra de linha \n, como Normalizar, mas sem aparar as pontas, que são dado (uma
+    // célula " a" não é "a"). Idempotente, então a forma canônica é ponto fixo.
+    private static string NormalizarDecodificado(string texto) =>
+        texto.Normalize(NormalizationForm.FormC).Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
 
     private static bool BranchValida(string valor) =>
         Branch.IsMatch(valor) && !valor.Contains("..", StringComparison.Ordinal) &&

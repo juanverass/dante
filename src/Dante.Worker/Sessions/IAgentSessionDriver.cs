@@ -1,4 +1,5 @@
 using Dante.Application.Agentes;
+using Dante.Application.Execucoes;
 
 
 namespace Dante.Worker.Sessions;
@@ -32,7 +33,10 @@ public sealed record AgentSessionStartOptions(
     bool LeituraIsolada = false,
     // Alias of the main repository of a confined write step (#463, AD-146): the OS sandbox mounts only the build tools the
     // host declared for this project, read-only under /base, and the driver tells the agent how to validate with them.
-    string? Projeto = null);
+    string? Projeto = null,
+    // Receives each refusal of the provider (a refused request, an error notification, a failed result) once, the moment it
+    // arrives, before the driver queues the event or cleans anything up (#403, AD-133). Must not block nor throw.
+    Action<string>? ProviderError = null);
 
 // Upstream session id (Claude session_id, Codex thread.id) and the OS id of the process that serves it. Model is the
 // model the CLI reports for the session when it says so at start (Codex thread/start), even without a selection.
@@ -47,6 +51,51 @@ public sealed class AgentModeUnconfirmedException(string message) : Exception(me
 
 // A steer refused locally before changing the active turn.
 public sealed class AgentSteerRejectedException(string message) : Exception(message);
+
+// A request the provider refused (JSON-RPC error) stays an InvalidOperationException, as every caller expects, carrying the
+// provider's own text; the registry keeps that text only when it is a provider limit (#403, AD-133).
+public static class AgentProviderRefusal
+{
+    private const string Key = "Dante.ProviderMessage";
+
+    public static InvalidOperationException Create(string message, string providerMessage)
+    {
+        var exception = new InvalidOperationException(message);
+        exception.Data[Key] = providerMessage;
+        return exception;
+    }
+
+    public static string? ProviderMessage(Exception exception) => exception.Data[Key] as string;
+
+    // Text of a refusal the provider marked as a limit by an explicit structured indicator (Codex codexErrorInfo
+    // usageLimitExceeded or HTTP 429, JSON-RPC code 429, Claude rate_limit_event rejected or assistant error rate_limit), even
+    // when its message is generic. The indicator joins the text that the sink, the registry and the queue classify, so the
+    // account closes on the refusal itself and the outcome of the turn is a limit (#403, AD-133). A message that already reads
+    // as a limit stays as the provider wrote it.
+    public static string Limit(string? message, string indicator)
+    {
+        var text = string.IsNullOrWhiteSpace(message) ? "recusa do provider" : message;
+        return ErroDeLimiteDoProvedor.Parece(text) ? text : $"{text} (limite de uso do provider: {indicator})";
+    }
+
+    // Every driver hands the refusal to the session's sink BEFORE queueing the event or failing the request: the event
+    // channel is bounded and its consumer may be late, and the account must stop admitting the moment the limit arrives
+    // (#403, AD-133). Once per refusal received from the provider: the sink treats each call as a new refusal, so the events
+    // that repeat it (the failed turn after the error notification) are not reported again. The sink decides whether it is a
+    // limit; it must not break the driver's reading loop.
+    public static void Report(Action<string>? sink, string? providerMessage)
+    {
+        if (sink is null || string.IsNullOrEmpty(providerMessage)) return;
+        try
+        {
+            sink(providerMessage);
+        }
+        catch (Exception)
+        {
+            // The observer must not break the reading loop.
+        }
+    }
+}
 
 // A turn input the driver refuses before writing anything to the process (#128).
 public sealed class AgentInputRejectedException(string message) : Exception(message);

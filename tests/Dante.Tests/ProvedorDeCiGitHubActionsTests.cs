@@ -488,6 +488,18 @@ public sealed class ProvedorDeCiGitHubActionsTests : IDisposable
     }
 
     [Fact]
+    public async Task AnotacoesDoJobVemSanitizadasENuncaConfundemAusenciaComFaltaDePermissao()
+    {
+        const string Rota = "https://api.github.com/repos/dono/app/check-runs/500/annotations?per_page=20";
+        github.Em(Rota, Status(HttpStatusCode.OK, "[{\"message\":\"\\u001b[31mThe job was not started\"},{\"message\":null},7]"));
+        Assert.Equal(["The job was not started"], await Provedor().ObterAnotacoesDoJobAsync(JobAlvo()));
+        github.Em(Rota, Status(HttpStatusCode.OK, "[]"));
+        Assert.Empty((await Provedor().ObterAnotacoesDoJobAsync(JobAlvo()))!);
+        github.Em(Rota, Status(HttpStatusCode.Forbidden, "{}"));
+        Assert.Null(await Provedor().ObterAnotacoesDoJobAsync(JobAlvo()));
+    }
+
+    [Fact]
     public async Task LogGrandeMantemSoOFinalEmLinhasInteiras()
     {
         JobDoLog("completed", "failure");
@@ -912,7 +924,7 @@ public sealed class ProvedorDeCiGitHubActionsTests : IDisposable
         var publicos = typeof(ProvedorDeCiGitHubActions)
             .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly)
             .Select(m => m.Name).Order().ToArray();
-        Assert.Equal(["ConsultarAsync", "ObterExecucaoAsync", "ObterLogDoJobAsync", "ObterPullRequestAsync"], publicos);
+        Assert.Equal(["ConsultarAsync", "ObterAnotacoesDoJobAsync", "ObterExecucaoAsync", "ObterLogDoJobAsync", "ObterPullRequestAsync"], publicos);
         // O transporte só sabe fazer GET: o GitHub falso recusa qualquer outro método em todos os testes acima.
         Assert.DoesNotContain(typeof(ClienteDaApiDoGitHub).GetMethods(System.Reflection.BindingFlags.NonPublic
                 | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly),

@@ -22,28 +22,61 @@ public interface ITerminalDoPainel
 // Painel interativo (dante tui; #369, AD-100). É um cliente da supervisão local, como a CLI: cada tecla vira um comando que já
 // existe, com as mesmas recusas. Nada é decidido, guardado ou deduzido aqui, e o que aprova ou ativa pede os 12 primeiros
 // caracteres do hash, digitados.
+//
+// Com eventos ao vivo (#410, AD-135), a tela só é consultada de novo quando chega evento, quando a conexão volta e, por
+// segurança, a cada SegurancaAoVivo (cadastros e autorizações não geram evento de execução). Com a conexão caída, volta na hora à
+// consulta a cada Atualizacao: a primeira consulta é imediata, e se ela falhar a tela esvazia em vez de mostrar dado velho.
 public sealed class PainelInterativo(Func<string[], CancellationToken, Task<RespostaDaSupervisao>> enviar, ITerminalDoPainel terminal,
-    Func<string, string>? lerArquivo = null)
+    Func<string, string>? lerArquivo = null, EventosDoPainel? eventos = null, TimeProvider? relogio = null)
 {
-    private static readonly TimeSpan Atualizacao = TimeSpan.FromSeconds(3);
+    internal static readonly TimeSpan Atualizacao = TimeSpan.FromSeconds(3);
+    internal static readonly TimeSpan SegurancaAoVivo = TimeSpan.FromSeconds(15);
+    // Com eventos, a tecla é esperada em fatias curtas para o evento aparecer logo.
+    private static readonly TimeSpan Batida = TimeSpan.FromMilliseconds(500);
     private const int TamanhoMaximoDoCadastro = 24 * 1024;
     private readonly DadosDoPainel dados = new(enviar);
     private readonly Func<string, string> lerArquivo = lerArquivo ?? LerCadastro;
+    private readonly TimeProvider relogio = relogio ?? TimeProvider.System;
     private EstadoDoPainel estado = new();
+    private DateTimeOffset ultimaConsulta = DateTimeOffset.MinValue;
 
     public EstadoDoPainel Estado => estado;
 
     public async Task ExecutarAsync(CancellationToken cancellationToken)
     {
-        await AtualizarAsync(cancellationToken);
-        while (!cancellationToken.IsCancellationRequested)
+        using var fim = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var aoVivo = eventos is null ? Task.CompletedTask : Task.Run(() => eventos.ExecutarAsync(fim.Token), CancellationToken.None);
+        try
         {
-            var (largura, altura) = terminal.Tamanho;
-            terminal.Desenhar(TelaDoPainel.Desenhar(estado, largura, altura));
-            var tecla = await terminal.TeclaAsync(Atualizacao, cancellationToken);
-            if (tecla is null) await AtualizarAsync(cancellationToken);
-            else if (!await TratarAsync(tecla.Value, cancellationToken)) return;
+            await AtualizarAsync(cancellationToken);
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var (largura, altura) = terminal.Tamanho;
+                terminal.Desenhar(TelaDoPainel.Desenhar(estado, largura, altura));
+                var tecla = await terminal.TeclaAsync(eventos is null ? Atualizacao : Batida, cancellationToken);
+                if (tecla is not null && !await TratarAsync(tecla.Value, cancellationToken)) return;
+                // Também depois de cada tecla: navegando sem parar, a queda da conexão e os prazos valem do mesmo jeito.
+                await AoTempoAsync(cancellationToken);
+            }
         }
+        finally
+        {
+            await fim.CancelAsync();
+            try { await aoVivo; }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    // A cada volta do laço, com ou sem tecla: decide se consulta de novo.
+    internal async Task AoTempoAsync(CancellationToken cancellationToken)
+    {
+        var aoVivo = eventos?.AoVivo == true;
+        var novidade = eventos?.ConsumirNovidade() == true;
+        var passou = relogio.GetUtcNow() - ultimaConsulta;
+        // Ao vivo: evento, conexão recém-voltada ou a segurança. Sem conexão: a consulta periódica, e já na hora em que ela cai.
+        var consultar = aoVivo ? novidade || !estado.AoVivo || passou >= SegurancaAoVivo : estado.AoVivo || passou >= Atualizacao;
+        estado = estado with { AoVivo = aoVivo };
+        if (consultar) await AtualizarAsync(cancellationToken);
     }
 
     // Falso: sair.
@@ -93,6 +126,7 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
     {
         try
         {
+            ultimaConsulta = relogio.GetUtcNow();
             var anterior = estado.Atual?.Chave;
             var (linhas, contas) = await dados.LerAsync(estado.Secao, cancellationToken);
             // A seleção fica no mesmo item, não na mesma posição: a lista muda sozinha entre uma tecla e outra.
@@ -106,8 +140,9 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
         }
         catch (Exception falha) when (Falha(falha) && !cancellationToken.IsCancellationRequested)
         {
-            // Dado velho com ação embaixo seria pior que tela vazia.
-            estado = estado with { Linhas = [], Conectado = false, Aviso = Mensagem(falha) };
+            // Dado velho com ação embaixo seria pior que tela vazia; o cabeçalho (contas e esteira) e a hora da última
+            // atualização também saem, para nada na tela parecer atual sem resposta do Worker.
+            estado = estado with { Linhas = [], Contas = "", AtualizadoEm = null, Conectado = false, Aviso = Mensagem(falha) };
         }
     }
 
@@ -119,6 +154,9 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
         {
             case (SecaoDoPainel.Projetos, 'a') when linha is not null:
                 return Autorizar(linha.Chave);
+            case (SecaoDoPainel.Projetos, 'c') when linha is not null && Texto(linha.Dados, "id") is { Length: > 0 } operacao:
+                return Resposta("Demandas em andamento ao mesmo tempo: ") is { } demandas && Resposta("Sessões de agente ao mesmo tempo: ") is { } sessoes
+                    ? [["operacao-capacidade", operacao, demandas, sessoes]] : null;
             case (SecaoDoPainel.Projetos, 'p' or 'r' or 'x') when linha is not null && Texto(linha.Dados, "id") is { Length: > 0 } id:
                 return tecla == 'x' && !Confirmado($"Revogar a autorização de {linha.Chave}? Não volta atrás. Digite sim: ") ? null
                     : [[tecla switch { 'p' => "autorizacao-pausar", 'r' => "autorizacao-retomar", _ => "autorizacao-revogar" }, id]];
@@ -145,10 +183,10 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
     private IReadOnlyList<string[]>? Autorizar(string alias)
     {
         if (Resposta($"Grupos de {alias}, separados por vírgula: ") is not { } grupos ||
-            Resposta("Issues ao mesmo tempo: ") is not { } paralelismo || Resposta("Máximo de Issues: ") is not { } maximo ||
-            Resposta("Validade em dias (até 30): ") is not { } dias ||
+            Resposta("Demandas em andamento ao mesmo tempo: ") is not { } demandas ||
+            Resposta("Sessões de agente ao mesmo tempo: ") is not { } sessoes ||
             Resposta("Ações (todas, ou a lista separada por vírgula): ") is not { } acoes) return null;
-        return [["autorizacao-propor", alias, grupos, paralelismo, maximo, dias, acoes]];
+        return [["operacao-propor", alias, grupos, demandas, sessoes, acoes]];
     }
 
     private IReadOnlyList<string[]>? Criar(string comando)
@@ -199,10 +237,10 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
         var feito = resposta.Codigo == 0;
         estado = estado with { Aviso = feito ? "Feito." : resposta.Erro ?? Motivo(resposta.Dados) };
         // A proposta só vale depois do hash: mostra o conteúdo e confirma na mesma passada.
-        if (feito && comando[0] == "autorizacao-propor" && resposta.Dados is { } proposta)
+        if (feito && comando[0] == "operacao-propor" && resposta.Dados is { } proposta)
         {
-            terminal.MostrarTexto("Autorização proposta: confira antes de confirmar", Legivel(proposta));
-            if (HashDigitado("Confirmar esta autorização", Texto(proposta, "hash")) is not { } hash)
+            terminal.MostrarTexto("Operação proposta: confira antes de confirmar", Legivel(proposta));
+            if (HashDigitado("Confirmar esta operação", Texto(proposta, "hash")) is not { } hash)
             {
                 estado = estado with { Aviso = "Proposta não confirmada; nada foi autorizado." };
                 return false;
@@ -278,7 +316,7 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
         using var terminal = new TerminalDoConsole();
         try
         {
-            await new PainelInterativo(Enviar, terminal).ExecutarAsync(cancellationToken);
+            await new PainelInterativo(Enviar, terminal, eventos: new EventosDoPainel(Acompanhar)).ExecutarAsync(cancellationToken);
             return CodigosDeSaida.Sucesso;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -288,5 +326,9 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
 
         static Task<RespostaDaSupervisao> Enviar(string[] args, CancellationToken token) => OperatingSystem.IsLinux()
             ? ClienteDaSupervisao.EnviarAoWorkerAsync(args, token) : throw new IOException("Só Linux.");
+
+        static Task<RespostaDaSupervisao> Acompanhar(string[] args, Func<JsonElement, CancellationToken, Task> aoReceber,
+            CancellationToken token) => OperatingSystem.IsLinux()
+            ? ClienteDaSupervisao.AcompanharNoWorkerAsync(args, aoReceber, token) : throw new IOException("Só Linux.");
     }
 }

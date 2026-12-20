@@ -20,6 +20,10 @@ public sealed class AutorizacaoPreviaRepository(OrquestracaoDbContext context)
             .ToListAsync(cancellationToken)).SingleOrDefault();
     }
 
+    public Task<AutorizacaoPrevia?> ObterEmVigorAsync(string alias, CancellationToken cancellationToken = default) =>
+        DbSet.SingleOrDefaultAsync(x => x.Alias == alias &&
+            (x.Estado == EstadoDaAutorizacaoPrevia.Ativa || x.Estado == EstadoDaAutorizacaoPrevia.Pausada), cancellationToken);
+
     public async Task<IReadOnlyList<AutorizacaoPrevia>> ListarDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
         int limite, CancellationToken cancellationToken = default) =>
         await DbSet.Where(FiltroDeIdentidades.De<AutorizacaoPrevia>(identidades, x => x.CanalDoDono, x => x.IdDoDono)).OrderByDescending(x => x.CriadaEm).Take(limite)

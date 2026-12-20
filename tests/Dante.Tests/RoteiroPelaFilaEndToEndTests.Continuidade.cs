@@ -79,6 +79,99 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Contains("Checkpoint 1", detalhe);
     }
 
+    // #403 (AD-133): o limite chega num erro do turno e o fim do turno vem sem mensagem. A escrita não perde a continuidade: o
+    // limite visto no turno decide, e o Claude continua na mesma worktree.
+    [PostgreSqlFact]
+    public async Task LimiteEmEventoSeparadoComFimSemMensagemAindaTransfereParaClaude()
+    {
+        await using var banco = await FilaAsync();
+        var cotas = new CotasFalsas();
+        await using var a = await AmbienteComCotasAsync(banco, cotas);
+        var codigo = await RoteiroComContinuidadeAsync(a, "impl-codex", "impl-codex,impl-claude");
+        var worktree = Path.Combine(a.RaizDasWorktrees, "first", codigo);
+
+        var codex = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng para o papel impl-codex"));
+        File.WriteAllText(Path.Combine(worktree, "b.txt"), "metade\n");
+        codex.Emit(new ErrorEvent("You've hit your usage limit. Try again later."));
+        codex.Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed));
+
+        Assert.Contains("limite", await a.MensagemAsync(m => m.Contains("troca de implementador impl-codex → impl-claude")));
+        var claude = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng para o papel impl-claude"), codex);
+        Assert.Equal(worktree, claude.StartOptions!.WorkingDirectory);
+        Assert.Equal("metade\n", File.ReadAllText(Path.Combine(worktree, "b.txt")));
+        Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.checkpoints_de_continuidade " +
+            $"WHERE motivo = {(int)MotivoDoCheckpoint.ErroDeLimite} AND papel_de_origem = 'impl-codex' AND papel_de_destino = 'impl-claude'"));
+    }
+
+    // #403 (AD-133): com continuidade, a vaga é ocupada antes de a continuidade ler a cota. Outra execução recebe o limite do
+    // provider enquanto essa leitura está presa; a leitura volta com folga e a continuidade mantém o passo, mas a leitura do reset
+    // segue pendente. A conta está fechada: nenhuma sessão é aberta, a etapa não inicia e o trabalho volta à fila sem contar
+    // tentativa, com o motivo visível. Nenhuma leitura do reset a mais.
+    [PostgreSqlFact]
+    public async Task LimiteRecebidoDuranteALeituraDaContinuidadeNaoAbreASessaoDoPassoMantido()
+    {
+        await using var banco = await FilaAsync();
+        var cotas = new CotasQuePrendem();
+        using var reset = new ContaComResetPreso();
+        await using var a = await Ambiente.CriarAsync(banco, confinamento: SandboxDeSoTests.ClaudeAutorizado,
+            configurar: s => s.Replace(ServiceDescriptor.Singleton<IUsageQuotaReader>(cotas)));
+        a.Monitoramento = _ => TimeSpan.FromMilliseconds(100);
+        a.Contas = reset.Contas;
+        await a.IniciarAsync();
+        cotas.Prender();
+        await RoteiroComContinuidadeAsync(a, "impl-codex", "impl-codex,impl-claude");
+
+        // A continuidade já ocupou a vaga e está lendo a cota.
+        await Eventually(() => cotas.Presas > 0);
+        Assert.Single(reset.Contas.Situacao(), c => c is { Conta: AgentKind.Codex, SessoesAtivas: 1 });
+        _ = reset.Contas.RegistrarLimiteAsync(AgentKind.Codex, CancellationToken.None);
+        await reset.AguardarLeiturasAsync(1);
+        cotas.Soltar();
+
+        await EsperarAsync(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE " +
+            $"estado = {(int)EstadoDoTrabalho.Pendente} AND ultimo_erro LIKE '%limite do provider%'", 1);
+        Assert.Equal(0L, await Escalar(banco, "SELECT max(tentativas) FROM orquestracao.trabalhos_da_fila"));
+        Assert.Empty(a.Drivers.Created);
+        Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM orquestracao.etapas_da_execucao " +
+            $"WHERE estado <> {(int)EstadoDaEtapa.Pendente}"));
+        Assert.Equal(0L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.execucoes WHERE estado = {(int)EstadoDaExecucao.Falhou}"));
+        await Eventually(() => reset.Contas.Situacao().All(c => c.SessoesAtivas == 0));
+        // O reset continua pendente: a conta segue fechada e só a leitura do limite começou.
+        Assert.Single(reset.Contas.Situacao(), c => c is { Conta: AgentKind.Codex, SaturadaAte: not null });
+        Assert.Equal(1, reset.Leituras);
+        Assert.Empty(a.Drivers.Created);
+    }
+
+    // Leituras de cota com folga; entre Prender e Soltar, presas.
+    private sealed class CotasQuePrendem : IUsageQuotaReader
+    {
+        private readonly TaskCompletionSource portao = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool presa;
+        private int presas;
+
+        public int Presas => Volatile.Read(ref presas);
+
+        public void Prender() => presa = true;
+
+        public void Soltar()
+        {
+            presa = false;
+            portao.TrySetResult();
+        }
+
+        public async Task<UsageReport> ReadAsync(AgentKind agent, CancellationToken cancellationToken = default)
+        {
+            if (presa)
+            {
+                Interlocked.Increment(ref presas);
+                await portao.Task.WaitAsync(cancellationToken);
+            }
+            var agora = DateTimeOffset.UtcNow;
+            return new UsageReport(agent, agora, QuotaMetric.Of(new QuotaWindow(10, agora.AddHours(2), TimeSpan.FromHours(5))),
+                QuotaMetric.Of(new QuotaWindow(5, agora.AddDays(3), TimeSpan.FromDays(7))), []);
+        }
+    }
+
     // Codex primeiro (ordem configurável) recebe erro real de limite no meio do passo, com a leitura ainda dizendo que
     // há cota (divergência): o erro vale, a saturação é registrada e o Claude continua a implementação da mesma worktree.
     [PostgreSqlFact]
@@ -257,8 +350,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         a.Sinal.Sinalizar();
     }
 
-    // Cotas das CLIs como o leitor da AD-31 as devolveria: sessão (o percentual definido) e semana em 5%.
-    private sealed class CotasFalsas : IUsageQuotaReader
+    // Cotas das CLIs como o leitor da AD-31 as devolveria: sessão (o percentual definido) e semana em 5%. Lidas no relógio dado (o do
+    // sistema, se nenhum): com o relógio do ledger adiantado, a leitura não fica velha.
+    private sealed class CotasFalsas(TimeProvider? relogio = null) : IUsageQuotaReader
     {
         private readonly ConcurrentDictionary<AgentKind, decimal?> sessoes = new();
         private int leituras;
@@ -274,7 +368,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             Interlocked.Increment(ref leituras);
             var sessao = sessoes.GetValueOrDefault(agent, 10m);
             if (sessao is null) throw new UsageQueryException(UsageQueryFailure.Timeout, "A consulta de cota expirou.");
-            var agora = DateTimeOffset.UtcNow;
+            var agora = (relogio ?? TimeProvider.System).GetUtcNow();
             return Task.FromResult(new UsageReport(agent, agora,
                 QuotaMetric.Of(new QuotaWindow(sessao.Value, agora.AddHours(2), TimeSpan.FromHours(5))),
                 QuotaMetric.Of(new QuotaWindow(5, agora.AddDays(3), TimeSpan.FromDays(7))), []));

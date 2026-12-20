@@ -750,6 +750,254 @@ public sealed class CodexSessionDriverTests
         await WaitUntilExitedAsync(launcher.Started.Single().ProcessId);
     }
 
+    // #403 (AD-133): a 429 refused by RPC at thread/start or turn/start reaches the session's observer when the response arrives,
+    // with the provider's own text, before the driver disposes the process and before the caller sees the failure.
+    [Theory]
+    [InlineData("limit-thread")]
+    [InlineData("limit-turn")]
+    public async Task ProviderLimitRefusedByRpcIsReportedBeforeAnyCleanup(string scenario)
+    {
+        const string limit = "429 Too Many Requests: usage limit reached.";
+        var launcher = new ProbeLauncher(scenario);
+        await using var driver = new CodexSessionDriver(launcher);
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<(string Message, bool Exited)>();
+        var options = new AgentSessionStartOptions(AppContext.BaseDirectory,
+            ProviderError: message => seen.Enqueue((message, HasExited(launcher.Started.Single().ProcessId))));
+
+        InvalidOperationException error;
+        if (scenario == "limit-thread")
+            error = await Assert.ThrowsAsync<InvalidOperationException>(() => driver.StartAsync(options));
+        else
+        {
+            await driver.StartAsync(options);
+            Assert.Empty(seen);
+            error = await Assert.ThrowsAsync<InvalidOperationException>(() => driver.StartTurnAsync("oi"));
+        }
+
+        Assert.Equal((limit, false), Assert.Single(seen));
+        Assert.Equal(limit, AgentProviderRefusal.ProviderMessage(error));
+        if (scenario == "limit-thread") await WaitUntilExitedAsync(launcher.Started.Single().ProcessId);
+    }
+
+    // #403 (AD-133): explicit limit indicators of a refused request (JSON-RPC code 429, codexErrorInfo usageLimitExceeded under
+    // data) count even with a generic text: the account closes when the response arrives, before the driver disposes the process
+    // and before the caller sees the failure, and the registry keeps the text as a limit.
+    [Theory]
+    [InlineData("limit-thread-info")]
+    [InlineData("limit-turn-code")]
+    public async Task ExplicitLimitIndicatorOfARefusedRequestClosesTheAccount(string scenario)
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(Dante.Domain.Agentes.AgentKind.Codex);
+        var launcher = new ProbeLauncher(scenario);
+        await using var driver = new CodexSessionDriver(launcher);
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<(string Message, bool Exited, string? Recusa)>();
+        var options = new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: message =>
+        {
+            limite.Recusa(message);
+            seen.Enqueue((message, HasExited(launcher.Started.Single().ProcessId),
+                conta.RecusaImediata(Dante.Domain.Agentes.AgentKind.Codex)?.Message));
+        });
+
+        InvalidOperationException error;
+        if (scenario == "limit-thread-info")
+            error = await Assert.ThrowsAsync<InvalidOperationException>(() => driver.StartAsync(options));
+        else
+        {
+            await driver.StartAsync(options);
+            Assert.Empty(seen);
+            error = await Assert.ThrowsAsync<InvalidOperationException>(() => driver.StartTurnAsync("oi"));
+        }
+
+        var visto = Assert.Single(seen);
+        Assert.False(visto.Exited);
+        Assert.Contains("limite do provider", visto.Recusa);
+        Assert.StartsWith("The request could not be completed.", visto.Message);
+        Assert.True(Dante.Application.Execucoes.ErroDeLimiteDoProvedor.Parece(visto.Message));
+        Assert.Equal(visto.Message, AgentProviderRefusal.ProviderMessage(error));
+        await conta.AguardarLeiturasAsync(1);
+        Assert.Equal(1, conta.Leituras);
+        if (scenario == "limit-thread-info") await WaitUntilExitedAsync(launcher.Started.Single().ProcessId);
+    }
+
+    // #403 (AD-133): codexErrorInfo marks the limit with a generic text (usageLimitExceeded, or an HTTP 429 of a retried
+    // disconnect). The account closes while nobody reads the session's events, with plenty of slots; the failed turn that repeats
+    // the error notification is not reported again, and the turn's error reads as a limit.
+    [Theory]
+    [InlineData("limit-info", 1)]
+    [InlineData("limit-info-retry", 1)]
+    [InlineData("limit-info-completed-only", 1)]
+    public async Task ExplicitLimitIndicatorInsideTheTurnClosesTheAccountBeforeTheEventIsConsumed(string prompt, int refusals)
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(Dante.Domain.Agentes.AgentKind.Codex);
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var driver = new CodexSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: message =>
+        {
+            seen.Enqueue(message);
+            limite.Recusa(message);
+        }));
+
+        // ReadEventsAsync is not called until the account is closed.
+        await driver.StartTurnAsync(prompt);
+        var deadline = DateTime.UtcNow + Timeout;
+        while (conta.RecusaImediata(Dante.Domain.Agentes.AgentKind.Codex) is null)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "A conta seguiu admitindo depois do limite.");
+            await Task.Delay(20);
+        }
+
+        await conta.AguardarLeiturasAsync(1);
+        Assert.NotNull(limite.Erro);
+        Assert.Null(conta.RecusaImediata(Dante.Domain.Agentes.AgentKind.Claude));
+        if (prompt != "limit-info-retry")
+        {
+            await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+            var completed = await NextOfTypeAsync<TurnCompletedEvent>(events);
+            Assert.Equal(AgentTurnOutcome.Failed, completed.Outcome);
+            Assert.True(Dante.Application.Execucoes.ErroDeLimiteDoProvedor.Parece(completed.Error));
+        }
+
+        Assert.Equal(refusals, seen.Count);
+        Assert.All(seen, message => Assert.True(Dante.Application.Execucoes.ErroDeLimiteDoProvedor.Parece(message)));
+        Assert.Equal(1, conta.Leituras);
+    }
+
+    // #403 (AD-133): the limit inside the turn closes the account while nobody reads the session's events (the consumer is
+    // suspended), also when Codex will retry the 429 and the session only sees a warning. Plenty of slots: the refusal comes
+    // from the limit, with the reset reading still pending, and the other account keeps admitting.
+    [Theory]
+    [InlineData("limit-retry")]
+    [InlineData("limit")]
+    // A retried disconnect before it does not hide the 429 that only turn/completed carries.
+    [InlineData("disconnect-then-limit")]
+    public async Task ProviderLimitInsideTheTurnClosesTheAccountBeforeTheEventIsConsumed(string prompt)
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(Dante.Domain.Agentes.AgentKind.Codex);
+        await using var driver = new CodexSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: limite.Recusa));
+        Assert.Null(conta.RecusaImediata(Dante.Domain.Agentes.AgentKind.Codex));
+
+        // ReadEventsAsync is never called.
+        await driver.StartTurnAsync(prompt);
+        var deadline = DateTime.UtcNow + Timeout;
+        while (conta.RecusaImediata(Dante.Domain.Agentes.AgentKind.Codex) is null)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "A conta seguiu admitindo depois do limite.");
+            await Task.Delay(20);
+        }
+
+        var recusas = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
+            Task.Run(() => conta.RecusaImediata(Dante.Domain.Agentes.AgentKind.Codex))));
+        Assert.All(recusas, recusa => Assert.Contains("limite do provider", recusa?.Message));
+        // The recusal is visible before the reset reading starts: wait for its start before counting.
+        await conta.AguardarLeiturasAsync(1);
+        Assert.Equal(1, conta.Leituras);
+        Assert.Contains("usage limit", limite.Erro);
+        Assert.Null(conta.RecusaImediata(Dante.Domain.Agentes.AgentKind.Claude));
+    }
+
+    // #403 (AD-133): each refusal of the provider is reported once, so the account tells a new refusal from a repetition. Two 429s
+    // in the same turn (one retried) are two refusals; the failed turn that repeats the last one is not reported again; a turn
+    // that fails by the limit without an error notification is its own refusal.
+    [Theory]
+    [InlineData("limit", 1)]
+    [InlineData("limit-retry-twice", 2)]
+    [InlineData("limit-completed-only", 1)]
+    public async Task EachRefusalOfTheProviderIsReportedOnce(string prompt, int refusals)
+    {
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var driver = new CodexSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: seen.Enqueue));
+        await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+        await driver.StartTurnAsync(prompt);
+        var completed = await NextOfTypeAsync<TurnCompletedEvent>(events);
+
+        Assert.Equal(AgentTurnOutcome.Failed, completed.Outcome);
+        Assert.Contains("429", completed.Error);
+        Assert.Equal(refusals, seen.Count);
+        Assert.All(seen, message => Assert.Contains("429", message));
+    }
+
+    // #403 (AD-133): only the repetition of the terminal error notification is deduplicated. A retried error of another kind (a
+    // disconnect) before a failed turn/completed does not suppress the 429 the completion carries.
+    [Fact]
+    public async Task RetriedErrorDoesNotSuppressTheLimitOfTheFailedTurn()
+    {
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var driver = new CodexSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: seen.Enqueue));
+        await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+        await driver.StartTurnAsync("disconnect-then-limit");
+        var completed = await NextOfTypeAsync<TurnCompletedEvent>(events);
+
+        Assert.Equal(AgentTurnOutcome.Failed, completed.Outcome);
+        Assert.Equal(["stream disconnected before completion", "429 Too Many Requests: usage limit reached."], seen.ToArray());
+    }
+
+    // #403 (AD-133): in the same step, the second 429 after the first deadline expired closes the account again and reads the
+    // reset again, with plenty of slots; the repetition of the failed turn does not read a third time. Also when the second 429
+    // comes only in turn/completed after a retried one. Nobody consumes the session's events.
+    [Theory]
+    [InlineData("limit-retry-twice")]
+    [InlineData("limit-retry-then-completed")]
+    public async Task SecondLimitOfTheTurnClosesTheAccountAgainAfterTheFirstDeadline(string prompt)
+    {
+        var relogio = new FilaDuravelPostgreSqlTests.RelogioManual(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var cotas = new CotaNoLimite(relogio);
+        var contas = new Dante.Application.Execucoes.ControleDeContas(
+            new Dictionary<Dante.Domain.Agentes.AgentKind, Dante.Application.Execucoes.OpcoesDaConta>
+            {
+                [Dante.Domain.Agentes.AgentKind.Claude] = new(8), [Dante.Domain.Agentes.AgentKind.Codex] = new(8)
+            }, cotas, relogio: relogio);
+        var limite = new Dante.Worker.Execucoes.LimiteDaConta(contas, Dante.Domain.Agentes.AgentKind.Codex);
+        var segunda = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vistas = 0;
+        await using var driver = new CodexSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: message =>
+        {
+            // The first refusal expires before the second arrives (the retry happens after the deadline).
+            if (Interlocked.Increment(ref vistas) == 2)
+            {
+                relogio.Avancar(TimeSpan.FromHours(3));
+                limite.Recusa(message);
+                segunda.TrySetResult();
+                return;
+            }
+            limite.Recusa(message);
+        }));
+        // Nobody reads the session's events until the account is closed by the second refusal.
+        await driver.StartTurnAsync(prompt);
+        await segunda.Task.WaitAsync(Timeout);
+        Assert.Contains("limite do provider", (await Assert.ThrowsAsync<Dante.Application.Execucoes.ContaIndisponivelException>(() =>
+            contas.OcuparAsync(Dante.Domain.Agentes.AgentKind.Codex, false, false, default))).Message);
+
+        // After the failed turn is consumed, the repetition did not read the reset a third time.
+        await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+        await NextOfTypeAsync<TurnCompletedEvent>(events);
+        Assert.Equal(relogio.GetUtcNow().AddHours(2), await limite.Registrar(null)!);
+        Assert.Equal(2, cotas.Leituras);
+    }
+
+    // Leitura de cota sempre no limite, com reset 2 h depois da leitura.
+    private sealed class CotaNoLimite(TimeProvider relogio) : Dante.Application.Uso.IUsageQuotaReader
+    {
+        private int leituras;
+        public int Leituras => Volatile.Read(ref leituras);
+
+        public Task<Dante.Application.Uso.UsageReport> ReadAsync(Dante.Domain.Agentes.AgentKind agent,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref leituras);
+            var agora = relogio.GetUtcNow();
+            return Task.FromResult(new Dante.Application.Uso.UsageReport(agent, agora,
+                Dante.Application.Uso.QuotaMetric.Of(new(100, agora.AddHours(2), TimeSpan.FromHours(5))),
+                Dante.Application.Uso.QuotaMetric.Of(new(5, agora.AddDays(3), TimeSpan.FromDays(7))), []));
+        }
+    }
+
     // #148: the last tokenUsage of the turn goes with its completion and is not carried to the next turn.
     [Fact]
     public async Task TokenUsageOfTheTurnIsReportedWithItsCompletion()

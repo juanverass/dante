@@ -185,7 +185,7 @@ public sealed class CrudBasicoAppServiceTests : IDisposable
                 typeof(IEspacoDeConhecimentoRepository), typeof(Application.Projetos.IProjetoAppService),
                 typeof(IProjetoAppService), typeof(Application.Projetos.IProjetoRepository), typeof(IProjetoRepository),
                 typeof(Application.RelacoesDeConhecimento.IRelacaoDeConhecimentoRepository), typeof(Application.CapturaDeConhecimento.IVinculoEntreCandidatosRepository),
-                typeof(Application.Execucoes.IAutorizacaoPreviaRepository), typeof(Application.Execucoes.IIssueDaEsteiraRepository),
+                typeof(Application.Execucoes.IAutorizacaoPreviaRepository), typeof(Application.Execucoes.IEventoDaAutorizacaoRepository), typeof(Application.Execucoes.IIssueDaEsteiraRepository),
                 typeof(Application.Execucoes.IExecucaoRepository), typeof(Application.Execucoes.IEtapaDaExecucaoRepository),
                 typeof(Application.Execucoes.IDelegacaoRepository), typeof(Application.Execucoes.IDependenciaDeEtapaRepository), typeof(Application.Execucoes.ISessaoDeAgenteRepository),
                 typeof(Application.Execucoes.IEventoDeOrquestracaoRepository), typeof(Application.Execucoes.IReservaDeWorktreeRepository),
@@ -198,6 +198,10 @@ public sealed class CrudBasicoAppServiceTests : IDisposable
                 typeof(Application.Execucoes.ICoordenacaoDaExecucaoRepository), typeof(Application.Execucoes.IPlanoDaCoordenacaoRepository),
                 typeof(Application.Execucoes.ISinteseDaCoordenacaoRepository),
                 typeof(Application.Execucoes.IContinuidadeDaExecucaoRepository), typeof(Application.Execucoes.ICheckpointDeContinuidadeRepository),
+                typeof(Application.Automacao.IRotinaRepository), typeof(Application.Automacao.IVersaoDaRotinaRepository),
+                typeof(Application.Automacao.IAtivacaoDeVersaoDaRotinaRepository),
+                typeof(Application.Demandas.IProjetoOperacionalRepository), typeof(Application.Demandas.IDemandaRepository),
+                typeof(Application.Demandas.IDependenciaDeDemandaRepository),
                 typeof(Application.Projetos.ProjetoAppService), typeof(ProjetoAppService) }.OrderBy(tipo => tipo.Name, StringComparer.Ordinal).ThenBy(tipo => tipo.Namespace, StringComparer.Ordinal),
             verificados.OrderBy(tipo => tipo.Name, StringComparer.Ordinal)
                 .ThenBy(tipo => tipo.Namespace, StringComparer.Ordinal));

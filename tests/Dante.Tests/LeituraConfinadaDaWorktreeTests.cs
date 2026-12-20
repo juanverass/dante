@@ -265,11 +265,9 @@ public sealed class LeituraConfinadaDaWorktreeTests : IDisposable
         var aprovado = (await gerenciador.ResumirAlteracoesAsync(w, 0)).Hash;
         var movida = Path.Combine(temp.Raiz, "worktree-movida");
         var falso = Path.Combine(temp.Raiz, "git-falso-troca");
-        File.WriteAllText(falso, "#!/bin/sh\n" +
+        ScriptExecutavelDeTeste.Criar(falso, "#!/bin/sh\n" +
             $"for a in \"$@\"; do if [ \"$a\" = \"update-ref\" ] && [ ! -e '{movida}' ]; then " +
-            $"mv '{w.Caminho}' '{movida}' && mv '{outra.Caminho}' '{w.Caminho}'; fi; done\nexec git \"$@\"\n",
-            new System.Text.UTF8Encoding(false));
-        File.SetUnixFileMode(falso, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            $"mv '{w.Caminho}' '{movida}' && mv '{outra.Caminho}' '{w.Caminho}'; fi; done\nexec git \"$@\"\n");
         var comTroca = new GerenciadorDeWorktreesGit(new OpcoesDeWorktrees { Raiz = temp.RaizDasWorktrees },
             new CatalogoFixo(repo), executavel: falso);
 
@@ -387,12 +385,10 @@ public sealed class LeituraConfinadaDaWorktreeTests : IDisposable
         var movida = Path.Combine(temp.Raiz, "worktree-movida");
         var falhou = Path.Combine(temp.Raiz, "consulta-falhou");
         var falso = Path.Combine(temp.Raiz, "git-falso-incerto");
-        File.WriteAllText(falso, "#!/bin/sh\n" +
+        ScriptExecutavelDeTeste.Criar(falso, "#!/bin/sh\n" +
             $"if [ -e '{movida}' ] && [ ! -e '{falhou}' ]; then touch '{falhou}'; echo 'fatal: falha simulada' >&2; exit 128; fi\n" +
             $"for a in \"$@\"; do if [ \"$a\" = \"update-ref\" ]; then git \"$@\" && " +
-            $"mv '{w.Caminho}' '{movida}' && mv '{outra.Caminho}' '{w.Caminho}'; exit 1; fi; done\nexec git \"$@\"\n",
-            new System.Text.UTF8Encoding(false));
-        File.SetUnixFileMode(falso, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            $"mv '{w.Caminho}' '{movida}' && mv '{outra.Caminho}' '{w.Caminho}'; exit 1; fi; done\nexec git \"$@\"\n");
         var comTroca = new GerenciadorDeWorktreesGit(new OpcoesDeWorktrees { Raiz = temp.RaizDasWorktrees },
             new CatalogoFixo(repo), executavel: falso);
 

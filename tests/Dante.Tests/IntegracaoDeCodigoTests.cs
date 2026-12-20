@@ -196,7 +196,9 @@ public sealed class IntegracaoDeCodigoTests : IDisposable
     [Fact]
     public void PoliticaNaoAfrouxaOsGatesDaEpic()
     {
-        Assert.Throws<ArgumentException>(() => Politica(exigidas: ["status:ready"]));
+        // #480 (AD-154): sem a label por Issue, a fila é status:ready, e é ela que precisa vir de um autorizador.
+        Assert.Equal(["status:ready"], Politica(exigidas: ["status:ready"]).LabelsDeAutorizacao);
+        Assert.Equal(["esteira:autorizada", "status:ready"], Politica().LabelsDeAutorizacao);
         Assert.Throws<ArgumentException>(() => Politica(exigidas: ["esteira:autorizada"]));
         Assert.Throws<ArgumentException>(() => Politica(bloqueantes: ["status:blocked"]));
         Assert.Throws<ArgumentException>(() => Politica(exigidas: ["status:ready", "esteira:autorizada", "status:in-progress"]));

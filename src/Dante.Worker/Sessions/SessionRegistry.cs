@@ -128,7 +128,9 @@ public sealed class SessionRegistry(
                 request.RegisteredAgent?.CheckoutsDaEscrita,
                 request.RegisteredAgent?.LeituraConfinada == true,
                 request.RegisteredAgent?.LeituraIsolada == true,
-                request.RegisteredAgent?.EscritaConfinada == true ? request.Context.RepositoryAlias : null),
+                request.RegisteredAgent?.EscritaConfinada == true ? request.Context.RepositoryAlias : null,
+                // #403 (AD-133): the provider's refusal reaches the reserved session's observer before any cleanup.
+                (request.Observer as IAgentProviderErrorSink) is { } refusals ? refusals.ProviderRefusal : null),
                 cancellationToken);
             entry.ReportedModel = started.Model;
             entry.Session.MarkStarted(started);
@@ -142,9 +144,10 @@ public sealed class SessionRegistry(
         }
         catch (Exception exception)
         {
+            ReportProviderError(entry, exception);
             logger.LogWarning("Falha ao iniciar a sessão {SessionId} de {Agent} ({ErrorType}).", entry.Session.Id,
                 request.Agent, exception.GetType().Name);
-            await FailAsync(entry, exception is AgentProtocolException
+            await FailAsync(entry, exception is AgentProtocolException || IsProviderLimit(exception)
                 ? exception.Message
                 : $"Não foi possível iniciar a sessão do {request.Agent}.");
             await entry.DisposeDriverAsync();
@@ -511,9 +514,10 @@ public sealed class SessionRegistry(
         catch (Exception exception)
         {
             // A turn that was opened but never reached the agent would stay Running forever.
+            ReportProviderError(entry, exception);
             logger.LogWarning("Falha ao enviar mensagem à sessão {SessionId} ({ErrorType}).", session.Id,
                 exception.GetType().Name);
-            await FailAsync(entry, entry.PendingProfile is not null
+            await FailAsync(entry, IsProviderLimit(exception) ? exception.Message : entry.PendingProfile is not null
                 ? "Não foi possível confirmar as políticas da troca de modo; a sessão foi encerrada. Atualize a CLI ou inicie uma nova sessão explicitamente."
                 : "Não foi possível enviar a mensagem ao agente; a sessão foi encerrada.");
             await entry.DisposeDriverAsync();
@@ -956,6 +960,7 @@ public sealed class SessionRegistry(
         }
         catch (Exception exception)
         {
+            ReportProviderError(entry, exception);
             logger.LogWarning("Falha no fluxo de eventos da sessão {SessionId} ({ErrorType}).", session.Id,
                 exception.GetType().Name);
             await FailAsync(entry, exception is AgentProtocolException
@@ -1045,9 +1050,11 @@ public sealed class SessionRegistry(
             }
             catch (Exception exception)
             {
+                ReportProviderError(entry, exception);
                 logger.LogWarning("Falha ao iniciar turno enfileirado na sessão {SessionId} ({ErrorType}).",
                     entry.Session.Id, exception.GetType().Name);
-                await FailAsync(entry, "Não foi possível enviar a mensagem ao agente; a sessão foi encerrada.");
+                await FailAsync(entry, IsProviderLimit(exception) ? exception.Message
+                    : "Não foi possível enviar a mensagem ao agente; a sessão foi encerrada.");
                 return;
             }
         }
@@ -1065,6 +1072,26 @@ public sealed class SessionRegistry(
     }
 
     // Terminal failure; the caller disposes the driver (never from inside the event loop that drains it).
+    // #403 (AD-133): a failure of a reserved session goes to its observer before the session is cleaned up or its text is
+    // replaced by a generic one; the observer decides whether it is a provider limit.
+    private void ReportProviderError(Entry entry, Exception exception)
+    {
+        if (entry.Observer is not IAgentProviderErrorSink sink) return;
+        try
+        {
+            sink.ProviderError(AgentProviderRefusal.ProviderMessage(exception) ?? exception.Message);
+        }
+        catch (Exception error)
+        {
+            logger.LogDebug("Observador da sessão {SessionId} recusou o erro do provider ({ErrorType}).", entry.Session.Id,
+                error.GetType().Name);
+        }
+    }
+
+    // The provider's limit keeps its own text (no secret, only the refusal), so whoever reads the step's error sees the limit.
+    private static bool IsProviderLimit(Exception exception) =>
+        ErroDeLimiteDoProvedor.Parece(AgentProviderRefusal.ProviderMessage(exception));
+
     private async Task FailAsync(Entry entry, string error)
     {
         toolServers?.EndSession(entry.Session.Id);

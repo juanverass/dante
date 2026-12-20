@@ -49,6 +49,8 @@ public sealed class ExecucaoDbMapping : EntidadeConfiguration<Execucao>
         b.Property(x => x.IdExecucaoPai).HasColumnName("id_execucao_pai");
         b.Property(x => x.IdExecucaoRaiz).HasColumnName("id_execucao_raiz");
         b.Property(x => x.Profundidade).HasColumnName("profundidade");
+        // Demanda de que a execução é uma tentativa (AD-103): opcional; o trigger da migration confere o dono e a fixa.
+        b.Property(x => x.IdDemanda).HasColumnName("id_demanda");
         b.Ignore(x => x.Codigo);
         b.Ignore(x => x.Terminal);
         b.Ignore(x => x.Nova);
@@ -60,6 +62,8 @@ public sealed class ExecucaoDbMapping : EntidadeConfiguration<Execucao>
         // A raiz aponta para si mesma: essa FK (fk_execucoes_raiz) é criada pela migration, fora do modelo, para o EF
         // não ver um ciclo ao inserir uma raiz. A do pai fica no modelo.
         b.HasOne<Execucao>().WithMany().HasForeignKey(x => x.IdExecucaoPai).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<Dante.Domain.Demandas.Demanda>().WithMany().HasForeignKey(x => x.IdDemanda)
+            .OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => x.IdExecucaoPai);
         b.HasIndex(x => x.IdExecucaoRaiz);
         b.HasIndex(x => x.Numero).IsUnique();

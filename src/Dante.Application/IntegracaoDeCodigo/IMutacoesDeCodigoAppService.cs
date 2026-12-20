@@ -33,6 +33,17 @@ public interface IMutacoesDeCodigoAppService
     Task<PedidoDeAcaoDto> SolicitarEncaminhamentoParaRevisaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias,
         int issue, int pullRequest, CancellationToken cancellationToken = default);
 
+    // Disparo do CI manual (#417, AD-132): o workflow que o host declara para o repositório, na branch da PR que o D.A.N.T.E. abriu
+    // nesta execução e no head que ele publicou, uma vez por commit. Sem a declaração do host, a ação não existe e nada é pedido.
+    Task<PedidoDeAcaoDto> SolicitarDisparoDeCiAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias, int pullRequest,
+        CancellationToken cancellationToken = default);
+
+    // Avanço direto da branch dante/… da PR que o D.A.N.T.E. abriu nesta execução (#416, AD-131): do último commit que ele
+    // publicou nela (pelo ledger) para o commit da branch local, que descende dele, sem --force. Commit que o D.A.N.T.E. não
+    // publicou na PR recusa o pedido e deixa a decisão com o dono.
+    Task<PedidoDeAcaoDto> SolicitarAtualizacaoAsync(ProprietarioDaExecucao dono, Guid idExecucao, string alias, int issue,
+        int pullRequest, string branch, CancellationToken cancellationToken = default);
+
     // A execução do dono pelo código (E…), para quem pede por comando. Nulo se não existe ou é de outro dono.
     Task<Guid?> LocalizarExecucaoAsync(ProprietarioDaExecucao dono, string codigo,
         CancellationToken cancellationToken = default);
@@ -46,6 +57,10 @@ public interface IMutacoesDeCodigoAppService
     // Nulo se não deu para ler.
     Task<bool?> EfeitoConfirmadoAsync(AprovacaoDeAcao aprovacao, CancellationToken cancellationToken = default);
 
-    // Por que o trabalho de uma Issue já reivindicada não pode continuar agora (fechada, outro status); nulo se pode. Só lê.
-    Task<string?> ImpedimentoDaIssueAsync(string alias, int issue, CancellationToken cancellationToken = default);
+    // Por que o trabalho de uma Issue já reivindicada não pode continuar agora (fechada, outro status), nulo se pode, e as labels da
+    // mesma leitura, para a prioridade da retomada (#464). NaoEncontrada: o provedor respondeu 404 para a Issue (apagada ou
+    // transferida). Só lê.
+    Task<IssueReivindicadaDto> ConferirIssueReivindicadaAsync(string alias, int issue, CancellationToken cancellationToken = default);
 }
+
+public sealed record IssueReivindicadaDto(string? Impedimento, IReadOnlyList<string> Labels, bool NaoEncontrada = false);

@@ -12,6 +12,8 @@ public enum TipoDePassoDaEsteira
     LiberarRoteiro,
     AprovarArtefato,
     CorrigirArtefato,
+    // Artefato revisado cuja validação o host não conseguiu rodar: ela roda de novo, no mesmo hash (#469, AD-148).
+    Revalidar,
     ConferirCi,
     // Causa que a esteira resolve sozinha, dentro do limite do host (#450, AD-142): a mesma execução continua.
     Recuperar,
@@ -56,8 +58,13 @@ public sealed record FatosDaEsteira
     public bool PodeCorrigir { get; init; }
     // Nulo: ainda não conferido para o head da PR.
     public bool? CiAprovado { get; init; }
+    // Nenhum CI começou no head publicado da PR, e o host declara o disparo do CI manual do projeto (#417, AD-132). Em Acoes, o
+    // disparo que conta é só o deste head.
+    public bool CiADisparar { get; init; }
     // O passo voltou à fila esperando a renovação da credencial do provider no host (AD-141): nenhum agente trabalha.
     public bool AguardandoCredencial { get; init; }
+    // Por que o próximo passo ainda não começou, quando ele espera vaga, capacidade ou o host (#469).
+    public string? EsperaNaFila { get; init; }
     // O que ainda pode ser recuperado numa execução parada; nulo quando nada pode.
     public RecuperacaoPossivelDto? Recuperacao { get; init; }
 }
@@ -92,14 +99,27 @@ public static class DecisaoDaEsteira
         }
         if (fatos.Execucao != EstadoDaExecucao.Concluida)
             return fatos.ArtefatoPendente ? Artefato(fatos)
-                : Aguardar(fatos.AguardandoCredencial ? ControleDeContas.AguardandoRenovacao : "agentes trabalhando");
+                : Aguardar(fatos.AguardandoCredencial ? ControleDeContas.AguardandoRenovacao
+                    : fatos.EsperaNaFila is { } espera ? $"na fila: {espera}" : "agentes trabalhando");
         foreach (var acao in AposAprovacao)
             if (Pendencia(fatos, acao) is { } pendencia) return pendencia;
-        if (fatos.CiAprovado is null) return new(TipoDePassoDaEsteira.ConferirCi, "PR aberta");
+        // O avanço da branch da PR (#416) não é uma etapa da ordem, mas o CI e o encaminhamento leem o head dela: em execução ou
+        // incerto, nada segue antes de ele ser conferido. Nunca é pedido nem repetido aqui.
+        if (fatos.Acoes.TryGetValue(CatalogoDeAcoes.AtualizarBranch.Nome, out var avanco) &&
+            avanco.Estado is EstadoDaAprovacaoDeAcao.EmExecucao or EstadoDaAprovacaoDeAcao.Incerto &&
+            Pendencia(fatos, CatalogoDeAcoes.AtualizarBranch) is { } conferencia) return conferencia;
+        if (fatos.CiAprovado is null) return CiNaoConferido(fatos);
         if (fatos.CiAprovado == false) return Pessoa("o CI da PR falhou");
         return Pendencia(fatos, CatalogoDeAcoes.EncaminharParaRevisao) ??
             new(TipoDePassoDaEsteira.Entregar, "PR pronta para o seu merge");
     }
+
+    // O CI manual só é disparado sob a autorização que inclui a ação, uma vez por head; sem ela, a conferência segue como antes e, sem
+    // CI, uma pessoa o dispara. Disparado, espera a execução aparecer.
+    private static PassoDaEsteira CiNaoConferido(FatosDaEsteira fatos) =>
+        fatos.CiADisparar && fatos.Concedidas.Contains(CatalogoDeAcoes.DispararCi.Nome)
+            ? Pendencia(fatos, CatalogoDeAcoes.DispararCi) ?? Aguardar("CI disparado; aguardando a execução aparecer")
+            : new(TipoDePassoDaEsteira.ConferirCi, "PR aberta");
 
     // Aprovar sozinho exige a concessão, o veredito do revisor (o gate só abre com ele) e build e testes aprovados no mesmo hash.
     private static PassoDaEsteira Artefato(FatosDaEsteira fatos)
@@ -111,7 +131,7 @@ public static class DecisaoDaEsteira
             SituacaoDaValidacao.Reprovada when fatos.PodeCorrigir =>
                 new(TipoDePassoDaEsteira.CorrigirArtefato, "build ou testes reprovados"),
             SituacaoDaValidacao.Reprovada => Pessoa("build ou testes reprovados e sem rodada de correção"),
-            SituacaoDaValidacao.Indisponivel => Pessoa("a validação não pôde rodar; confira a configuração do projeto"),
+            SituacaoDaValidacao.Indisponivel => new(TipoDePassoDaEsteira.Revalidar, "a validação não pôde rodar; o host tenta de novo"),
             _ => Pessoa("o resultado não tem validação de build e testes; declare-a ou decida você")
         };
     }
