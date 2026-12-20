@@ -82,7 +82,8 @@ public sealed class ContratosDaPrTests
         Assert.Equal([CatalogoDeAcoes.DispararCi, CatalogoDeAcoes.AtualizarBranch], Contratos().Select(c => c.Acao));
         Assert.Contains(CatalogoDeAcoes.DispararCi.Nome, AutorizacaoPrevia.AcoesAutorizaveis);
         Assert.Contains(CatalogoDeAcoes.AtualizarBranch.Nome, AutorizacaoPrevia.AcoesAutorizaveis);
-        Assert.All(CatalogoDeAcoes.SemConsumidor, a => Assert.Contains(a.Nome, AutorizacaoPrevia.AcoesAutorizaveis));
+        // As da plataforma (#407, AD-113) também ficam sem consumidor, mas esperam a autorização por projeto.
+        Assert.All(CatalogoDeAcoes.SemConsumidor.Except(CatalogoDeAcoes.DaPlataforma), a => Assert.Contains(a.Nome, AutorizacaoPrevia.AcoesAutorizaveis));
         var quando = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
         AutorizacaoPrevia Com(params string[] acoes)
         {

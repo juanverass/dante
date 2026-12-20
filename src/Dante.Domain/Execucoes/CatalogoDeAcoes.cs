@@ -26,7 +26,8 @@ public enum PoliticaDeAprovacao
 // 64 hexadecimais minúsculos. ShaDeCommit: 40 (SHA-1) ou 64 (SHA-256) hexadecimais minúsculos. NomeDeBranch: nome de ref
 // local seguro (sem "..", "//", "@{", espaço, ponta "/" ou ".", nem ".lock"). Email: endereço simples, sem espaço nem <>.
 // Inteiro: decimal positivo sem zero à esquerda (número ou ID no provedor de código, #350). ArquivoDeWorkflow: nome de arquivo .yml
-// ou .yaml, sem diretório (#473).
+// ou .yaml, sem diretório (#473). Json: um valor JSON (objeto, lista ou escalar), gravado na forma canônica: chaves em ordem ordinal, sem
+// espaços, sem chave repetida e com no máximo InspecaoDeCredenciais.ProfundidadeMaxima níveis (#407).
 public enum TipoDeParametroDaAcao
 {
     Texto,
@@ -36,7 +37,8 @@ public enum TipoDeParametroDaAcao
     NomeDeBranch,
     Email,
     Inteiro,
-    ArquivoDeWorkflow
+    ArquivoDeWorkflow,
+    Json
 }
 
 // Todo parâmetro declarado é obrigatório: o payload aprovado é sempre completo, nunca completado depois.
@@ -48,7 +50,7 @@ public sealed record ParametroDaAcao(string Nome, TipoDeParametroDaAcao Tipo, in
 public sealed class DefinicaoDeAcao
 {
     public DefinicaoDeAcao(string nome, ClasseDeRisco risco, PoliticaDeAprovacao politica, bool exigeRepositorio,
-        string descricao, IReadOnlyList<ParametroDaAcao> parametros)
+        string descricao, IReadOnlyList<ParametroDaAcao> parametros, bool inspecionaConteudo = false)
     {
         Nome = nome;
         Risco = risco;
@@ -56,6 +58,7 @@ public sealed class DefinicaoDeAcao
         ExigeRepositorio = exigeRepositorio;
         Descricao = descricao;
         Parametros = parametros;
+        InspecionaConteudo = inspecionaConteudo;
     }
 
     public string Nome { get; }
@@ -65,6 +68,9 @@ public sealed class DefinicaoDeAcao
     public bool ExigeRepositorio { get; }
     public string Descricao { get; }
     public IReadOnlyList<ParametroDaAcao> Parametros { get; }
+    // Todo parâmetro de texto passa por InspecaoDeCredenciais.EmTexto e todo Json por EmJson (#407, AD-113, AD-145). Só as ações da
+    // plataforma: as anteriores não passam a usar a inspeção, e o payload e o hash delas não mudam.
+    public bool InspecionaConteudo { get; }
 
     // Pedido de aprovação só existe para ação que pode exigi-lo.
     public bool Protegida => Politica != PoliticaDeAprovacao.Nunca;
@@ -233,10 +239,51 @@ public static class CatalogoDeAcoes
             new("repositorio_id", TipoDeParametroDaAcao.Inteiro, 19, "ID do repositório no GitHub.")
         ]);
 
+    // Ações da plataforma (#407, AD-113): efeitos fora do provedor de código, todos EfeitoExterno e Sempre, sem repositório alvo. Só
+    // contrato: nenhuma tem executor, e a autorização prévia por repositório não aceita nenhuma; esperam a autorização por projeto. O
+    // conteúdo livre é inspecionado (AD-145): credencial nunca vai no pedido, só a referência secret://host/NOME, resolvida no host pelo
+    // consumidor.
+
+    // Envio de uma mensagem por um canal, a partir de um modelo identificado pelo hash. A chave de idempotência impede o reenvio.
+    public static readonly DefinicaoDeAcao EnviarMensagem = new("mensagem.enviar",
+        ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: false,
+        "Envio de uma mensagem a um destinatário por um canal, a partir de um modelo.",
+        [
+            new("canal", TipoDeParametroDaAcao.Texto, 50, "Canal de envio."),
+            new("chave_de_idempotencia", TipoDeParametroDaAcao.Texto, 100, "Chave que impede o reenvio da mesma mensagem."),
+            new("conteudo", TipoDeParametroDaAcao.TextoLongo, 4000, "Texto da mensagem, já preenchido."),
+            new("destinatario", TipoDeParametroDaAcao.Texto, 254, "Destinatário no canal."),
+            new("modelo", TipoDeParametroDaAcao.Texto, 100, "Nome do modelo da mensagem."),
+            new("modelo_hash", TipoDeParametroDaAcao.HashSha256, 64, "Hash do modelo usado.")
+        ], inspecionaConteudo: true);
+
+    // Chamada de uma ferramenta de um conector, presa ao hash do catálogo do conector e aos argumentos canônicos.
+    public static readonly DefinicaoDeAcao ExecutarConector = new("conector.executar",
+        ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: false,
+        "Chamada de uma ferramenta de um conector externo com argumentos canônicos.",
+        [
+            new("argumentos", TipoDeParametroDaAcao.Json, 8000, "Argumentos da ferramenta, em JSON canônico."),
+            new("catalogo_hash", TipoDeParametroDaAcao.HashSha256, 64, "Hash do catálogo de ferramentas do conector."),
+            new("conector", TipoDeParametroDaAcao.Texto, 100, "Nome do conector."),
+            new("ferramenta", TipoDeParametroDaAcao.Texto, 100, "Ferramenta chamada no conector.")
+        ], inspecionaConteudo: true);
+
+    // Escrita num intervalo de uma planilha, presa ao hash dos valores lidos antes: outro conteúdo no intervalo é outro pedido.
+    public static readonly DefinicaoDeAcao EscreverPlanilha = new("planilha.escrever",
+        ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, exigeRepositorio: false,
+        "Escrita de valores num intervalo de uma planilha cadastrada.",
+        [
+            new("alias", TipoDeParametroDaAcao.Texto, 64, "Alias da planilha cadastrada."),
+            new("intervalo", TipoDeParametroDaAcao.Texto, 100, "Intervalo escrito."),
+            new("valores", TipoDeParametroDaAcao.Json, 8000, "Valores novos, em JSON canônico."),
+            new("valores_anteriores_hash", TipoDeParametroDaAcao.HashSha256, 64, "Hash dos valores lidos no intervalo antes do pedido.")
+        ], inspecionaConteudo: true);
+
     public static IReadOnlyList<DefinicaoDeAcao> Todas { get; } =
     [
         EstadoDaExecucao, EntregarResultado, ConsultarAgente, ProporPlano, EntregarSintese, EntregarArtefatoDoRoteiro,
-        ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch
+        ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch,
+        EnviarMensagem, ExecutarConector, EscreverPlanilha
     ];
 
     // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352; o disparo do CI manual, #417; o avanço da
@@ -244,9 +291,12 @@ public static class CatalogoDeAcoes
     public static IReadOnlyList<DefinicaoDeAcao> DoProvedorDeCodigo { get; } =
         [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch];
 
-    // Só contrato (#473, AD-151): ninguém as executa até a Issue do consumidor passá-las para DoProvedorDeCodigo. Hoje, nenhuma: o
-    // disparo do CI passou com a #417 (AD-132), e o avanço da branch, com a #416 (AD-131).
-    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [];
+    // Só contrato (#473, AD-151; #407, AD-113): ninguém as executa até a Issue do consumidor tirá-las daqui. As do GitHub já passaram para
+    // DoProvedorDeCodigo: o avanço da branch com a #416 (AD-131), e o disparo do CI com a #417 (AD-132).
+    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [EnviarMensagem, ExecutarConector, EscreverPlanilha];
+
+    // As ações da plataforma (#407, AD-113), fora do provedor de código.
+    public static IReadOnlyList<DefinicaoDeAcao> DaPlataforma { get; } = [EnviarMensagem, ExecutarConector, EscreverPlanilha];
 
     // As únicas ações que podem ter pedido de aprovação gravado (a lista do check do banco).
     public static IReadOnlyList<DefinicaoDeAcao> Protegidas { get; } = Todas.Where(a => a.Protegida).ToArray();
