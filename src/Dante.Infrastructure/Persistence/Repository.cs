@@ -22,8 +22,20 @@ public class Repository<TEntity> : IRepository<TEntity>
     protected DbContext Context { get; }
     protected DbSet<TEntity> DbSet { get; }
 
-    public async Task<TEntity?> ObterPorIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+    public virtual async Task<TEntity?> ObterPorIdAsync(Guid id, CancellationToken cancellationToken = default) =>
         await DbSet.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+
+    // Consulta que devolve a linha atual do banco mesmo num escopo que já carregou a entidade: a resolução de identidade do
+    // EF reutilizaria a instância rastreada (filtrada pelo SQL atual, mas com os valores antigos e o token antigo). Antes de
+    // consultar, as instâncias deste tipo sem alteração pendente saem do rastreamento; a consulta materializa versões novas,
+    // num comando só, e uma referência antiga guardada pelo chamador não grava mais (Atualizar a recusa). Alterações e
+    // inclusões pendentes do próprio escopo continuam rastreadas.
+    protected IQueryable<TEntity> Atuais()
+    {
+        foreach (var entrada in Context.ChangeTracker.Entries<TEntity>().Where(e => e.State == EntityState.Unchanged).ToList())
+            entrada.State = EntityState.Detached;
+        return DbSet;
+    }
 
     public virtual async Task AdicionarAsync(TEntity entidade, CancellationToken cancellationToken = default)
     {
@@ -38,6 +50,14 @@ public class Repository<TEntity> : IRepository<TEntity>
         if (Context.Entry(entidade).State == EntityState.Detached)
             throw new InvalidOperationException("Carregue a entidade neste escopo antes de atualizar.");
         Context.Entry(entidade).State = EntityState.Modified;
+    }
+
+    // Desfaz no contexto, sem gravar, a inclusão ou alteração pendente: depois de um SaveChanges recusado, a entidade sai do
+    // rastreamento e a próxima gravação do escopo não tenta de novo. Uma releitura posterior traz o que está no banco.
+    public void Descartar(TEntity entidade)
+    {
+        ArgumentNullException.ThrowIfNull(entidade);
+        Context.Entry(entidade).State = EntityState.Detached;
     }
 
     public void Remover(TEntity entidade)

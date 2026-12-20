@@ -1,6 +1,37 @@
 using Dante.Application.Execucoes;
+using Dante.Domain.Demandas;
 using Dante.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Dante.Infrastructure.Data.Orquestracao;
 
-public sealed class UnitOfWorkDaOrquestracao(OrquestracaoDbContext context) : UnitOfWork(context), IUnitOfWorkDaOrquestracao;
+public sealed class UnitOfWorkDaOrquestracao(OrquestracaoDbContext context) : UnitOfWork(context), IUnitOfWorkDaOrquestracao
+{
+    // Projetos operacionais e demandas (AD-103): a recusa de um trigger (restrict_violation) vira a recusa de estado
+    // pública dos casos de uso, InvalidOperationException, com o motivo escrito pelo trigger e sem SQL nem exceção do
+    // provedor. Acontece quando a aplicação conferiu uma leitura que outro escopo já mudou (participante arquivado,
+    // projeto arquivado, destinatário removido). Só vale quando todas as linhas recusadas são desses tipos: os outros
+    // módulos do ledger mantêm o comportamento anterior.
+    public override async Task SalvarAlteracoesAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await base.SalvarAlteracoesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception) when (RecusaDasDemandas(exception) is { } motivo)
+        {
+            throw new InvalidOperationException(motivo);
+        }
+    }
+
+    private static string? RecusaDasDemandas(DbUpdateException exception)
+    {
+        if (exception.InnerException is not PostgresException { SqlState: PostgresErrorCodes.RestrictViolation } banco
+            || exception.Entries.Count == 0
+            || !exception.Entries.All(entrada => entrada.Entity is ProjetoOperacional or Demanda or DependenciaDeDemanda))
+            return null;
+        var texto = banco.MessageText.Trim();
+        return texto.Length == 0 ? "A gravação foi recusada." : char.ToUpperInvariant(texto[0]) + texto[1..].TrimEnd('.') + ".";
+    }
+}
