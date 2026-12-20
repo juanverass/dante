@@ -128,6 +128,7 @@ public sealed class SessionRegistry(
                 request.RegisteredAgent?.CheckoutsDaEscrita,
                 request.RegisteredAgent?.LeituraConfinada == true,
                 request.RegisteredAgent?.LeituraIsolada == true,
+                request.RegisteredAgent?.EscritaConfinada == true ? request.Context.RepositoryAlias : null,
                 // #403 (AD-133): the provider's refusal reaches the reserved session's observer before any cleanup.
                 (request.Observer as IAgentProviderErrorSink) is { } refusals ? refusals.ProviderRefusal : null),
                 cancellationToken);

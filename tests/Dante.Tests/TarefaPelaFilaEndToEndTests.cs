@@ -312,6 +312,8 @@ public sealed class TarefaPelaFilaEndToEndTests
         Assert.Equal([vinculada], opcoes.AdditionalDirectories);
         // Os checkouts principais só vão à CLI como projetos não confiáveis (para ela não gravar confiança neles).
         Assert.Equal([a.Primeiro, a.Segundo], opcoes.ProjetosNaoConfiaveis);
+        // Ferramentas de build do sandbox (AD-146): só as do principal, nunca as do vinculado.
+        Assert.Equal("@first", opcoes.Projeto);
         Assert.Empty(opcoes.ToolServers ?? []);
         Assert.Contains(MontagemDaTarefa.AvisoDeEscrita, opcoes.ContextInstructions);
         Assert.DoesNotContain(a.Primeiro + Path.DirectorySeparatorChar, opcoes.ContextInstructions + Path.DirectorySeparatorChar);
