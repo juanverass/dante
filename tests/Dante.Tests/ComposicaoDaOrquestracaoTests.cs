@@ -228,10 +228,10 @@ public sealed class ComposicaoDaOrquestracaoTests
     {
         using var ledger = new OrquestracaoDbContext(OrquestracaoDbContextFactory.Opcoes(BancoFicticio));
         // Ledger (AD-66), fila (AD-67), cadastro de agentes (AD-68), grupos (AD-69) e reservas de worktree (AD-71) no
-        // mesmo schema e histórico.
-        Assert.Equal(["Agente", "AprovacaoDeAcao", "AtivacaoDeVersaoDoGrupo", "AutorizacaoPrevia", "CheckpointDeContinuidade", "ContinuidadeDaExecucao", "CoordenacaoDaExecucao", "Delegacao", "DependenciaDeEtapa", "EtapaDaExecucao", "EventoDaAutorizacao", "EventoDeOrquestracao",
+        // mesmo schema e histórico; projetos operacionais e demandas (AD-103) também.
+        Assert.Equal(["Agente", "AprovacaoDeAcao", "AtivacaoDeVersaoDoGrupo", "AutorizacaoPrevia", "CheckpointDeContinuidade", "ContinuidadeDaExecucao", "CoordenacaoDaExecucao", "Delegacao", "Demanda", "DependenciaDeDemanda", "DependenciaDeEtapa", "EtapaDaExecucao", "EventoDaAutorizacao", "EventoDeOrquestracao",
             "Execucao", "GrupoDeAgentes", "IssueDaEsteira", "ParticipanteDaExecucao", "ParticipanteDaVersaoDoGrupo", "PedidoDeAprovacao",
-            "PlanoDaCoordenacao", "ReservaDeWorktree", "RoteiroDaExecucao", "SessaoDeAgente", "SinteseDaCoordenacao", "TrabalhoDaFila", "VereditoRegistrado", "VersaoDoAgente", "VersaoDoGrupo"], ledger.Model.GetEntityTypes().Select(e => e.ClrType.Name).Order());
+            "PlanoDaCoordenacao", "ProjetoOperacional", "ReservaDeWorktree", "RoteiroDaExecucao", "SessaoDeAgente", "SinteseDaCoordenacao", "TrabalhoDaFila", "VereditoRegistrado", "VersaoDoAgente", "VersaoDoGrupo"], ledger.Model.GetEntityTypes().Select(e => e.ClrType.Name).Order());
         Assert.All(ledger.Model.GetEntityTypes(), e =>
         {
             Assert.Equal("orquestracao", e.GetSchema());
@@ -239,6 +239,7 @@ public sealed class ComposicaoDaOrquestracaoTests
             {
                 "Dante.Domain.Agentes" => "Dante.Infrastructure.Modulos.Agentes",
                 "Dante.Domain.Grupos" => "Dante.Infrastructure.Modulos.Grupos",
+                "Dante.Domain.Demandas" => "Dante.Infrastructure.Modulos.Demandas",
                 _ => "Dante.Infrastructure.Modulos.Execucoes"
             }, typeof(OrquestracaoDbContext).Assembly.GetTypes()
                 .Single(t => t.Name == e.ClrType.Name + "DbMapping").Namespace);
@@ -252,7 +253,8 @@ public sealed class ComposicaoDaOrquestracaoTests
         Assert.DoesNotContain("CREATE EXTENSION", script);
 
         using var brain = new DanteDbContext(new DbContextOptionsBuilder<DanteDbContext>().UseNpgsql(BancoFicticio).Options);
-        Assert.DoesNotContain(brain.Model.GetEntityTypes(), e => e.ClrType.Namespace is "Dante.Domain.Execucoes" or "Dante.Domain.Agentes" or "Dante.Domain.Grupos");
+        Assert.DoesNotContain(brain.Model.GetEntityTypes(), e => e.ClrType.Namespace is "Dante.Domain.Execucoes" or "Dante.Domain.Agentes" or "Dante.Domain.Grupos"
+            or "Dante.Domain.Demandas");
         Assert.DoesNotContain("orquestracao", brain.GetService<IMigrator>().GenerateScript());
     }
 
