@@ -24,13 +24,16 @@ namespace Dante.Worker.Execucoes;
 //   resultados como dado não confiável) e entrega a síntese pela ferramenta entregar_sintese, validada só na estrutura;
 // * o gate do plano é do ledger: nenhum processo espera a pessoa. A pessoa é avisada do gate aberto, do fim e do
 //   cancelamento.
+// * conta do provider (#403, AD-133): planejamento e síntese, que abrem sessão, ocupam uma vaga da conta do coordenador e
+//   conferem a cota antes de gravar o início; o avanço, sem sessão, não ocupa vaga.
 public sealed class ExecutorDeCoordenacoesDaFila(
     IServiceScopeFactory escopos,
     Func<SessionRegistry> registroDeSessoes,
     ILogger<ExecutorDeCoordenacoesDaFila> logger,
     ITelegramBotApi? telegram = null,
     EspelhoDoLedger? espelho = null,
-    SinalDaFila? sinal = null) : IExecutorDeEtapa
+    SinalDaFila? sinal = null,
+    ControleDeContas? contas = null) : IExecutorDeEtapa
 {
     public static readonly TimeSpan PrazoDoTurno = TimeSpan.FromMinutes(60);
 
@@ -151,6 +154,7 @@ public sealed class ExecutorDeCoordenacoesDaFila(
             await FalharAsync(alvo, controle, "O contexto congelado da coordenação não está mais disponível.");
             return;
         }
+        using var vaga = await OcuparAsync(planejamento.VersaoDoCoordenador, cancellationToken);
         await controle.IniciarAsync(cancellationToken);
         var entrega = new EntregaDoCoordenador(controle, PassoDaCoordenacao.Planejamento);
         await ConduzirSessaoAsync(alvo, controle, entrega, planejamento.IdDoUsuarioNoCanal, planejamento.HandleDoCoordenador,
@@ -198,6 +202,7 @@ public sealed class ExecutorDeCoordenacoesDaFila(
                 cancellationToken);
             return;
         }
+        using var vaga = await OcuparAsync(sintese.VersaoDoCoordenador, cancellationToken);
         await controle.IniciarAsync(cancellationToken);
         await ConduzirSessaoAsync(alvo, controle, entrega, sintese.IdDoUsuarioNoCanal, sintese.HandleDoCoordenador,
             sintese.VersaoDoCoordenador, contexto, InstrucoesDaSintese(sintese), PromptDaSintese(sintese),
@@ -211,6 +216,11 @@ public sealed class ExecutorDeCoordenacoesDaFila(
                 await AvisarDoFimAsync(alvo, registro, CancellationToken.None);
         }
     }
+
+    // Vaga e cota da conta do coordenador até o fim do passo. Sem elas, ContaIndisponivelException: espera, não falha.
+    private async Task<IDisposable?> OcuparAsync(VersaoDoAgenteDto versao, CancellationToken cancellationToken) =>
+        contas is null ? null
+            : await contas.OcuparAsync(versao.Configuracao.Driver, escrita: false, conferirCota: true, cancellationToken);
 
     private async Task EncerrarSinteseAsync(AlvoDoTrabalhoDto alvo, EntregaDoCoordenador entrega, string motivo,
         CancellationToken cancellationToken)
@@ -228,7 +238,9 @@ public sealed class ExecutorDeCoordenacoesDaFila(
         string prompt, Func<EntregaDoCoordenador, string?> correcao, CancellationToken cancellationToken)
     {
         var configuracao = versao.Configuracao;
-        var observador = new ObservadorDoRoteiro(Sessoes, idDoUsuario);
+        // Limite do provider fecha a conta assim que chega, também quando a entrega já foi gravada no turno (#403).
+        var limite = new LimiteDaConta(contas, configuracao.Driver);
+        var observador = new ObservadorDoRoteiro(Sessoes, idDoUsuario, limite);
         var iniciada = await Sessoes.StartAsync(new SessionStartRequest(idDoUsuario, configuracao.Driver, contexto,
             AmbienteMinimo, AgentPermissionProfile.Plan, new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
             RegisteredAgent: new AgenteDaSessao(handle, versao, instrucoes)
@@ -239,6 +251,7 @@ public sealed class ExecutorDeCoordenacoesDaFila(
             Observer: observador), cancellationToken);
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
         {
+            limite.Receber(iniciada.Error);
             await entrega.EncerrarAsync($"Sessão do coordenador não iniciada: {iniciada.Error ?? "recusada"}.");
             return;
         }
@@ -254,7 +267,7 @@ public sealed class ExecutorDeCoordenacoesDaFila(
             var texto = prompt;
             while (true)
             {
-                var (desfecho, erro) = await TurnoAsync(idDoUsuario, sessao.Id, observador, texto, cancellationToken);
+                var (desfecho, erro) = await TurnoAsync(idDoUsuario, sessao.Id, observador, limite, texto, cancellationToken);
                 if (controle.Concluida) return;
                 if (desfecho != AgentTurnOutcome.Completed)
                 {
@@ -286,11 +299,15 @@ public sealed class ExecutorDeCoordenacoesDaFila(
     }
 
     private async Task<(AgentTurnOutcome Desfecho, string? Erro)> TurnoAsync(long idDoUsuario, string sessao,
-        ObservadorDoRoteiro observador, string texto, CancellationToken cancellationToken)
+        ObservadorDoRoteiro observador, LimiteDaConta limite, string texto, CancellationToken cancellationToken)
     {
         observador.ProximoTurno();
         var envio = await Sessoes.SubmitReservedAsync(idDoUsuario, sessao, new AgentInput(texto, []), cancellationToken);
-        if (envio.Outcome == SubmitOutcome.Rejected) return (AgentTurnOutcome.Failed, envio.Error);
+        if (envio.Outcome == SubmitOutcome.Rejected)
+        {
+            limite.Receber(envio.Error);
+            return (AgentTurnOutcome.Failed, envio.Error);
+        }
         using var prazo = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         prazo.CancelAfter(PrazoDoTurno);
         return await observador.Turno.WaitAsync(prazo.Token);

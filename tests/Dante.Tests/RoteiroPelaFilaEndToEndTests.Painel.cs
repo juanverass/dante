@@ -50,14 +50,18 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
 
         await TeclarAsync("1");
         Assert.Equal("pronto para autorizar", painel.Estado.Atual!.Colunas[5]);
-        foreach (var r in new[] { "eng", "1", "3", "7", "todas" }) respostas.Enqueue(r);
+        foreach (var r in new[] { "eng", "1", "1", "todas" }) respostas.Enqueue(r);
         await TeclarAsync("a");
         Assert.True(painel.Estado.Aviso == "Feito.", painel.Estado.Aviso);
-        Assert.Equal(["@first", "Ativa", "0/1", "0/3"], painel.Estado.Atual!.Colunas.Take(4));
+        Assert.Equal(["@first", "Ativa", "0/1", "sem limite", "permanente"], painel.Estado.Atual!.Colunas.Take(5));
 
         await e.AteAsync(() => e.Implementando().Length == 1);
         await painel.AtualizarAsync(default);
-        Assert.Equal(["1/1", "1/3"], painel.Estado.Atual!.Colunas.Skip(2).Take(2));
+        Assert.Equal("1/1", painel.Estado.Atual!.Colunas[2]);
+        foreach (var r in new[] { "2", "1" }) respostas.Enqueue(r);
+        await TeclarAsync("c");
+        Assert.True(painel.Estado.Aviso == "Feito.", painel.Estado.Aviso);
+        Assert.Equal("1/2", painel.Estado.Atual!.Colunas[2]);
         await TeclarAsync("4");
         Assert.Equal("@first#7", painel.Estado.Atual!.Colunas[2]);
         respostas.Enqueue("sim");

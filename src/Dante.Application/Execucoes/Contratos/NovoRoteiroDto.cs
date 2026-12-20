@@ -11,4 +11,4 @@ public sealed record NovoRoteiroDto(ResolucaoDeGrupoDto Grupo, string Objetivo, 
     OrigemNaEsteira? Origem = null);
 
 // A autorização prévia e a Issue sob as quais a esteira cria o roteiro (#369, AD-97), gravadas na mesma transação dele.
-public sealed record OrigemNaEsteira(Guid IdAutorizacao, int Issue);
+public sealed record OrigemNaEsteira(Guid IdAutorizacao, int Issue, int Tentativa = 1);

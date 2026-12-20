@@ -17,7 +17,7 @@ public class UnitOfWork : IUnitOfWork
     protected UnitOfWork(DbContext context) => this.context = context;
 
     // SaveChanges confirma todas as alterações numa transação; falha não produz commit parcial.
-    public async Task SalvarAlteracoesAsync(CancellationToken cancellationToken = default)
+    public virtual async Task SalvarAlteracoesAsync(CancellationToken cancellationToken = default)
     {
         try
         {

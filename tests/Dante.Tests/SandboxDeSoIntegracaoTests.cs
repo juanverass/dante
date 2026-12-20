@@ -132,6 +132,35 @@ public sealed class SandboxDeSoIntegracaoTests(ITestOutputHelper output)
         Assert.Empty(Directory.EnumerateFileSystemEntries(lab.Worktree.Caminho).Where(e => Path.GetFileName(e) == "invasao.txt"));
     }
 
+    // #487 (AD-156): o limite continua valendo, mas só o processo que o estourou morre; quem o chamou vê o 137 e segue.
+    [SandboxDeSoFact]
+    public async Task EstouroDeMemoriaMataSoOProcessoEASessaoContinua()
+    {
+        var inicio = new ProcessStartInfo("/usr/bin/bash")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        inicio.ArgumentList.Add("-c");
+        // A espera dá ao systemd tempo de encerrar o scope, o que o padrão dele faria.
+        inicio.ArgumentList.Add("/usr/bin/python3 -c 'b = []\nwhile True: b.append(bytearray(8 << 20))' 2>/dev/null; echo filho=$?; sleep 2; echo viva");
+        var limites = new LimitesDoSandbox(TimeSpan.FromMinutes(1), 128L << 20, 64);
+        var contido = await ContencaoSystemd.IniciarAsync(inicio, CancellationToken.None, propriedades: limites.PropriedadesDoScope());
+        try
+        {
+            contido.Entrada.Close();
+            Assert.Equal("filho=137\nviva\n", await contido.Saida.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(50)));
+            await contido.Processo.WaitForExitAsync();
+            Assert.Equal(0, contido.Processo.ExitCode);
+        }
+        finally
+        {
+            using var limpeza = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await contido.Contencao.EncerrarEConfirmarVaziaAsync(limpeza.Token);
+            contido.Contencao.Dispose();
+            contido.Processo.Dispose();
+        }
+    }
+
     // Critério de aceite: com o token no ambiente do próprio systemd-run, o scope não expande ${Telegram__BotToken}.
     [SandboxDeSoFact]
     public async Task ScopeNaoExpandeVariavelDoHostNosArgumentos()
@@ -269,9 +298,9 @@ public sealed class SandboxDeSoIntegracaoTests(ITestOutputHelper output)
         var fimMemoria = await memoria.Completion;
         output.WriteLine($"MemoryMax=128MiB: {string.Join(" | ", saidaMemoria)} (saída do sandbox {fimMemoria.ExitCode})");
         Assert.DoesNotContain("536870912", saidaMemoria);
-        // O OOM do cgroup mata o python; às vezes o systemd para a unidade inteira (OOMPolicy) antes de o bash relatar.
-        Assert.True(saidaMemoria.Any(l => l is "saida=137" or "saida=1") || fimMemoria.ExitCode != 0,
-            "o processo que pediu memória além do limite não foi morto");
+        // Só o python morre: o bash relata e termina sozinho (#487, AD-156).
+        Assert.Contains(saidaMemoria, l => l is "saida=137" or "saida=1");
+        Assert.Equal(0, fimMemoria.ExitCode);
         Assert.Empty(await lab.ConferirHostAsync(unidadeMemoria));
     }
 

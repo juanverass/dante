@@ -47,7 +47,7 @@ IntegracaoDeCodigo__Conexoes__<id>__AppId        = <ID numérico da App>
 IntegracaoDeCodigo__Conexoes__<id>__Instalacao   = <ID numérico da instalação>
 IntegracaoDeCodigo__Conexoes__<id>__ChavePrivada = secret://host/DANTE_GITHUB_APP_<NOME>
 IntegracaoDeCodigo__Conexoes__<id>__Repositorios = @alias1,@alias2
-IntegracaoDeCodigo__Conexoes__<id>__Escrita      = (opcional, #350) reivindicar_issue,publicar_branch,abrir_pull_request,comentar_revisao
+IntegracaoDeCodigo__Conexoes__<id>__Escrita      = (opcional, #350) reivindicar_issue,publicar_branch,abrir_pull_request,comentar_revisao,encaminhar_para_revisao,disparar_ci,atualizar_branch
 IntegracaoDeCodigo__DiretorioDasPoliticas        = /caminho/absoluto/fora/de/repositorios   (padrão ~/.dante/esteira)
 ```
 
@@ -104,8 +104,10 @@ Um arquivo por repositório, `<alias sem @>.json`, no diretório das políticas 
 }
 ```
 
-- `status:ready` e `esteira:autorizada` são sempre exigidas e `type:epic` é sempre bloqueante. A política só
-  **acrescenta** labels; outra `status:*` não pode ser exigida.
+- `status:ready` é sempre exigida e `type:epic` é sempre bloqueante. A política só **acrescenta** labels; outra
+  `status:*` não pode ser exigida.
+- `esteira:autorizada` é opcional (AD-154). Com ela na lista, cada Issue precisa das duas labels; sem ela, `status:ready` basta, que é
+  o que a operação permanente espera. Para deixar uma Issue pronta fora da fila, use uma label sua em `labelsBloqueantes`.
 - `autorizadores` são **IDs numéricos** de contas humanas (`gh api users/<login> --jq .id`), nunca logins, que podem
   ser renomeados.
 - O hash é o SHA-256 dos bytes lidos. Versão e hash vão em toda seleção e na identidade de cada candidata.
@@ -132,7 +134,7 @@ Um arquivo por repositório, `<alias sem @>.json`, no diretório das políticas 
    - a Issue precisa continuar aberta e com o mesmo ID;
    - as labels precisam conter todas as exigidas, nenhuma bloqueante e **exatamente uma** `status:*`;
    - as dependências precisam ter sido declaradas pela gramática fechada abaixo;
-   - no histórico de labels **completo**, a última aplicação de `status:ready` e a de `esteira:autorizada` têm de ser de
+   - no histórico de labels **completo**, a última aplicação de `status:ready`, e a de `esteira:autorizada` quando exigida, têm de ser de
      um autorizador da política, numa conta do tipo usuário (App, bot, organização e conta apagada não contam), **sem
      GitHub App delegada** (#371, AD-91): `performed_via_github_app` nulo. Uma App agindo em nome do autorizador
      (`AutorizacaoDelegadaPorApp`) ou um evento sem esse campo (`ProvenienciaDaAutorizacaoIndeterminada`) não
@@ -205,7 +207,9 @@ nenhum agente pede, aprova ou executa: as ações não são ferramentas de sess�
 | `github.publicar_branch` | `SolicitarPublicacaoAsync(…, issue, "dante/…")` | branch local no mesmo commit, inspeção sobre a base aprovada, Issue aberta e `status:in-progress` | push da branch nova, sem `--force` | `contents: write` |
 | `github.abrir_pull_request` | `SolicitarPullRequestAsync(…, issue, "dante/…", título?)` | branch remota no commit aprovado, Issue aberta, reivindicada e com o mesmo ID | PR para a branch padrão, `Closes #n`, sem merge | `pull_requests: write`, `contents: read` |
 | `github.comentar_revisao` | `SolicitarComentarioDeRevisaoAsync(…, pr, texto)` | PR aberta, do próprio repositório, mesmo ID e **mesmo head** | um comentário na PR | `pull_requests: write` |
-| `github.encaminhar_para_revisao` (#352) | `SolicitarEncaminhamentoParaRevisaoAsync(…, issue, pr)` | Issue aberta e em `status:in-progress`; PR aberta, mesmo ID e **mesmo head**; a abertura dessa PR pelo D.A.N.T.E. `Executada` no ledger da mesma execução, para a mesma Issue e a mesma branch | `status:in-progress` → `status:review` e um comentário do D.A.N.T.E. | `issues: write`, `pull_requests: read` |
+| `github.encaminhar_para_revisao` (#352) | `SolicitarEncaminhamentoParaRevisaoAsync(…, issue, pr)` | Issue aberta e em `status:in-progress`; PR aberta, mesmo ID e **mesmo head**; a abertura que criou essa PR (#416: não `Já aplicada`, mesmo número) `Executada` no ledger da mesma execução, para a mesma Issue e a mesma branch | `status:in-progress` → `status:review` e um comentário do D.A.N.T.E. | `issues: write`, `pull_requests: read` |
+| `github.atualizar_branch` (#416) | `SolicitarAtualizacaoAsync(…, issue, pr, "dante/…")` | PR criada pelo D.A.N.T.E. (prova no ledger), aberta, mesmo ID, da mesma branch para a padrão; branch remota e head da PR **no head esperado**; commit da entrega revisada; inspeção do avanço de novo | push do commit novo na branch da PR, condicionado ao head esperado, só em avanço direto, sem `--force` | `contents: write`, `pull_requests: read` |
+| `github.disparar_ci` (#417) | `SolicitarDisparoDeCiAsync(…, pr)` | disparo declarado no host para o alias (workflow e começo da branch); PR criada pelo D.A.N.T.E. (prova no ledger, com a base), aberta, do próprio repositório, mesmo ID, **mesma branch e mesmo head**, e esse head é o último commit publicado na cadeia (publicação e avanços), cumprido (`Executada`, ou `Incerta` com o efeito comprovado); nenhum outro disparo desta execução para o mesmo head; uma lista de execuções do workflow no head comprovadamente vazia, a PR relida no mesmo head e a ref da branch no mesmo head como última leitura antes do disparo | `workflow_dispatch` do workflow declarado na branch da PR | `actions: write`, `contents: read`, `pull_requests: read` |
 
 Todas pedem também `metadata: read`. A execução da aprovada é `ExecutarAprovadaAsync(dono, id)`, chamada pelo
 consumidor confiável (#352).
@@ -247,6 +251,42 @@ host, pelo Git fechado (`PublicacaoDeBranchesGit`):
   `/proc/<pid>/environ`; o token é de minutos, de uma operação e de um repositório, e é revogado logo depois.
 
 A branch remota ausente é criada; no mesmo commit, a publicação já está feita; em outro commit, é recusada.
+
+### Avanço da branch da PR (#416, AD-131)
+
+A correção de uma PR aberta pelo D.A.N.T.E. vai na mesma branch, por um commit novo sobre o anterior. O **head esperado**
+vem do ledger da execução, não do GitHub: o commit da publicação executada, seguido pelos avanços executados depois dela.
+A Issue está aberta, em `status:in-progress` ou `status:review`.
+
+- **a PR é a que o D.A.N.T.E. criou**: a abertura executada na mesma execução registrou a criação desta PR (o resultado
+  `PR #n criada por esta aprovação …`, que o adapter só grava com evidência do provedor: a resposta da criação com o número e o ID da PR
+  relida ou, sem ela, a PR criada por esta App com o marcador da aprovação; o marcador sozinho não basta, e prova ilegível
+  depois da escrita fica `Incerto`), sobre um commit da cadeia publicada. PR que já existia (`Já aplicada`), PR substituta aberta à mão com o mesmo head ou abertura sobre outro commit
+  recusam;
+- **o commit é o da entrega revisada**: o commit da branch local é o que uma entrega executada do artefato gravou sobre o
+  head esperado. Commit feito por outra via na branch local não vira pedido;
+- **commit de outra pessoa**: se a PR ou a branch remota mostram outro commit, o pedido é recusado. Se isso acontece depois
+  da aprovação, a remontagem cancela a aprovação com esse aviso ao dono (não o motivo genérico), e nada é enviado;
+- **inspeção do avanço**: a mesma da publicação sobre `base..commit`, e o head esperado existe localmente, descende da base
+  e é ancestral do commit da branch local, com ao menos um commit novo. Histórico reescrito (amend, rebase) ou divergente é
+  recusado antes do push;
+- **push condicionado**: o mesmo comando da publicação, com `--force-with-lease=refs/heads/<branch>:<head esperado>`. O
+  remoto só troca a ref se ela ainda estiver no head esperado; removida, recuada ou movida entre a releitura e o push, nada
+  muda. Não força nada: sem `--force`, sem `+` no refspec, e o host confere antes que o head esperado é ancestral do commit,
+  então a única troca possível é o avanço direto. A publicação de branch nova não leva a condição;
+- **resposta perdida**: o desfecho é a branch relida. Com o push aceito ou sem resposta, a releitura espera (1 s, 3 s, 6 s)
+  enquanto a branch mostra o head antigo; no commit aprovado é `Executada`; com a recusa confirmada é sem efeito; o
+  resto, inclusive o head antigo depois das releituras, é `Incerto`. O push nunca é repetido: a esteira confere a branch por até
+  10 min, como na publicação (AD-144), e o avanço confirmado entra na cadeia do ledger. Só `[rejected]` e `[remote rejected]`
+  são recusa; outro `!` do `--porcelain` (como `[remote failure]`) é sem resposta.
+
+A **entrega incremental** prepara o commit: depois da primeira entrega, um artefato aprovado num gate mais recente gera outra
+entrega, com os mesmos parâmetros e a base no último commit entregue, que precisa ser o head publicado na branch. O hash do
+artefato continua contra a base da worktree (como o gate o revisa); conteúdo além do revisado recusa sem commit. Repetir o
+pedido devolve a entrega existente só quando o artefato do gate mais recente é o da última entrega da cadeia; restaurar
+um artefato anterior (A → B → A) gera um commit novo sobre B.
+
+Nada chama o pedido nesta entrega: decidir quando corrigir é da correção supervisionada.
 
 ## Pedido e execução pelo Telegram (#352)
 
@@ -318,7 +358,7 @@ independente de Telegram, provider e host, e só compõe o que já existe:
 | quem implementaria | `DecisaoDeContinuidade.Decidir` (AD-84) na primeira fronteira (nenhum ativo, nenhuma troca); sem continuidade, o papel do passo implementar |
 | cotas | `LeituraDeCotaDoAgente`, a mesma leitura classificada da continuidade (uma leitura por driver; falha é indeterminada) |
 | CI | `IRepositoriosDeCi.Resolver` (AD-77), sem rede |
-| mutações | `CatalogoDeAcoes.DoProvedorDeCodigo` (AD-72/82/83): todas `Sempre`, `EfeitoExterno` |
+| mutações | `CatalogoDeAcoes.DoProvedorDeCodigo` (AD-72/82/83): todas `Sempre`, `EfeitoExterno`; o avanço da branch da PR (#416, AD-131) entra no gate, sem etapa prevista |
 
 O que o plano **não** faz, em nenhum caminho: claim, comentário, label, push, branch remota, PR, execução, etapa ou
 trabalho na fila, worktree, sessão ou processo de agente, migration, token de escrita (só o token de leitura da AD-80),

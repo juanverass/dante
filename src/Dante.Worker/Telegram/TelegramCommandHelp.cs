@@ -146,8 +146,9 @@ internal static class TelegramCommandHelp
             "Exige o ledger de execuções e uma conexão de código com escrita no host."),
 
         new("/ci", "ACOMPANHAMENTO", "Veja como está o CI de um PR, no commit atual dele.",
-            "/ci 12\n/ci @exemplo 12",
-            "/ci [@alias] <número do PR>. Também em linguagem natural: como está o CI do PR 12 do @exemplo?. Sem alias, usa o repositório da sessão ativa e, sem ela, o repositório ativo " +
+            "/ci 12\n/ci @exemplo 12\n/ci diagnostico @exemplo 12",
+            "/ci [@alias] <número do PR>. Também em linguagem natural: como está o CI do PR 12 do @exemplo?. Com diagnostico (ou por que o CI do PR 12 " +
+            "falhou?), diz a causa provável de cada job com falha, a evidência, a confiança e o que fazer, sem mudar nada. Sem alias, usa o repositório da sessão ativa e, sem ela, o repositório ativo " +
             "(/use). Lê o PR agora e mostra só as execuções do commit atual dele: as de commits anteriores não contam. " +
             "Mostra cada workflow (passou, falhou, em andamento, na fila, aguardando runner, cancelado), o que falhou ou " +
             "falta, e os links do PR e das execuções. Sem permissão ou provedor fora do ar aparecem como tal, nunca como " +

@@ -19,6 +19,7 @@ public static class DependencyInjection
         ServicosDoBrain.Registrar(services);
         ServicosDeExecucoes.Registrar(services);
         ServicosDeAgentes.Registrar(services);
+        ServicosDeDemandas.Registrar(services);
         ServicosDeIntegracaoDeCi.Registrar(services);
         ServicosDeIntegracaoDeCodigo.Registrar(services);
         ServicosDeConectores.Registrar(services);

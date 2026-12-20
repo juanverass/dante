@@ -161,8 +161,9 @@ public static class InspecaoDeCredenciais
                 while (i + 1 < texto.Length && char.IsLetter(texto[i + 1])) i++;
                 nomes.Ler(texto.AsSpan(inicio, i + 1 - inicio));
             }
-            // --password x: na linha de comando, o espaço é a atribuição.
-            else if (c == '-' && i + 2 < texto.Length && texto[i + 1] == '-' && char.IsLetter(texto[i + 2])) (nomes, opcao) = (new(), true);
+            // --password x: na linha de comando, o espaço é a atribuição. A opção só acrescenta: o nome já lido na frase continua valendo
+            // até o fim dela, e as palavras da opção são lidas em seguida ("senha --force: x", "token --verbose x").
+            else if (c == '-' && i + 2 < texto.Length && texto[i + 1] == '-' && char.IsLetter(texto[i + 2])) opcao = true;
             else if (Atribui(c) || (opcao && char.IsWhiteSpace(c)))
             {
                 opcao &= !char.IsWhiteSpace(c);

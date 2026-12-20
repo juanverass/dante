@@ -105,6 +105,8 @@ Uma categoria só é aceita com ao menos uma evidência do tipo exigido (`Matriz
 | `RunnerIndisponivel` | `TempoSemRunner` (fila além de `EsperaSemRunnerAteSinalizar`), `AnotacaoDoProvedor` | job cancelado |
 | `LimiteDeMinutosOuCobranca` | `AnotacaoDoProvedor` (mensagem explícita de cota/cobrança) | vermelho, fila longa, log ausente |
 | `LogsInacessiveis` | `RespostaDoProvedor` (expirado, negado, ausente) | — |
+| `Infraestrutura` (#239) | `TrechoDeLog`, `AnotacaoDoProvedor` | etapa com falha |
+| `LimiteDeRecursos` (#239) | `TrechoDeLog`, `AnotacaoDoProvedor`, `RespostaDoProvedor` | etapa com falha |
 | `Indeterminada` | nenhuma | — |
 
 Também: só se classifica execução `Falha`, `Cancelada` ou `Expirada` (ou `AguardandoRunner` para runner
@@ -170,6 +172,29 @@ DANTE_CI_GITHUB_TOKEN=<fine-grained token só com os repositórios e permissões
 
 Credencial com o valor em vez da referência, conexão sem repositório, alias fora do formato do cadastro ou id
 repetido são recusados ao compor o provedor. Sem a seção, o provedor existe e toda chamada responde `NaoConfigurada`.
+
+### Disparo do CI manual (#417, AD-132)
+
+A consulta continua só leitura. Disparar o CI manual de uma PR é a ação protegida `github.disparar_ci`, executada pelo adapter de
+escrita do GitHub com a GitHub App da conexão de código, nunca pela credencial desta conexão. Ela só existe onde o dono do host a
+declara, um disparo por repositório:
+
+```bash
+IntegracaoDeCi__Disparos__dante__Repositorio=@dante
+IntegracaoDeCi__Disparos__dante__Workflow=dante-ci.yml
+IntegracaoDeCi__Disparos__dante__PrefixoDaBranch=dante/
+IntegracaoDeCodigo__Conexoes__<id>__Escrita=…,disparar_ci
+```
+
+| Item | Regra |
+| --- | --- |
+| `Repositorio` | alias do cadastro; dois disparos para o mesmo alias são recusados |
+| `Workflow` | só o nome do arquivo em `.github/workflows`, `.yml` ou `.yaml`, sem diretório |
+| `PrefixoDaBranch` | começo obrigatório da branch da PR, sempre `dante/…` |
+| `disparar_ci` na conexão de código | libera a operação; o token dela pede `actions: write`, `contents: read` (só para ler a ref da branch), `pull_requests: read` e `metadata: read`, e a instalação da App precisa da permissão Actions |
+
+Sem a declaração, sem a operação na conexão ou sem a permissão na App, nada é disparado: a esteira para a Issue com o motivo,
+como antes. Projeto com CI automático não declara disparo; e, mesmo declarado, uma execução já presente no head impede o disparo.
 
 ### Antes de qualquer requisição
 
@@ -291,8 +316,8 @@ ou, quando houver comercialização, instalação de GitHub App por conta):
 | Commit statuses | read | opcional: só para repositórios que publicam status legados |
 
 Nada de escrita, nem `Contents`, `Workflows` ou `Administration`. Token clássico com escopo `repo` não é aceito como
-caminho padrão. O adapter usa hoje Metadata, Actions e, desde a #238, Pull requests (só `GET pulls/{numero}`); Checks
-continua prevista e sem uso. Escrita (`Actions: write` para reexecutar, `Pull requests: write` para comentar) só
+caminho padrão. O adapter usa hoje Metadata, Actions e, desde a #238, Pull requests (só `GET pulls/{numero}`). Checks
+é usada pelo diagnóstico (#239) para ler as anotações do job; sem ela, o diagnóstico segue só com o log. Escrita (`Actions: write` para reexecutar, `Pull requests: write` para comentar) só
 existirá com a ação protegida correspondente.
 
 ## Andamento do CI de um PR (#238)
@@ -389,3 +414,22 @@ Até 10 workflows e 5 jobs por lista; o restante é contado.
   revisões;
 * PR de fork que aguarda aprovação de um mantenedor aparece como "na fila" (`action_required`), com uma observação;
 * a gramática natural é fechada: perguntas fora dela vão para o agente da conversa, que não tem acesso à porta de CI.
+
+## Diagnóstico de uma falha (#239, AD-155)
+
+```text
+/ci diagnostico 12            ou   /ci diagnostico @dante 12
+por que o CI do PR 12 do @dante falhou?
+dante supervisionar ci-diagnostico @dante 12        a mesma leitura, em JSON
+```
+
+Para cada job com falha do commit atual (até 4): causa provável, evidência com job e etapa, confiança, o que impede afirmar mais e a ação
+sugerida (corrigir, rodar de novo, verificar o runner, verificar a conta, investigar). Só lê: não escreve, não reexecuta e não chama agente.
+
+* A classificação é por padrões conhecidos de .NET, Vitest, Playwright, Docker, rede, disco e memória. Sem padrão, a resposta é que não é
+  possível classificar.
+* Log com sinal de código **e** de infraestrutura baixa a confiança e diz por quê. Disco ou memória vencem o erro de código.
+* Cobrança só é afirmada em job que nem começou: depois do primeiro passo, o próprio workflow pode escrever a mesma mensagem.
+* A PR é relida no fim. Com commit novo, o que foi lido é descartado.
+* Os últimos 5 diagnósticos da PR ficam em memória, com o commit de cada um, e somem num reinício do Worker.
+* Para um agente, `DiagnosticoDoJobDeCiDto.ParaContextoDeAgente()` põe tudo o que veio do CI dentro do envelope de dado não confiável.

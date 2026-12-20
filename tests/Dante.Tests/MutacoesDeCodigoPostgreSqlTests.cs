@@ -339,7 +339,7 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests : IDisposable
         Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(diretorio, "esteira", "app.json"))));
 
     private ServiceProvider Provider(Banco banco, RepositoriosGit? git = null,
-        Func<IMutacoesDeCodigo, IMutacoesDeCodigo>? decorar = null) =>
+        Func<IMutacoesDeCodigo, IMutacoesDeCodigo>? decorar = null, bool disparoDeclarado = true) =>
         FilaDuravelPostgreSqlTests.Provider(banco.ConnectionString, new RelogioManual(Agora), configurar: services =>
         {
             var catalogo = Path.Combine(diretorio, "repositories.json");
@@ -362,10 +362,13 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests : IDisposable
             services.AddSingleton<IProvedorDeCodigo>(new ProvedorDeCodigoGitHub(conexoes, cadastro, api, tokens,
                 PoliticaDeLeituraDeCodigo.Padrao, TimeProvider.System));
             services.AddSingleton<IInspecaoDePublicacao>(publicacao);
+            // O disparo do CI manual (#417) só existe com a declaração do host.
+            var disparos = new DisparosDeCiConfigurados(disparoDeclarado ? [new DisparoDeCi("@app", "dante-ci.yml", "dante/")] : []);
+            services.AddSingleton<IDisparosDeCi>(disparos);
             services.AddScoped<IMutacoesDeCodigo>(p =>
             {
                 IMutacoesDeCodigo real = new MutacoesDeCodigoGitHub(conexoes, cadastro, api, http, tokens, publicacao,
-                    p.GetService<IConferenciaDeMutacaoAutorizada>());
+                    p.GetService<IConferenciaDeMutacaoAutorizada>(), disparos: disparos);
                 return decorar?.Invoke(real) ?? real;
             });
         });

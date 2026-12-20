@@ -25,6 +25,9 @@ public sealed class IssueDaEsteiraRepository(OrquestracaoDbContext context)
             SELECT i.*, i.xmin FROM orquestracao.issues_da_esteira i JOIN cadeia c ON c.id = i.id_autorizacao
             """).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<IssueDaEsteira>> ListarDoProjetoAsync(string alias, CancellationToken cancellationToken = default) =>
+        await DbSet.Where(x => x.Alias == alias).OrderBy(x => x.CriadaEm).ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<IssueDaEsteira>> ListarEmAndamentoAsync(CancellationToken cancellationToken = default) =>
         await DbSet.Where(x => x.Estado == EstadoDaIssueDaEsteira.EmAndamento).OrderBy(x => x.CriadaEm).ToListAsync(cancellationToken);
 }

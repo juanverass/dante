@@ -16,6 +16,13 @@ public sealed record SelecaoDeCandidatasDto
     public string? HashDaPolitica { get; init; }
     public IReadOnlyList<CandidataDaEsteiraDto> Candidatas { get; init; } = [];
     public IReadOnlyList<ExclusaoDaCandidataDto> Excluidas { get; init; } = [];
+    // Issues abertas e autorizadas que só esperam dependência, com todas as dependências declaradas (#464): quanto cada candidata
+    // destrava. Vem das mesmas leituras dos gates, sem nenhuma a mais.
+    public IReadOnlyDictionary<int, IReadOnlyList<int>> Bloqueadas { get; init; } = new Dictionary<int, IReadOnlyList<int>>();
+    // Dependências lidas e não encontradas na mesma seleção, Issues listadas não encontradas na releitura e Issues excluídas pela
+    // própria declaração de dependências (sem declaração utilizável, externa, demais, autodependência, ambígua):
+    // impedem, direta ou indiretamente, quem depende delas.
+    public IReadOnlyList<int> Ilegiveis { get; init; } = [];
 
     public CandidataDaEsteiraDto? Proxima => Situacao == SituacaoDaSelecao.Concluida ? Candidatas.FirstOrDefault() : null;
 }

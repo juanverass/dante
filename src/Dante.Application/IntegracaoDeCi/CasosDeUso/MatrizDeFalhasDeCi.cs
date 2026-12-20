@@ -12,6 +12,9 @@ public static class MatrizDeFalhasDeCi
             [CategoriaDaFalhaDeCi.RunnerIndisponivel] = [TipoDeEvidenciaDeCi.TempoSemRunner, TipoDeEvidenciaDeCi.AnotacaoDoProvedor],
             [CategoriaDaFalhaDeCi.LimiteDeMinutosOuCobranca] = [TipoDeEvidenciaDeCi.AnotacaoDoProvedor],
             [CategoriaDaFalhaDeCi.LogsInacessiveis] = [TipoDeEvidenciaDeCi.RespostaDoProvedor],
+            [CategoriaDaFalhaDeCi.Infraestrutura] = [TipoDeEvidenciaDeCi.TrechoDeLog, TipoDeEvidenciaDeCi.AnotacaoDoProvedor],
+            [CategoriaDaFalhaDeCi.LimiteDeRecursos] = [TipoDeEvidenciaDeCi.TrechoDeLog, TipoDeEvidenciaDeCi.AnotacaoDoProvedor,
+                TipoDeEvidenciaDeCi.RespostaDoProvedor],
             [CategoriaDaFalhaDeCi.Indeterminada] = []
         };
 

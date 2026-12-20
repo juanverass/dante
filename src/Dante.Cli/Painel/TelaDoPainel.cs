@@ -24,6 +24,8 @@ public sealed record EstadoDoPainel
     public string Contas { get; init; } = "";
     public string Aviso { get; init; } = "";
     public bool Conectado { get; init; } = true;
+    // Eventos ao vivo chegando (#410): sem eles, a tela vale só do instante da última consulta.
+    public bool AoVivo { get; init; }
     public DateTimeOffset? AtualizadoEm { get; init; }
 
     public LinhaDoPainel? Atual => Selecionada >= 0 && Selecionada < Linhas.Count ? Linhas[Selecionada] : null;
@@ -39,7 +41,7 @@ public static class TelaDoPainel
     internal static readonly (SecaoDoPainel Secao, string Titulo, string[] Colunas, int[] Pesos, string Teclas)[] Secoes =
     [
         (SecaoDoPainel.Projetos, "Projetos", ["Projeto", "Autorização", "Em andamento", "Issues", "Até", "Situação"], [14, 12, 13, 8, 12, 41],
-            "a autorizar  p pausar  r retomar  x revogar"),
+            "a autorizar  c capacidade  p pausar  r retomar  x revogar"),
         (SecaoDoPainel.Grupos, "Grupos", ["Grupo", "Estado", "Ativa", "Atual", "Participantes", "Repositórios"], [16, 11, 7, 7, 39, 20],
             "n novo  a ativar a versão atual  d desativar  r reativar"),
         (SecaoDoPainel.Agentes, "Agentes", ["Agente", "Estado", "Driver", "Modelo", "Versão", "Escreve", "Capacidades"], [20, 11, 9, 18, 8, 9, 25],
@@ -79,8 +81,9 @@ public static class TelaDoPainel
         }
         linhas.Add("");
         linhas.Add((estado.Conectado ? Alerta : Erro) + Caber(" " + Limpar(estado.Aviso), largura) + Normal);
-        linhas.Add(Fraco + Caber($" {secao.Teclas}  ↵ detalhe  1-5 seções  q sair" + (estado.AtualizadoEm is { } em
-            ? "  " + em.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : ""), largura) + Normal);
+        linhas.Add(Fraco + Caber($" {secao.Teclas}  ↵ detalhe  1-5 seções  q sair" + (estado.AoVivo ? "  ao vivo" : "") +
+            (estado.AtualizadoEm is { } em ? "  " + em.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : ""),
+            largura) + Normal);
         return linhas;
     }
 

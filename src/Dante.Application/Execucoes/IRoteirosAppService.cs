@@ -102,6 +102,17 @@ public interface IRoteirosAppService
     Task<ValidacaoRegistradaDto?> ObterValidacaoAsync(Guid idExecucao, string hashDoArtefato,
         CancellationToken cancellationToken = default);
 
+    // Quantas vezes seguidas a validação desse hash não pôde rodar, e antes de quando não adianta tentar de novo (#469, AD-148).
+    Task<EsperaDaValidacaoDto> ObterEsperaDaValidacaoAsync(Guid idExecucao, string hashDoArtefato,
+        CancellationToken cancellationToken = default);
+
+    // Artefato já revisado, à espera da decisão, cuja validação não pôde rodar: o que validar de novo agora, no mesmo hash. Nulo quando
+    // ainda não é hora ou não há pedido pendente; InvalidOperationException quando o conteúdo não é mais o revisado.
+    Task<RevalidacaoDto?> PrepararRevalidacaoAsync(Guid idExecucao, CancellationToken cancellationToken = default);
+
+    // Grava o resultado se o pedido pendente ainda é o mesmo. Não decide nada.
+    Task RegistrarRevalidacaoAsync(RevalidacaoDto revalidacao, ResultadoDaValidacaoDto resultado, CancellationToken cancellationToken = default);
+
     // Objetivo sanitizado novo para uma execução que o aguarda; recusado se a redação também o alterar.
     Task<bool> SubstituirObjetivoAsync(ProprietarioDaExecucao proprietario, string codigo, string objetivo,
         CancellationToken cancellationToken = default);

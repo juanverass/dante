@@ -11,7 +11,8 @@ public sealed class ReservasDeWorktreeAppService(
     IEventoDeOrquestracaoRepository eventos,
     IUnitOfWorkDaOrquestracao unidade,
     IGerenciadorDeWorktrees gerenciador,
-    OpcoesDeWorktrees? opcoesDoHost = null) : IReservasDeWorktreeAppService
+    OpcoesDeWorktrees? opcoesDoHost = null,
+    IAprovacaoDeAcaoRepository? aprovacoes = null) : IReservasDeWorktreeAppService
 {
     // Sem opções do host, os limites operacionais (global e por repositório = 1).
     private readonly OpcoesDeWorktrees opcoes = opcoesDoHost ?? new OpcoesDeWorktrees();
@@ -179,8 +180,9 @@ public sealed class ReservasDeWorktreeAppService(
             DesfechoDaLimpeza desfecho;
             try
             {
-                desfecho = await gerenciador.RemoverSePossivelAsync(new WorktreePlanejada(reserva.Alias,
-                    reserva.CaminhoDoRepositorio, reserva.Caminho, reserva.Branch, reserva.ShaBase), cancellationToken);
+                desfecho = await CommitEntregueAsync(reserva, cancellationToken) is { } commit
+                    ? await gerenciador.RemoverEntregueAsync(Planejada(reserva), commit, cancellationToken)
+                    : await gerenciador.RemoverSePossivelAsync(Planejada(reserva), cancellationToken);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -202,9 +204,51 @@ public sealed class ReservasDeWorktreeAppService(
             else if (desfecho.Removida) removidas++;
             else preservadas++;
         }
+        // As que já tinham sido preservadas antes de a PR abrir (#469, AD-148).
+        foreach (var reserva in await reservas.ListarDoHostAsync(maquina, [EstadoDaReservaDeWorktree.Preservada], cancellationToken))
+        {
+            if (await CommitEntregueAsync(reserva, cancellationToken) is not { } commit) continue;
+            DesfechoDaLimpeza desfecho;
+            try
+            {
+                desfecho = await gerenciador.RemoverEntregueAsync(Planejada(reserva), commit, cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                falhas++;
+                continue;
+            }
+            // Com algo fora do commit publicado, continua preservada com o motivo que já tinha.
+            if (!desfecho.Removida) continue;
+            if (await RemoverEntregueAsync(reserva, await ExecucaoAsync(reserva.IdExecucao, cancellationToken), cancellationToken)) removidas++;
+            else falhas++;
+        }
         var desconhecidos = gerenciador.ListarDiretoriosDesconhecidos(
             await reservas.ListarCaminhosDoHostAsync(maquina, cancellationToken));
         return new RelatorioDeWorktreesDto(liberadas, removidas, preservadas, falhas, desconhecidos);
+    }
+
+    private static WorktreePlanejada Planejada(ReservaDeWorktree r) => new(r.Alias, r.CaminhoDoRepositorio, r.Caminho, r.Branch, r.ShaBase);
+
+    private Task<bool> RemoverEntregueAsync(ReservaDeWorktree reserva, Execucao execucao, CancellationToken cancellationToken) =>
+        GravarAsync(() =>
+        {
+            var agora = fila.Agora;
+            reserva.RemoverEntregue(agora);
+            return eventos.AdicionarAsync(LiberacaoDeWorktrees.Evento(execucao, reserva, TipoDeEventoDeOrquestracao.WorktreeRemovida, agora),
+                cancellationToken);
+        }, cancellationToken);
+
+    // O commit em que a PR da execução foi aberta, depois de o CI passar e a Issue ser encaminhada; antes disso, a worktree ainda pode
+    // ser necessária. Nulo também com ação por terminar.
+    private async Task<string?> CommitEntregueAsync(ReservaDeWorktree reserva, CancellationToken cancellationToken)
+    {
+        if (aprovacoes is null || !reserva.Principal) return null;
+        var acoes = await aprovacoes.ListarDaExecucaoAsync(reserva.IdExecucao, cancellationToken);
+        if (acoes.Any(a => a.Estado is EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao) ||
+            !acoes.Any(a => a.Acao == CatalogoDeAcoes.EncaminharParaRevisao.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada)) return null;
+        return acoes.LastOrDefault(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
+            a.Alvo == reserva.Alias) is { } abertura ? PayloadDaAcao.Parametro(abertura.Payload, "commit") : null;
     }
 
     private async Task ConferirCapacidadeAsync(Guid idExecucao, string maquina, IEnumerable<string> repositorios,

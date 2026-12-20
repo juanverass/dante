@@ -18,6 +18,30 @@ public sealed class ControleDeContasTests
 
     public ControleDeContasTests() => cotas = new Cotas(relogio);
 
+    // #403 (AD-133): quem já tem a vaga confere a conta de novo logo antes de a etapa iniciar. Um limite recebido depois da
+    // admissão fecha a conta para ela também: com a leitura do reset pendente e, depois, com o prazo gravado. A outra conta segue.
+    [Fact]
+    public async Task ContaAbertaEhExigidaDeNovoDepoisDaAdmissao()
+    {
+        using var reset = new ContaComResetPreso();
+        var contas = reset.Contas;
+        using var vaga = await contas.OcuparAsync(AgentKind.Codex, false, false, default);
+        contas.ExigirContaAberta(AgentKind.Codex);
+
+        var registro = contas.RegistrarLimiteAsync(AgentKind.Codex, CancellationToken.None);
+        var pendente = Assert.Throws<ContaIndisponivelException>(() => contas.ExigirContaAberta(AgentKind.Codex));
+        Assert.Contains("limite do provider", pendente.Message);
+        Assert.False(registro.IsCompleted);
+        contas.ExigirContaAberta(AgentKind.Claude);
+
+        // A leitura do reset falha: a conta fica fechada pela espera sem reset, e a exigência continua recusando.
+        reset.Dispose();
+        await registro;
+        Assert.Contains("limite do provider",
+            Assert.Throws<ContaIndisponivelException>(() => contas.ExigirContaAberta(AgentKind.Codex)).Message);
+        Assert.Single(contas.Situacao(), c => c is { Conta: AgentKind.Codex, SessoesAtivas: 1, SaturadaAte: not null });
+    }
+
     [Fact]
     public async Task VagasSaoDaContaEVoltamNoDescarte()
     {
@@ -61,6 +85,287 @@ public sealed class ControleDeContasTests
         using (await contas.OcuparAsync(AgentKind.Claude, true, true, default)) { }
         relogio.Avancar(ControleDeContas.EsperaSemReset);
         using (await contas.OcuparAsync(AgentKind.Codex, false, true, default)) { }
+    }
+
+    [Fact]
+    public async Task LimiteFechaAContaNaHoraEEnquantoOResetEstaSendoLido()
+    {
+        var contas = Contas(claude: 4);
+        var portao = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cotas.Portao = portao;
+        cotas.Sessao[AgentKind.Claude] = 100;
+        var registro = contas.RegistrarLimiteAsync(AgentKind.Claude, default);
+        Assert.False(registro.IsCompleted);
+        // Sem prazo ainda: a conta fica fechada e reconsulta em pouco tempo; tentativas simultâneas também são recusadas.
+        var recusas = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Recusa(contas, AgentKind.Claude)));
+        Assert.All(recusas, r => Assert.Equal(Inicio + ControleDeContas.EsperaPorVaga, r.DisponivelEm));
+        Assert.Equal(Inicio + ControleDeContas.EsperaPorVaga, contas.Situacao().Single(c => c.Conta == AgentKind.Claude).SaturadaAte);
+        Assert.All(contas.Situacao(), c => Assert.Equal(0, c.SessoesAtivas));
+        portao.SetResult();
+        Assert.Equal(Inicio.AddHours(2), await registro);
+        Assert.Equal(Inicio + ControleDeContas.EsperaMaxima, (await Recusa(contas, AgentKind.Claude)).DisponivelEm);
+    }
+
+    [Fact]
+    public async Task DoisLimitesSeguidosNuncaEncurtamOPrazoValido()
+    {
+        var contas = Contas();
+        cotas.Sessao[AgentKind.Codex] = 100;
+        Assert.Equal(Inicio.AddHours(2), await contas.RegistrarLimiteAsync(AgentKind.Codex, default));
+        // A segunda leitura não mostra reset: a espera curta não substitui o prazo já conhecido.
+        cotas.Sessao[AgentKind.Codex] = 10;
+        relogio.Avancar(TimeSpan.FromMinutes(1));
+        Assert.Equal(Inicio.AddHours(2), await contas.RegistrarLimiteAsync(AgentKind.Codex, default));
+        // Um segundo limite com a leitura pendente também não reabre a conta quando o primeiro termina.
+        var portao = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cotas.Portao = portao;
+        var pendente = contas.RegistrarLimiteAsync(AgentKind.Codex, default);
+        relogio.Avancar(TimeSpan.FromHours(2));
+        Assert.Contains("limite do provider", (await Recusa(contas, AgentKind.Codex)).Message);
+        portao.SetResult();
+        Assert.Equal(relogio.GetUtcNow() + ControleDeContas.EsperaSemReset, await pendente);
+        await Recusa(contas, AgentKind.Codex);
+    }
+
+    // #403 (AD-133): cada recusa vista pelo driver é um limite novo do passo. O segundo 429 depois de expirado o prazo do primeiro
+    // (o Codex recebe 429, tenta de novo e recebe outro) fecha a conta de novo e relê o reset; as repetições da mesma recusa
+    // (evento do turno, falha do registro, texto final) não abrem outra leitura.
+    [Fact]
+    public async Task SegundaRecusaDoPassoComOPrimeiroPrazoExpiradoFechaAContaDeNovo()
+    {
+        const string limite429 = "429 Too Many Requests: usage limit reached.";
+        var contas = Contas(codex: 4);
+        var limite = new Dante.Worker.Execucoes.LimiteDaConta(contas, AgentKind.Codex);
+        cotas.Sessao[AgentKind.Codex] = 100;
+        limite.Recusa(limite429);
+        Assert.Equal(Inicio.AddHours(2), await limite.Registrar(null)!);
+        // Repetições da mesma recusa: nenhuma leitura nova.
+        limite.Receber(limite429);
+        Assert.Equal(Inicio.AddHours(2), await limite.Registrar(limite429)!);
+        Assert.Equal(1, cotas.Leituras);
+
+        // O prazo passa e a conta volta a admitir.
+        relogio.Avancar(TimeSpan.FromHours(2) + TimeSpan.FromMinutes(1));
+        cotas.Sessao[AgentKind.Codex] = 10;
+        using (await contas.OcuparAsync(AgentKind.Codex, false, true, default)) { }
+        var leiturasAntes = cotas.Leituras;
+
+        // Segunda recusa real no mesmo passo, com a leitura do reset presa: a conta fecha já na chamada.
+        var portao = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cotas.Portao = portao;
+        cotas.Sessao[AgentKind.Codex] = 100;
+        limite.Recusa(limite429);
+        Assert.Contains("limite do provider", (await SemCota(contas, AgentKind.Codex)).Message);
+        var registro = limite.Registrar(null)!;
+        Assert.False(registro.IsCompleted);
+        portao.SetResult();
+        Assert.Equal(relogio.GetUtcNow().AddHours(2), await registro);
+        Assert.Equal(1, cotas.Leituras - leiturasAntes);
+        await Recusa(contas, AgentKind.Codex);
+    }
+
+    // #403 (AD-133): uma recusa nova com o prazo anterior ainda válido relê o reset, e um reset posterior mais longo vale; um mais
+    // curto nunca encurta o prazo. O registro do passo devolve o maior prazo de todas as leituras.
+    [Fact]
+    public async Task RecusaNovaComPrazoValidoGuardaOResetMaisLongo()
+    {
+        const string limite429 = "429 Too Many Requests: usage limit reached.";
+        var contas = Contas(codex: 4);
+        var limite = new Dante.Worker.Execucoes.LimiteDaConta(contas, AgentKind.Codex);
+        cotas.Sessao[AgentKind.Codex] = 100;
+        cotas.Reset = TimeSpan.FromMinutes(30);
+        limite.Recusa(limite429);
+        Assert.Equal(Inicio.AddMinutes(30), await limite.Registrar(null)!);
+
+        relogio.Avancar(TimeSpan.FromMinutes(5));
+        cotas.Reset = TimeSpan.FromHours(3);
+        limite.Recusa(limite429);
+        Assert.Equal(relogio.GetUtcNow().AddHours(3), await limite.Registrar(null)!);
+        Assert.Equal(relogio.GetUtcNow().AddHours(3), contas.Situacao().Single(c => c.Conta == AgentKind.Codex).SaturadaAte);
+
+        // Uma terceira recusa com reset curto não encurta o prazo.
+        cotas.Reset = TimeSpan.FromMinutes(10);
+        limite.Recusa(limite429);
+        Assert.Equal(relogio.GetUtcNow().AddHours(3), await limite.Registrar(null)!);
+        Assert.Equal(3, cotas.Leituras);
+        // Texto que não é limite não registra nada.
+        limite.Recusa("stream disconnected");
+        Assert.Equal(3, cotas.Leituras);
+    }
+
+    // #403 (AD-133): com o leitor compartilhado real, dois limites sobrepostos leem o reset duas vezes. A primeira leitura, presa,
+    // começou antes do segundo limite: seu resultado (reset curto) não serve à segunda, que lê de novo e guarda o reset mais longo.
+    // A conta nunca reabre no primeiro prazo.
+    [Fact]
+    public async Task DoisLimitesSobrepostosComOLeitorCompartilhadoGuardamOSegundoResetMaisLongo()
+    {
+        var leitor = new LeitorDeCotaCompartilhado(cotas, relogio);
+        var contas = new ControleDeContas(new Dictionary<AgentKind, OpcoesDaConta>
+        {
+            [AgentKind.Claude] = new(4), [AgentKind.Codex] = new(4)
+        }, leitor, relogio: relogio);
+        var portao = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cotas.Portao = portao;
+        cotas.Sessao[AgentKind.Codex] = 100;
+        cotas.Resets.Enqueue(TimeSpan.FromMinutes(30));
+        cotas.Resets.Enqueue(TimeSpan.FromHours(3));
+        var primeiro = contas.RegistrarLimiteAsync(AgentKind.Codex, default);
+        await Eventually(async () => cotas.Leituras == 1);
+        // O segundo limite chega com a primeira leitura ainda presa e espera a vez no leitor compartilhado.
+        var segundo = contas.RegistrarLimiteAsync(AgentKind.Codex, default);
+        Assert.Contains("limite do provider", (await SemCota(contas, AgentKind.Codex)).Message);
+        portao.SetResult();
+
+        // O leitor libera a vez antes de cada registro gravar o prazo, então a segunda leitura pode gravar as 3 horas antes da
+        // primeira: o primeiro registro devolve o prazo da conta depois da sua leitura, 30 minutos ou já as 3 horas. O segundo e
+        // a conta ficam sempre com as 3 horas.
+        Assert.Contains(await primeiro.WaitAsync(TimeSpan.FromSeconds(10)), new[] { Inicio.AddMinutes(30), Inicio.AddHours(3) });
+        Assert.Equal(Inicio.AddHours(3), await segundo.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(2, cotas.Leituras);
+        Assert.Equal(Inicio.AddHours(3), contas.Situacao().Single(c => c.Conta == AgentKind.Codex).SaturadaAte);
+        relogio.Avancar(TimeSpan.FromMinutes(31));
+        Assert.Contains("limite do provider", (await SemCota(contas, AgentKind.Codex)).Message);
+    }
+
+    // #403 (AD-133): uma leitura em curso quando Esquecer é chamado responde a quem a pediu, mas não é guardada para a seguinte.
+    [Fact]
+    public async Task LeituraEmCursoDuranteEsquecerNaoServeAQuemVemDepois()
+    {
+        var leitor = new LeitorDeCotaCompartilhado(cotas, relogio);
+        var portao = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cotas.Portao = portao;
+        var antiga = leitor.ReadAsync(AgentKind.Claude);
+        await Eventually(async () => cotas.Leituras == 1);
+        leitor.Esquecer(AgentKind.Claude);
+        var nova = leitor.ReadAsync(AgentKind.Claude);
+        portao.SetResult();
+        await antiga;
+        await nova;
+        Assert.Equal(2, cotas.Leituras);
+        // Depois dela, a leitura nova é compartilhada como antes.
+        await leitor.ReadAsync(AgentKind.Claude);
+        Assert.Equal(2, cotas.Leituras);
+    }
+
+    // #403 (AD-133): uma repetição vista fora do driver (evento, registro, texto final) depois de expirado o prazo do limite anterior
+    // do passo é outro limite: fecha a conta de novo e relê o reset, também no mesmo turno.
+    [Fact]
+    public async Task LimiteRecebidoComOPrazoAnteriorExpiradoFechaAContaDeNovo()
+    {
+        const string limite429 = "429 Too Many Requests: usage limit reached.";
+        var contas = Contas(codex: 4);
+        var limite = new Dante.Worker.Execucoes.LimiteDaConta(contas, AgentKind.Codex);
+        cotas.Sessao[AgentKind.Codex] = 100;
+        limite.Recusa(limite429);
+        Assert.Equal(Inicio.AddHours(2), await limite.Registrar(null)!);
+        relogio.Avancar(TimeSpan.FromHours(2) + TimeSpan.FromMinutes(1));
+        Assert.Null(contas.LimiteDoProviderAte(AgentKind.Codex));
+
+        limite.Receber(limite429);
+        Assert.Contains("limite do provider", (await SemCota(contas, AgentKind.Codex)).Message);
+        Assert.Equal(relogio.GetUtcNow().AddHours(2), await limite.Registrar(null)!);
+        Assert.Equal(2, cotas.Leituras);
+    }
+
+    // #403 (AD-133): a saturação da conta e a causa da falha atual são coisas separadas. Um 429 num turno que terminou bem (o
+    // provider tentou de novo) deixa a conta fechada, mas a falha comum do turno seguinte não é limite; o erro genérico no turno
+    // que trouxe o limite continua sendo.
+    [Fact]
+    public async Task LimiteDeUmTurnoConcluidoNaoEhACausaDaFalhaSeguinte()
+    {
+        const string limite429 = "429 Too Many Requests: usage limit reached.";
+        var contas = Contas(codex: 4);
+        var limite = new Dante.Worker.Execucoes.LimiteDaConta(contas, AgentKind.Codex);
+        cotas.Sessao[AgentKind.Codex] = 100;
+        limite.Recusa(limite429);
+        await limite.Registrar(null)!;
+        // O turno terminou bem; outro turno (ou a validação) falha por outra causa.
+        limite.IniciarTurno();
+        Assert.Null(limite.Registrar("stream disconnected before completion"));
+        Assert.Null(limite.Registrar("Turno falhou."));
+        Assert.Null(limite.Erro);
+        Assert.NotNull(contas.LimiteDoProviderAte(AgentKind.Codex));
+        Assert.Equal(1, cotas.Leituras);
+
+        // No turno seguinte, o limite chega e o fim do turno é genérico: o desfecho é o do limite, que relê o reset.
+        limite.IniciarTurno();
+        limite.Receber(limite429);
+        Assert.Equal(limite429, limite.Erro);
+        Assert.NotNull(limite.Registrar("Turno falhou."));
+        Assert.Equal(2, cotas.Leituras);
+    }
+
+    [Fact]
+    public async Task LeituraDoResetQueFalhaOuEhCanceladaFechaAContaPelaEsperaSemReset()
+    {
+        var contas = Contas();
+        cotas.Sessao[AgentKind.Codex] = null;
+        Assert.Equal(Inicio + ControleDeContas.EsperaSemReset, await contas.RegistrarLimiteAsync(AgentKind.Codex, default));
+        relogio.Avancar(ControleDeContas.EsperaSemReset);
+        cotas.Sessao[AgentKind.Codex] = 10;
+        using (await contas.OcuparAsync(AgentKind.Codex, false, true, default)) { }
+        cotas.Portao = new TaskCompletionSource();
+        using var cancelada = new CancellationTokenSource();
+        var registro = contas.RegistrarLimiteAsync(AgentKind.Codex, cancelada.Token);
+        await cancelada.CancelAsync();
+        Assert.Equal(relogio.GetUtcNow() + ControleDeContas.EsperaSemReset, await registro);
+        await Recusa(contas, AgentKind.Codex);
+    }
+
+    [Fact]
+    public async Task LimiteRecebidoDuranteALeituraDaAdmissaoRecusaAAdmissao()
+    {
+        var contas = Contas(claude: 2);
+        Task<DateTimeOffset>? registro = null;
+        // Outra execução recebe o limite enquanto esta admissão ainda lê a cota, que diz haver folga.
+        cotas.AoLer = () =>
+        {
+            cotas.AoLer = null;
+            registro = contas.RegistrarLimiteAsync(AgentKind.Claude, default);
+        };
+        Assert.Contains("limite do provider", (await Recusa(contas, AgentKind.Claude)).Message);
+        await registro!;
+        Assert.All(contas.Situacao(), c => Assert.Equal(0, c.SessoesAtivas));
+    }
+
+    // A continuidade decide a cota da escrita (conferirCota falso), mas não o limite real do provider: com o reset ainda em
+    // leitura, com prazo válido e com o limite chegando durante a renovação da credencial, a admissão é recusada.
+    [Fact]
+    public async Task LimiteRealRecusaTambemQuandoAContinuidadeDecideACota()
+    {
+        var credencial = new Credencial();
+        var contas = Contas(claude: 4, credencial: credencial);
+        var portao = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cotas.Portao = portao;
+        cotas.Sessao[AgentKind.Claude] = 100;
+        var registro = contas.RegistrarLimiteAsync(AgentKind.Claude, default);
+        foreach (var escrita in new[] { true, false })
+        {
+            var pendente = await SemCota(contas, escrita);
+            Assert.Contains("limite do provider", pendente.Message);
+            Assert.Equal(Inicio + ControleDeContas.EsperaPorVaga, pendente.DisponivelEm);
+        }
+        portao.SetResult();
+        Assert.Equal(Inicio.AddHours(2), await registro);
+        cotas.Portao = null;
+        Assert.Equal(Inicio + ControleDeContas.EsperaMaxima, (await SemCota(contas, escrita: true)).DisponivelEm);
+        Assert.All(contas.Situacao(), c => Assert.Equal(0, c.SessoesAtivas));
+
+        // O limite chega durante a renovação da credencial de uma escrita sem conferência de cota.
+        relogio.Avancar(TimeSpan.FromHours(2));
+        cotas.Sessao[AgentKind.Claude] = 10;
+        Task<DateTimeOffset>? outro = null;
+        credencial.VenceEm = Inicio.AddHours(2).AddMinutes(20);
+        credencial.AoRenovar = c =>
+        {
+            c.VenceEm = null;
+            outro = contas.RegistrarLimiteAsync(AgentKind.Claude, default);
+            return true;
+        };
+        Assert.Contains("limite do provider", (await SemCota(contas, escrita: true)).Message);
+        Assert.Equal(1, credencial.Renovacoes);
+        await outro!;
+        Assert.All(contas.Situacao(), c => Assert.Equal(0, c.SessoesAtivas));
     }
 
     [Fact]
@@ -305,8 +610,19 @@ public sealed class ControleDeContasTests
         new(new Dictionary<AgentKind, OpcoesDaConta> { [AgentKind.Claude] = new(claude), [AgentKind.Codex] = new(codex) }, cotas,
             credencial, relogio);
 
+    // Com prazo: uma admissão que esperaria a leitura presa falha em vez de travar o teste.
     private static Task<ContaIndisponivelException> Recusa(ControleDeContas contas, AgentKind conta) =>
-        Assert.ThrowsAsync<ContaIndisponivelException>(() => contas.OcuparAsync(conta, true, true, default));
+        Assert.ThrowsAsync<ContaIndisponivelException>(() => contas.OcuparAsync(conta, true, true, default)
+            .WaitAsync(TimeSpan.FromSeconds(10)));
+
+    private static Task<ContaIndisponivelException> SemCota(ControleDeContas contas, bool escrita) =>
+        Assert.ThrowsAsync<ContaIndisponivelException>(() => contas.OcuparAsync(AgentKind.Claude, escrita, conferirCota: false,
+            default).WaitAsync(TimeSpan.FromSeconds(10)));
+
+    // Sem conferir cota: a recusa só pode vir do limite real (ou da vaga), nunca de uma leitura presa.
+    private static Task<ContaIndisponivelException> SemCota(ControleDeContas contas, AgentKind conta) =>
+        Assert.ThrowsAsync<ContaIndisponivelException>(() => contas.OcuparAsync(conta, false, conferirCota: false,
+            default).WaitAsync(TimeSpan.FromSeconds(10)));
 
     private static IConfiguration Configuracao(params (string, string)[] valores) => new ConfigurationBuilder()
         .AddInMemoryCollection(valores.Select(v => KeyValuePair.Create<string, string?>(v.Item1, v.Item2))).Build();
@@ -349,16 +665,24 @@ public sealed class ControleDeContasTests
         private int leituras;
         public Dictionary<AgentKind, decimal?> Sessao { get; } = new() { [AgentKind.Claude] = 10, [AgentKind.Codex] = 10 };
         public Action? AoLer { get; set; }
+        // Segura a leitura até ser concluído (leitura do reset em curso).
+        public TaskCompletionSource? Portao { get; set; }
+        // Quanto falta para a janela da sessão voltar, a partir da leitura.
+        public TimeSpan Reset { get; set; } = TimeSpan.FromHours(2);
+        // Resets das próximas leituras, um por leitura, na ordem em que terminam; vazia, vale Reset.
+        public System.Collections.Concurrent.ConcurrentQueue<TimeSpan> Resets { get; } = new();
         public int Leituras => leituras;
 
         public async Task<UsageReport> ReadAsync(AgentKind agent, CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref leituras);
             await Task.Yield();
+            if (Portao is { } portao) await portao.Task.WaitAsync(cancellationToken);
             AoLer?.Invoke();
             var agora = relogio.GetUtcNow();
+            var reset = Resets.TryDequeue(out var proximo) ? proximo : Reset;
             return Sessao[agent] is { } uso
-                ? new UsageReport(agent, agora, QuotaMetric.Of(new(uso, agora.AddHours(2), TimeSpan.FromHours(5))),
+                ? new UsageReport(agent, agora, QuotaMetric.Of(new(uso, agora + reset, TimeSpan.FromHours(5))),
                     QuotaMetric.Of(new(5, agora.AddDays(3), TimeSpan.FromDays(7))), [])
                 : throw new UsageQueryException(UsageQueryFailure.Timeout, "sem leitura");
         }

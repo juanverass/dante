@@ -112,7 +112,8 @@ sandbox de sistema operacional aplicado de fora ao processo inteiro da CLI: o co
 `bwrap`, com todos os namespaces, `--disable-userns`, `/usr` só leitura, `/etc` sintético, HOME novo e as raízes da
 sessão como únicas montagens graváveis (só em escrita). O `.git` da worktree e o diretório Git comum ficam só leitura, e
 `/`, `/home` e `/run` são remontados só leitura depois das montagens. O scope recebe `RuntimeMaxSec`, `MemoryMax`,
-`MemorySwapMax=0`, `TasksMax` e `CollectMode=inactive-or-failed`, todos de formato fixo e validado.
+`MemorySwapMax=0`, `TasksMax`, `CollectMode=inactive-or-failed` e `OOMPolicy=continue` (systemd 253 ou mais novo), todos de formato
+fixo e validado. No estouro de memória morre só o processo que o kernel escolheu, e o comando volta ao agente com o código 137 (AD-156).
 
 - A rede sai só pelo proxy CONNECT do Worker, com a allowlist exata do perfil do provider, por um socket Unix 0600
   montado só leitura. Uma ponte fixa dentro do sandbox apenas repassa bytes.

@@ -86,6 +86,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         revisor.Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed, "You've hit your usage limit."));
         await EsperarAsync(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE " +
             $"estado = {(int)EstadoDoTrabalho.Pendente} AND disponivel_em > now() + interval '10 minutes'", 1);
+        // A vaga é devolvida depois de o trabalho voltar à fila: espera a liberação, com prazo, antes de exigir zero sessões.
+        await Eventually(() => a.Contas!.Situacao().Any(c => c is { Conta: AgentKind.Codex, SessoesAtivas: 0 }));
         Assert.Single(a.Contas!.Situacao(), c => c is { Conta: AgentKind.Codex, SaturadaAte: not null, SessoesAtivas: 0 });
 
         // A conta volta: a mesma execução ganha uma revisão nova, em outra sessão, e chega ao gate.
@@ -96,6 +98,132 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await EntregarAsync(segundo, "aprovado", "ok", []);
         Concluir(segundo, "ok");
         Assert.Contains(codigo, await a.MensagemAsync(m => m.Contains("aguarda sua decisão")));
+    }
+
+    // #403 (AD-133): o revisor registra o veredito e, no mesmo turno, o provider recusa por limite. O veredito gravado vale: o
+    // passo segue pela conferência do hash e pelo veredito até o gate, sem voltar à fila, e a conta do Codex fica fechada.
+    [PostgreSqlFact]
+    public async Task VereditoGravadoNoTurnoDoLimiteSegueParaOGateComAContaFechada()
+    {
+        await using var banco = await FilaAsync();
+        var cotas = new CotasFalsas();
+        await using var a = await AmbienteParaleloAsync(banco, cotas, claude: 1, codex: 1);
+        await a.GrupoComClaudeAsync(ativar: true);
+        var codigo = Regex.Match(await a.Send("/grupo eng @first tarefa", 10), @"E\d+").Value;
+        var claude = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        File.WriteAllText(Path.Combine(claude.StartOptions!.WorkingDirectory, "a.txt"), "feito\n");
+        Concluir(claude, "Feito.");
+
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão"));
+        await EntregarAsync(revisor, "aprovado", "ok", []);
+        revisor.Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed, "You've hit your usage limit."));
+        Assert.Contains(codigo, await a.MensagemAsync(m => m.Contains("aguarda sua decisão")));
+        Assert.Single(a.Contas!.Situacao(), c => c is { Conta: AgentKind.Codex, SaturadaAte: not null });
+        Assert.Equal(0L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.execucoes WHERE estado = {(int)EstadoDaExecucao.Falhou}"));
+        // Nenhuma revisão nova: o passo não voltou à fila.
+        Assert.Single(a.Drivers.Created, d => d.Calls.Any(c => c.StartsWith("turn:Revisão")));
+    }
+
+    // #403 (AD-133): o limite chega num erro do turno e o fim do turno vem sem mensagem ("Turno falhou."). O limite visto no turno
+    // decide o desfecho: com o veredito gravado, o passo segue pelo veredito até o gate; sem ele, o passo volta à fila.
+    [PostgreSqlFact]
+    public async Task VereditoGravadoComLimiteEmEventoSeparadoSegueParaOGate()
+    {
+        await using var banco = await FilaAsync();
+        var cotas = new CotasFalsas();
+        await using var a = await AmbienteParaleloAsync(banco, cotas, claude: 1, codex: 1);
+        await a.GrupoComClaudeAsync(ativar: true);
+        var codigo = Regex.Match(await a.Send("/grupo eng @first tarefa", 10), @"E\d+").Value;
+        var claude = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        File.WriteAllText(Path.Combine(claude.StartOptions!.WorkingDirectory, "a.txt"), "feito\n");
+        Concluir(claude, "Feito.");
+
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão"));
+        await EntregarAsync(revisor, "aprovado", "ok", []);
+        revisor.Emit(new ErrorEvent("You've hit your usage limit."));
+        revisor.Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed));
+        Assert.Contains(codigo, await a.MensagemAsync(m => m.Contains("aguarda sua decisão")));
+        Assert.Single(a.Contas!.Situacao(), c => c is { Conta: AgentKind.Codex, SaturadaAte: not null });
+        Assert.Equal(0L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.execucoes WHERE estado = {(int)EstadoDaExecucao.Falhou}"));
+        Assert.Single(a.Drivers.Created, d => d.Calls.Any(c => c.StartsWith("turn:Revisão")));
+    }
+
+    [PostgreSqlFact]
+    public async Task RevisaoSemVereditoComLimiteEmEventoSeparadoVoltaAFila()
+    {
+        await using var banco = await FilaAsync();
+        var cotas = new CotasFalsas();
+        await using var a = await AmbienteParaleloAsync(banco, cotas, claude: 1, codex: 1);
+        await a.GrupoComClaudeAsync(ativar: true);
+        await a.Send("/grupo eng @first tarefa", 10);
+        var claude = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        File.WriteAllText(Path.Combine(claude.StartOptions!.WorkingDirectory, "a.txt"), "feito\n");
+        Concluir(claude, "Feito.");
+
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão"));
+        revisor.Emit(new ErrorEvent("You've hit your usage limit."));
+        revisor.Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed));
+        await EsperarAsync(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE " +
+            $"estado = {(int)EstadoDoTrabalho.Pendente} AND disponivel_em > now() + interval '10 minutes'", 1);
+        // A vaga é devolvida depois de o trabalho voltar à fila: espera a liberação, com prazo, antes de exigir zero sessões.
+        await Eventually(() => a.Contas!.Situacao().Any(c => c is { Conta: AgentKind.Codex, SessoesAtivas: 0 }));
+        Assert.Single(a.Contas!.Situacao(), c => c is { Conta: AgentKind.Codex, SaturadaAte: not null, SessoesAtivas: 0 });
+        Assert.Equal(0L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.execucoes WHERE estado = {(int)EstadoDaExecucao.Falhou}"));
+    }
+
+    // #403 (AD-133): um 429 que o provider tentou de novo e um turno concluído com sucesso fecham a conta, mas não fazem de uma
+    // falha comum seguinte (o turno do lembrete) um limite. A revisão falha como hoje, sem voltar à fila pelo limite antigo.
+    [PostgreSqlFact]
+    public async Task FalhaComumDepoisDeUm429ComNovaTentativaNaoVoltaAFilaPeloLimite()
+    {
+        await using var banco = await FilaAsync();
+        var cotas = new CotasFalsas();
+        await using var a = await AmbienteParaleloAsync(banco, cotas, claude: 1, codex: 1);
+        await a.GrupoComClaudeAsync(ativar: true);
+        var codigo = Regex.Match(await a.Send("/grupo eng @first tarefa", 10), @"E\d+").Value;
+        var claude = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        File.WriteAllText(Path.Combine(claude.StartOptions!.WorkingDirectory, "a.txt"), "feito\n");
+        Concluir(claude, "Feito.");
+
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão"));
+        // O driver vê o 429 (com nova tentativa) e o turno termina bem, sem veredito.
+        revisor.StartOptions!.ProviderError!("429 Too Many Requests: usage limit reached.");
+        Concluir(revisor, "ok");
+        await Eventually(() => revisor.Calls.Any(c => c.Contains("ainda não registrou o veredito")));
+        revisor.Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed, "stream disconnected before completion"));
+
+        await a.MensagemAsync(m => m.Contains(codigo) && m.Contains("falhou"));
+        var execucao = await ExecucaoAsync(a.Provider, long.Parse(codigo[1..]));
+        Assert.Equal(EstadoDaExecucao.Falhou, execucao.Estado);
+        Assert.Contains("stream disconnected", execucao.Erro);
+        Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE " +
+            $"estado = {(int)EstadoDoTrabalho.Pendente} AND disponivel_em > now() + interval '1 minute'"));
+        // A conta segue fechada pelo 429 que o driver viu.
+        Assert.Single(a.Contas!.Situacao(), c => c is { Conta: AgentKind.Codex, SaturadaAte: not null });
+    }
+
+    // #403 (AD-133): o erro genérico do fim do turno continua decidindo pelo limite quando o 429 veio NO MESMO turno (o do lembrete):
+    // sem veredito, o passo volta à fila.
+    [PostgreSqlFact]
+    public async Task LimiteNoTurnoDoLembreteComFimGenericoVoltaAFila()
+    {
+        await using var banco = await FilaAsync();
+        var cotas = new CotasFalsas();
+        await using var a = await AmbienteParaleloAsync(banco, cotas, claude: 1, codex: 1);
+        await a.GrupoComClaudeAsync(ativar: true);
+        await a.Send("/grupo eng @first tarefa", 10);
+        var claude = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        File.WriteAllText(Path.Combine(claude.StartOptions!.WorkingDirectory, "a.txt"), "feito\n");
+        Concluir(claude, "Feito.");
+
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão"));
+        Concluir(revisor, "ok");
+        await Eventually(() => revisor.Calls.Any(c => c.Contains("ainda não registrou o veredito")));
+        revisor.Emit(new ErrorEvent("You've hit your usage limit."));
+        revisor.Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed));
+        await EsperarAsync(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE " +
+            $"estado = {(int)EstadoDoTrabalho.Pendente} AND disponivel_em > now() + interval '10 minutes'", 1);
+        Assert.Equal(0L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.execucoes WHERE estado = {(int)EstadoDaExecucao.Falhou}"));
     }
 
     // Um implementador só na continuidade: sem cota, pausa com checkpoint e retoma com ele mesmo; nunca troca.

@@ -147,6 +147,17 @@ public sealed class ReservaDeWorktree : EntidadeBase
         EncerradaEm = quando;
     }
 
+    // A PR da execução está aberta no commit que a worktree tem, e a branch fica no repositório (#469, AD-148): o diretório preservado
+    // não guarda mais nada que se perca. Fora de Transicoes: Preservada continua final para todo o resto.
+    public void RemoverEntregue(DateTimeOffset quando)
+    {
+        if (Estado is not (EstadoDaReservaDeWorktree.Liberada or EstadoDaReservaDeWorktree.Preservada))
+            throw new TransicaoInvalidaException("reserva de worktree", Estado.ToString(), EstadoDaReservaDeWorktree.Removida.ToString());
+        Estado = EstadoDaReservaDeWorktree.Removida;
+        Motivo = null;
+        EncerradaEm = quando;
+    }
+
     // Alterações, commits além da base ou estado que impede remover sem --force: o diretório e a branch ficam.
     public void Preservar(string motivo, DateTimeOffset quando)
     {

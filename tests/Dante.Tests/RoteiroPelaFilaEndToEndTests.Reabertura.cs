@@ -1,9 +1,11 @@
 using System.Net;
 using Dante.Application.Execucoes;
 using Dante.Application.IntegracaoDeCi;
+using Dante.Application.IntegracaoDeCodigo;
 using Dante.Domain.Execucoes;
 using Dante.Infrastructure.IntegracaoDeCodigo;
 using Dante.Worker.Sessions;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using static Dante.Tests.FilaDuravelPostgreSqlTests;
 
@@ -167,6 +169,237 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.ServicoAsync(s => s.RetomarAsync(DonoDaEsteira, Path.GetFileName(pasta)));
         await e.AteAsync(() => e.Implementando().Length == 1);
         Assert.Equal(pasta, e.Implementando().Single().StartOptions!.WorkingDirectory);
+    }
+
+    // #464 (AD-147): retomada e Issue nova numa escolha só. A #409 (p2) do piloto não passa mais à frente da #407 (p0), e no empate
+    // de prioridade vem quem destrava mais.
+    [PostgreSqlFact]
+    public async Task RetomadaDisputaAVagaPelaPrioridadeEGanhaOEmpate()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Issue(7, "Retomada", "prioridade:media");
+        var autorizacao = await e.AutorizarAsync();
+        async Task<IssueDaEsteiraDto> Sete() => (await e.IssuesAsync(autorizacao)).Single(i => i.Issue == 7);
+        var pasta = await EncerrarNoPrazoAsync(e);
+        await e.AteAsync(async () => (await Sete()).Estado == EstadoDaIssueDaEsteira.Encerrada);
+        e.Issue(8, "Urgente", "prioridade:alta");
+        e.Issue(11, "Urgente e destrava", "prioridade:alta");
+        e.Issue(12, "Depende da 11", "prioridade:media").Corpo = "## Dependências\n\n- #11";
+        e.Limites = new(RetomadasDeEscrita: 1);
+
+        var escolha = await e.ServicoAsync(s => s.EscolherAsync(autorizacao));
+        Assert.Equal((11, false), (escolha.Issue, escolha.Reaberta));
+        Assert.Equal("próxima: #11 (prioridade:alta, destrava 1)", escolha.Motivo);
+        Assert.Equal(EstadoDaIssueDaEsteira.Encerrada, (await Sete()).Estado);
+
+        // Mesma prioridade: a retomada, que já tem trabalho pago, vem antes, e volta na mesma worktree. A situação é a da volta que a
+        // reabriu; nas seguintes, a vaga já está ocupada.
+        e.GitHub.Issues[7].Labels.Add("prioridade:alta");
+        await e.AteAsync(async () => (await Sete()).Estado == EstadoDaIssueDaEsteira.EmAndamento);
+        Assert.StartsWith("próxima: #7 (prioridade:alta, retomada)", e.Servico.Selecoes.Single().Motivo);
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        Assert.Equal(pasta, e.Implementando().Single().StartOptions!.WorkingDirectory);
+        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, (await Sete()).Estado);
+        Assert.DoesNotContain(await e.IssuesAsync(autorizacao), i => i.Issue is 8 or 11 or 12);
+    }
+
+    // Com o limite de Issues atingido, nenhuma Issue nova entra, mas duas retomadas empatadas na prioridade ainda desempatam por quem
+    // destrava mais: a seleção é lida uma vez, só para isso.
+    [PostgreSqlFact]
+    public async Task RetomadasEmpatadasNoLimiteDeIssuesDesempatamPorQuemDestrava()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Issue(7, "Retomada", "prioridade:media");
+        e.Issue(8, "Retomada que destrava", "prioridade:media");
+        var autorizacao = await e.AutorizarAsync(paralelismo: 2, maximo: 2);
+        async Task<IssueDaEsteiraDto[]> Ambas() => (await e.IssuesAsync(autorizacao)).Where(i => i.Issue is 7 or 8).ToArray();
+        await e.AteAsync(() => e.Implementando().Length == 2);
+        foreach (var viva in e.Implementando())
+        {
+            File.WriteAllText(Path.Combine(viva.StartOptions!.WorkingDirectory, "parcial.txt"), "metade\n");
+            viva.Crash(new AgentProtocolException(MortaNoPrazo));
+        }
+        await e.AteAsync(async () => await Ambas() is { Length: 2 } ambas && ambas.All(i => i.Estado == EstadoDaIssueDaEsteira.Encerrada));
+        e.Issue(12, "Depende da 8", "prioridade:media").Corpo = "## Dependências\n\n- #8";
+        e.Limites = new(RetomadasDeEscrita: 1);
+        var listagens = e.GitHub.Requisicoes.Count(r => r.Metodo == "GET" && r.Caminho.Contains("/issues?", StringComparison.Ordinal));
+
+        var escolha = await e.ServicoAsync(s => s.EscolherAsync(autorizacao));
+
+        Assert.Equal((8, true), (escolha.Issue, escolha.Reaberta));
+        Assert.StartsWith("próxima: #8 (prioridade:media, retomada, destrava 1)", escolha.Motivo);
+        Assert.Equal(listagens + 1, e.GitHub.Requisicoes.Count(r => r.Metodo == "GET" && r.Caminho.Contains("/issues?", StringComparison.Ordinal)));
+        Assert.Equal(EstadoDaIssueDaEsteira.Encerrada, (await Ambas()).Single(i => i.Issue == 7).Estado);
+        Assert.DoesNotContain(await e.IssuesAsync(autorizacao), i => i.Issue == 12);
+    }
+
+    // Todas as retomadas são conferidas antes da escolha: uma Issue apagada ou transferida (404) impede só a si mesma, e a outra
+    // retomada continua elegível na mesma volta.
+    [PostgreSqlFact]
+    public async Task RetomadaApagadaNoProvedorNaoImpedeAOutraDeReabrir()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Issue(7, "Retomada", "prioridade:media");
+        e.Issue(8, "Retomada transferida", "prioridade:media");
+        var autorizacao = await e.AutorizarAsync(paralelismo: 2, maximo: 2);
+        async Task<IssueDaEsteiraDto[]> Ambas() => (await e.IssuesAsync(autorizacao)).Where(i => i.Issue is 7 or 8).ToArray();
+        await e.AteAsync(() => e.Implementando().Length == 2);
+        foreach (var viva in e.Implementando())
+        {
+            File.WriteAllText(Path.Combine(viva.StartOptions!.WorkingDirectory, "parcial.txt"), "metade\n");
+            viva.Crash(new AgentProtocolException(MortaNoPrazo));
+        }
+        await e.AteAsync(async () => await Ambas() is { Length: 2 } ambas && ambas.All(i => i.Estado == EstadoDaIssueDaEsteira.Encerrada));
+        e.GitHub.Issues.Remove(8);
+        e.Limites = new(RetomadasDeEscrita: 1);
+
+        var escolha = await e.ServicoAsync(s => s.EscolherAsync(autorizacao));
+
+        Assert.Equal((7, true), (escolha.Issue, escolha.Reaberta));
+        var ambas = await Ambas();
+        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, ambas.Single(i => i.Issue == 7).Estado);
+        Assert.Equal(EstadoDaIssueDaEsteira.Encerrada, ambas.Single(i => i.Issue == 8).Estado);
+    }
+
+    // A retomada apagada (404) some da disputa, mas continua impedindo quem depende dela na contagem do desempate: a #22 depende da
+    // #8 e da #20 apagada, nunca fica livre e não dá ponto à #8. Sem leitura a mais da #20 e sem mexer na elegibilidade da seleção.
+    [PostgreSqlFact]
+    public async Task RetomadaApagadaImpedeQuemDependeDelaNoDesempate()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Issue(20, "Retomada apagada", "prioridade:media");
+        var autorizacao = await e.AutorizarAsync();
+        async Task<IssueDaEsteiraDto> Vinte() => (await e.IssuesAsync(autorizacao)).Single(i => i.Issue == 20);
+        await EncerrarNoPrazoAsync(e);
+        await e.AteAsync(async () => (await Vinte()).Estado == EstadoDaIssueDaEsteira.Encerrada);
+        e.GitHub.Issues.Remove(20);
+        e.Issue(7, "Nova", "prioridade:media");
+        e.Issue(8, "Nova da qual a 22 depende", "prioridade:media");
+        e.Issue(22, "Depende da 8 e da 20", "prioridade:media").Corpo = "## Dependências\n\n- #8\n- #20";
+        e.Limites = new(RetomadasDeEscrita: 1);
+        int Leituras(string caminho) => e.GitHub.Requisicoes.Count(r => r.Metodo == "GET" && r.Caminho.EndsWith(caminho, StringComparison.Ordinal));
+        var (vinte, oito) = (Leituras("/issues/20"), Leituras("/issues/8"));
+
+        var escolha = await e.ServicoAsync(s => s.EscolherAsync(autorizacao));
+
+        Assert.Equal((7, false), (escolha.Issue, escolha.Reaberta));
+        Assert.Equal("próxima: #7 (prioridade:media)", escolha.Motivo);
+        // A #20 é lida uma vez, na conferência da retomada; a seleção para na #8 aberta e não a lê.
+        Assert.Equal(vinte + 1, Leituras("/issues/20"));
+        Assert.True(Leituras("/issues/8") > oito);
+        Assert.Equal(EstadoDaIssueDaEsteira.Encerrada, (await Vinte()).Estado);
+        Assert.DoesNotContain(await e.IssuesAsync(autorizacao), i => i.Issue is 7 or 8 or 22);
+    }
+
+    // A espera máxima conta do encerramento gravado no ledger: vale com o relógio controlado e depois de reiniciar a esteira.
+    [PostgreSqlFact]
+    public async Task RetomadaPassaAFrenteDepoisDaEsperaMaximaMesmoDepoisDeReiniciar()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Issue(7, "Retomada", "prioridade:media");
+        var autorizacao = await e.AutorizarAsync();
+        async Task<IssueDaEsteiraDto> Sete() => (await e.IssuesAsync(autorizacao)).Single(i => i.Issue == 7);
+        await EncerrarNoPrazoAsync(e);
+        await e.AteAsync(async () => (await Sete()).Estado == EstadoDaIssueDaEsteira.Encerrada);
+        e.Issue(8, "Urgente", "prioridade:alta");
+        e.Limites = new(RetomadasDeEscrita: 1);
+        var encerrada = (await Sete()).AtualizadaEm;
+
+        e.Ledger.Fixar(encerrada + TimeSpan.FromHours(6) - TimeSpan.FromMilliseconds(1));
+        var antes = await e.ServicoAsync(s => s.EscolherAsync(autorizacao));
+        Assert.Equal((8, false), (antes.Issue, antes.Reaberta));
+        await e.ReiniciarAsync();
+        e.Ledger.Fixar(encerrada + TimeSpan.FromHours(6));
+        var escolha = await e.ServicoAsync(s => s.EscolherAsync(autorizacao));
+        Assert.Equal((7, true), (escolha.Issue, escolha.Reaberta));
+        Assert.StartsWith("próxima: #7 (prioridade:media, retomada, esperou 6 h)", escolha.Motivo);
+        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, (await Sete()).Estado);
+        Assert.DoesNotContain(await e.IssuesAsync(autorizacao), i => i.Issue == 8);
+    }
+
+    // #416 (AD-131): o avanço da branch da PR que ficou incerto segura o CI até o commit aprovado aparecer no GitHub, sem outro push. Se não
+    // aparece no prazo, a Issue chama o dono. A PR aberta prova a publicação, não o avanço.
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AvancoIncertoDaPrEhConferidoPelaEsteiraSemOutroPush(bool aparece)
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Issue(7, "Única");
+        var autorizacao = await e.AutorizarAsync();
+        await e.EscreverAsync("turn:Tarefa do grupo", "a\n");
+        await e.RevisarAsync("aprovado", "ok");
+        await e.AteAsync(() => e.GitHub.Prs.Count == 1);
+        var pr = e.GitHub.Prs[0];
+        var remoto = e.GitHub.RemotoGit!;
+        var c2 = RepositorioGitDeTeste.Git(remoto, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-p", pr.Head, "-m", "revisão",
+            pr.Head + "^{tree}");
+        var incertoEm = await GravarAvancoIncertoAsync(e, pr, c2);
+        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+
+        e.Ledger.Fixar(incertoEm + PrazoDaConferencia - TimeSpan.FromMilliseconds(1));
+        for (var i = 0; i < 3; i++) await e.VoltaAsync();
+        var esperando = (await e.IssuesAsync(autorizacao)).Single();
+        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, esperando.Estado);
+        Assert.Contains("conferindo no provedor o efeito de github.atualizar_branch", esperando.Motivo);
+
+        if (aparece)
+        {
+            RepositorioGitDeTeste.Git(remoto, "update-ref", $"refs/heads/{pr.Branch}", c2);
+            e.GitHub.Prs[0] = pr with { Head = c2 };
+            e.Ledger.Soltar();
+            await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
+        }
+        else
+        {
+            e.Ledger.Fixar(incertoEm + PrazoDaConferencia);
+            await e.VoltaAsync();
+            var parada = (await e.IssuesAsync(autorizacao)).Single();
+            Assert.Equal(EstadoDaIssueDaEsteira.AguardandoPessoa, parada.Estado);
+            Assert.Contains("github.atualizar_branch com efeito incerto", parada.Motivo);
+            Assert.Equal(pr.Head, RepositorioGitDeTeste.Git(remoto, "rev-parse", $"refs/heads/{pr.Branch}"));
+        }
+        Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE acao = " +
+            $"'{CatalogoDeAcoes.AtualizarBranch.Nome}'"));
+        Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE acao = " +
+            $"'{CatalogoDeAcoes.AtualizarBranch.Nome}' AND estado = {(int)EstadoDaAprovacaoDeAcao.Incerto}"));
+    }
+
+    // O pedido do avanço, aprovado e iniciado, com a resposta do push perdida: o que o gateway deixa no ledger.
+    private static async Task<DateTimeOffset> GravarAvancoIncertoAsync(EsteiraDeTeste e, GitHubSimulado.PrSimulado pr, string commit)
+    {
+        await using var escopo = e.A.Provider.CreateAsyncScope();
+        var aprovacoes = escopo.ServiceProvider.GetRequiredService<IAprovacaoDeAcaoRepository>();
+        var unidade = escopo.ServiceProvider.GetRequiredService<IUnitOfWorkDaOrquestracao>();
+        Assert.True(Execucao.TentarInterpretarCodigo(e.Implementados.Single(), out var numero, out _));
+        var execucao = (await escopo.ServiceProvider.GetRequiredService<IExecucaoRepository>().ConsultarPorNumeroAsync(numero))!;
+        var publicada = (await aprovacoes.ListarDaExecucaoAsync(execucao.Id)).Single(a => a.Acao == CatalogoDeAcoes.PublicarBranch.Nome);
+        var payload = PayloadDaAcao.Montar(CatalogoDeAcoes.AtualizarBranch, execucao.Id, null, publicada.Alvo,
+            MutacoesDeCodigoAppService.Capacidades(CatalogoDeAcoes.AtualizarBranch), SolicitanteDaAcao.Dono(DonoDaEsteira.Canal, DonoDaEsteira.IdDoUsuario),
+            System.Text.Json.JsonSerializer.Serialize(new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["arquivos"] = "1", ["base"] = PayloadDaAcao.Parametro(publicada.Payload, "base")!, ["base_branch"] = "main", ["branch"] = pr.Branch,
+                ["commit"] = commit, ["commits"] = "1", ["head"] = pr.Head, ["issue"] = "7", ["pull_request"] = $"{pr.Numero}",
+                ["pull_request_id"] = $"{pr.Id}", ["repositorio_id"] = PayloadDaAcao.Parametro(publicada.Payload, "repositorio_id")!
+            }));
+        var agora = DateTimeOffset.UtcNow;
+        agora = agora.AddTicks(-(agora.Ticks % TimeSpan.TicksPerMillisecond));
+        var avanco = AprovacaoDeAcao.Solicitar(payload, execucao, execucao, null, agora);
+        await aprovacoes.AdicionarAsync(avanco);
+        await unidade.SalvarAlteracoesAsync();
+        avanco.Aprovar(DonoDaEsteira.Canal, DonoDaEsteira.IdDoUsuario, avanco.Hash, agora);
+        await unidade.SalvarAlteracoesAsync();
+        Assert.Equal(InicioDaExecucaoDaAcao.Iniciada, avanco.IniciarExecucao(payload, agora));
+        await unidade.SalvarAlteracoesAsync();
+        avanco.MarcarIncerta("O push foi tentado, sem resposta.", null, agora);
+        await unidade.SalvarAlteracoesAsync();
+        return agora;
     }
 
     private static readonly TimeSpan PrazoDaConferencia = TimeSpan.FromMinutes(10);

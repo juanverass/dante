@@ -41,9 +41,12 @@ public sealed class Execucao : EntidadeBase
     // idVersaoDoAgente: versão congelada do agente responsável (AD-68); obrigatória numa Tarefa.
     // idVersaoDoGrupo: versão ativa do grupo, congelada (AD-69); obrigatória num Roteiro, que não tem agente único.
     // Coordenada (AD-75): versão do grupo e versão congelada do coordenador, as duas obrigatórias.
+    // idDemanda: a demanda de que esta execução é uma tentativa (AD-103); opcional, e execuções sem demanda continuam válidas.
     public Execucao(long numero, TipoDeExecucao tipo, string canal, long idDoUsuarioNoCanal, string contexto,
-        string? objetivo, DateTimeOffset criadaEm, Guid? idVersaoDoAgente = null, Guid? idVersaoDoGrupo = null)
+        string? objetivo, DateTimeOffset criadaEm, Guid? idVersaoDoAgente = null, Guid? idVersaoDoGrupo = null,
+        Guid? idDemanda = null)
     {
+        if (idDemanda == Guid.Empty) throw new ArgumentException("Demanda inválida.", nameof(idDemanda));
         if (numero < 1) throw new ArgumentOutOfRangeException(nameof(numero), "Número da execução deve ser positivo.");
         if (!Enum.IsDefined(tipo)) throw new ArgumentOutOfRangeException(nameof(tipo), "Tipo de execução inválido.");
         if (idVersaoDoAgente == Guid.Empty) throw new ArgumentException("Versão do agente inválida.", nameof(idVersaoDoAgente));
@@ -63,6 +66,7 @@ public sealed class Execucao : EntidadeBase
             throw new ArgumentException("Execução delegada nasce só de uma delegação.", nameof(tipo));
         IdVersaoDoAgente = idVersaoDoAgente;
         IdVersaoDoGrupo = idVersaoDoGrupo;
+        IdDemanda = idDemanda;
         Numero = numero;
         Tipo = tipo;
         Canal = TextoObrigatorio(canal, TamanhoMaximoDoCanal, nameof(canal));
@@ -87,7 +91,7 @@ public sealed class Execucao : EntidadeBase
         if (origem.Profundidade + 1 > Dante.Domain.Agentes.LimitesDeDelegacao.Teto.ProfundidadeMaxima)
             throw new InvalidOperationException("Profundidade de delegação acima do teto global.");
         var filha = new Execucao(numero, TipoDeExecucao.Tarefa, origem.Canal, origem.IdDoUsuarioNoCanal, origem.Contexto,
-            objetivo, criadaEm, idVersaoDoAgente)
+            objetivo, criadaEm, idVersaoDoAgente, idDemanda: origem.IdDemanda)
         {
             Tipo = TipoDeExecucao.Delegada,
             IdExecucaoPai = origem.Id,
@@ -119,6 +123,8 @@ public sealed class Execucao : EntidadeBase
     // Versão do grupo congelada na criação de um Roteiro (AD-69) ou de uma Coordenada (AD-75); ativar outra versão depois
     // não a altera.
     public Guid? IdVersaoDoGrupo { get; private set; }
+    // Demanda de que esta execução é uma tentativa (AD-103). Fixada ao criar, nunca muda; a delegada herda a da origem.
+    public Guid? IdDemanda { get; private set; }
 
     // Hierarquia (AD-70, #309): a raiz aponta para si mesma, não tem pai e tem profundidade 0; uma delegada aponta para
     // a execução de origem (pai) e para a raiz dela. Imutáveis depois da criação.

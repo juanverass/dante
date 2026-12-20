@@ -18,7 +18,10 @@ internal sealed class SocketDaSupervisao(
     string runtime,
     Func<bool> recuperacaoConcluida,
     Func<uint, PedidoDaSupervisao, CancellationToken, Task<RespostaDaSupervisao>> atender,
-    ILogger<SocketDaSupervisao> logger) : BackgroundService
+    ILogger<SocketDaSupervisao> logger,
+    Func<uint, string[], Func<RespostaDaSupervisao, CancellationToken, Task>, CancellationToken, Task<RespostaDaSupervisao?>>?
+        acompanhar = null,
+    TimeSpan? prazoDeEscrita = null) : BackgroundService
 {
     // AD-104: conexões atendidas ao mesmo tempo. Acima disso, a conexão recebe a recusa na hora; no máximo
     // MaximoDeRecusas recusas ficam abertas esperando o pedido, e uma nova desloca a mais antiga.
@@ -29,6 +32,15 @@ internal sealed class SocketDaSupervisao(
     // Tempo mínimo que uma recusa fica aberta antes de poder ser deslocada: dá ao cliente a chance de enviar o
     // pedido sem encontrar o socket já fechado.
     internal static readonly TimeSpan CarenciaDaRecusa = TimeSpan.FromSeconds(1);
+    // Eventos ao vivo (#410, AD-135): conexões que ficam abertas. Cada uma ocupa uma vaga de atendimento, então o limite
+    // próprio fica bem abaixo de MaximoDeConexoes e os comandos comuns sempre têm vaga.
+    internal const int MaximoDeAcompanhamentos = 4;
+    internal const string AcompanhamentosEsgotados =
+        "A supervisão local está no limite de acompanhamentos ao vivo. Feche outro painel e tente novamente.";
+    // Um quadro que o cliente não consome neste prazo desconecta o cliente: quem não lê nunca acumula memória no Worker.
+    internal static readonly TimeSpan PrazoDeEscritaPadrao = TimeSpan.FromSeconds(10);
+    private readonly TimeSpan prazoDeEscrita = prazoDeEscrita ?? PrazoDeEscritaPadrao;
+    private int acompanhamentos;
     // Fila do listen: absorve uma rajada enquanto o accept trabalha ou espera a carência de uma recusa.
     private const int FilaDeConexoes = 64;
     private static readonly byte[] QuadroDeRecusa = Quadro(new RespostaDaSupervisao(3, Erro: ConexoesEsgotadas));
@@ -54,11 +66,13 @@ internal sealed class SocketDaSupervisao(
             throw new InvalidOperationException("Configure o UID autorizado da conta dedicada que executa o Worker.");
 
         services.AddSingleton<ComandosDaSupervisao>();
+        services.AddSingleton<TransmissaoDeEventos>();
         services.AddHostedService(provider => new SocketDaSupervisao(uid, DiretorioDoRuntime(uid),
             // O mesmo serviço hospedado que recupera o gateway, resolvido a cada pedido (nunca na construção do host).
             () => provider.GetServices<IHostedService>().OfType<ManutencaoDasAprovacoesDeAcao>().Single().RecuperacaoConcluida,
             provider.GetRequiredService<ComandosDaSupervisao>().AtenderAsync,
-            provider.GetRequiredService<ILogger<SocketDaSupervisao>>()));
+            provider.GetRequiredService<ILogger<SocketDaSupervisao>>(),
+            provider.GetRequiredService<TransmissaoDeEventos>().TransmitirAsync));
     }
 
     public override async Task StartAsync(CancellationToken cancellationToken)
@@ -298,6 +312,13 @@ internal sealed class SocketDaSupervisao(
                 entrada.Token);
             if (!recuperacaoConcluida())
                 resposta = new(3, Erro: "A recuperação do gateway ainda não terminou.");
+            else if (acompanhar is not null && pedido.Versao == ProtocoloDaSupervisao.Versao &&
+                     pedido.Argumentos is [TransmissaoDeEventos.Comando, ..] argumentos)
+            {
+                // Sem quadro final: o cliente saiu, ficou lento ou o Worker está parando. A conexão só fecha.
+                if (await AcompanharAsync(canal, argumentos[1..], stoppingToken) is not { } final) return;
+                resposta = final;
+            }
             else
             {
                 using var operacao = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -339,6 +360,49 @@ internal sealed class SocketDaSupervisao(
         {
             await ProtocoloDaSupervisao.EscreverAsync(canal, new RespostaDaSupervisao(3, Erro: "Resultado acima do limite."),
                 ProtocoloDaSupervisao.MaximoResposta, saida.Token);
+        }
+    }
+
+    // Quadros escritos um a um, cada um com prazo. Falha de escrita (cliente saiu, ou não leu no prazo) encerra só esta
+    // conexão; nada é escrito depois dela.
+    private async Task<RespostaDaSupervisao?> AcompanharAsync(Stream canal, string[] argumentos,
+        CancellationToken stoppingToken)
+    {
+        if (Interlocked.Increment(ref acompanhamentos) > MaximoDeAcompanhamentos)
+        {
+            Interlocked.Decrement(ref acompanhamentos);
+            return new(3, Erro: AcompanhamentosEsgotados);
+        }
+        var quebrada = false;
+        try
+        {
+            return await acompanhar!(uid, argumentos, EscreverAsync, stoppingToken);
+        }
+        catch (Exception erro) when (quebrada || stoppingToken.IsCancellationRequested)
+        {
+            if (quebrada && !stoppingToken.IsCancellationRequested)
+                logger.LogInformation("Acompanhamento ao vivo encerrado: o cliente saiu ou não leu no prazo ({Tipo}).",
+                    erro.GetType().Name);
+            return null;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref acompanhamentos);
+        }
+
+        async Task EscreverAsync(RespostaDaSupervisao quadro, CancellationToken token)
+        {
+            using var prazo = CancellationTokenSource.CreateLinkedTokenSource(token);
+            prazo.CancelAfter(prazoDeEscrita);
+            try
+            {
+                await ProtocoloDaSupervisao.EscreverAsync(canal, quadro, ProtocoloDaSupervisao.MaximoResposta, prazo.Token);
+            }
+            catch
+            {
+                quebrada = true;
+                throw;
+            }
         }
     }
 

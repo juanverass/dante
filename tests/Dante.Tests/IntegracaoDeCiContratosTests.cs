@@ -60,7 +60,7 @@ public sealed class IntegracaoDeCiContratosTests
     public void PortaESomenteLeituraESemEfeitoColateral()
     {
         var metodos = typeof(IProvedorDeCi).GetMethods().Select(m => m.Name).Order().ToArray();
-        Assert.Equal(["ConsultarAsync", "ObterExecucaoAsync", "ObterLogDoJobAsync", "ObterPullRequestAsync"], metodos);
+        Assert.Equal(["ConsultarAsync", "ObterAnotacoesDoJobAsync", "ObterExecucaoAsync", "ObterLogDoJobAsync", "ObterPullRequestAsync"], metodos);
         Assert.All(typeof(IProvedorDeCi).GetMethods(), m =>
         {
             Assert.Equal(typeof(CancellationToken), m.GetParameters()[^1].ParameterType);
@@ -498,6 +498,9 @@ public sealed class IntegracaoDeCiContratosTests
     [InlineData(CategoriaDaFalhaDeCi.RunnerIndisponivel, TipoDeEvidenciaDeCi.TrechoDeLog, false)]
     [InlineData(CategoriaDaFalhaDeCi.LogsInacessiveis, TipoDeEvidenciaDeCi.RespostaDoProvedor, true)]
     [InlineData(CategoriaDaFalhaDeCi.LogsInacessiveis, TipoDeEvidenciaDeCi.EtapaComFalha, false)]
+    [InlineData(CategoriaDaFalhaDeCi.Infraestrutura, TipoDeEvidenciaDeCi.TrechoDeLog, true)]
+    [InlineData(CategoriaDaFalhaDeCi.Infraestrutura, TipoDeEvidenciaDeCi.EtapaComFalha, false)]
+    [InlineData(CategoriaDaFalhaDeCi.LimiteDeRecursos, TipoDeEvidenciaDeCi.EtapaComFalha, false)]
     public void CategoriaSoComEvidenciaCompativel(CategoriaDaFalhaDeCi categoria, TipoDeEvidenciaDeCi tipo, bool aceita)
     {
         var classificar = () => MatrizDeFalhasDeCi.Classificar(categoria, Execucao(10, Head, EstadoDaExecucao.Falha), [Evidencia(tipo)]);

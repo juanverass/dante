@@ -8,14 +8,21 @@ public sealed record NovaAutorizacaoPreviaDto(string Alias, IReadOnlyList<string
     // Troca sem esvaziar a fila (#452, AD-143).
     Guid? Substitui = null, IReadOnlyList<int>? Refazer = null);
 
+// Operação permanente (#480, AD-154): sem lista, total nem prazo. Havendo autorização em vigor no projeto, a proposta já a substitui.
+public sealed record NovaOperacaoDto(string Alias, IReadOnlyList<string> Grupos, IReadOnlyList<string> Acoes, int Demandas, int Sessoes);
+
 public sealed record IssueDaEsteiraDto(int Issue, string? Execucao, EstadoDaExecucao? EstadoDaExecucao,
     EstadoDaIssueDaEsteira Estado, string? Motivo, int? PullRequest, DateTimeOffset AtualizadaEm);
 
 public sealed record AutorizacaoPreviaDto(Guid Id, string Alias, EstadoDaAutorizacaoPrevia Estado, bool Vigente,
-    IReadOnlyList<string> Grupos, IReadOnlyList<string> Acoes, IReadOnlyList<int> Issues, int Paralelismo, int MaximoDeIssues,
-    string HashDaPolitica, DateTimeOffset CriadaEm, DateTimeOffset ValidaAte, string Hash, string? Motivo,
+    IReadOnlyList<string> Grupos, IReadOnlyList<string> Acoes, IReadOnlyList<int> Issues, int Paralelismo, int? MaximoDeIssues,
+    string HashDaPolitica, DateTimeOffset CriadaEm, DateTimeOffset? ValidaAte, string Hash, string? Motivo,
     IReadOnlyList<IssueDaEsteiraDto> IssuesAssumidas)
 {
+    public bool EhPermanente => ValidaAte is null;
+    public int? Sessoes { get; init; }
+    // Numa operação ainda proposta: o que ela assume ao ser confirmada, da autorização em vigor e das já encerradas do projeto.
+    public IReadOnlyList<IssueDaEsteiraDto> Recebe { get; init; } = [];
     public Guid? Substitui { get; init; }
     public IReadOnlyList<int> Refazer { get; init; } = [];
 

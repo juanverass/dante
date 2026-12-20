@@ -32,6 +32,8 @@ internal static class ClienteDaSupervisao
         recusar <uuid>
         executar <uuid>
         ci <@repo> <pr> <sha-esperado>
+        operacao-propor <@repo> <grupos> <demandas-em-andamento> <sessoes-simultaneas> <ações|todas>
+        operacao-capacidade <uuid> <demandas-em-andamento> <sessoes-simultaneas>
         autorizacao-propor <@repo> <grupos> <paralelismo> <max-issues> <dias> <ações|todas> [issues]
         autorizacao-substituir <uuid-em-vigor> <grupos> <paralelismo> <max-issues> <dias> <ações|todas> <issues, n:refazer>
         autorizacao-confirmar <uuid> <hash>
@@ -40,10 +42,16 @@ internal static class ClienteDaSupervisao
         esteira
         esteira-retomar <E…>
         projetos
+        ci-diagnostico <@repo> <pr>
         grupos
         grupo-criar '<json>' | grupo-ativar <nome> <versão> <hash> | grupo-desativar | grupo-reativar <nome>
         agentes
         agente-criar '<json>' | agente-desativar | agente-reativar <handle>
+        eventos [cursor]
+
+        eventos mantém a conexão e escreve uma linha JSON por quadro, { cursor, eventos }, só das suas execuções; sem
+        novidade, um quadro vazio a cada 10 s diz que a conexão vive. Para retomar sem perder nem repetir, passe o último
+        cursor recebido.
 
         dante tui abre o painel interativo sobre os mesmos comandos.
 
@@ -71,6 +79,16 @@ internal static class ClienteDaSupervisao
         }
         try
         {
+            if (args[0] == ComandoDeEventos)
+            {
+                var final = await AcompanharNoWorkerAsync(args[1..], async (quadro, _) =>
+                {
+                    await saida.WriteLineAsync(quadro.GetRawText());
+                    await saida.FlushAsync(cancellationToken);
+                }, cancellationToken);
+                await erros.WriteLineAsync(final.Erro ?? "O Worker encerrou o acompanhamento.");
+                return final.Codigo == 0 ? 6 : final.Codigo;
+            }
             var resposta = await EnviarAoWorkerAsync(args, cancellationToken);
             if (resposta.Dados is { } dados) await saida.WriteLineAsync(dados.GetRawText());
             if (resposta.Erro is { } erro) await erros.WriteLineAsync(erro);
@@ -133,6 +151,62 @@ internal static class ClienteDaSupervisao
         prazo.CancelAfter(TimeSpan.FromMinutes(4) + TimeSpan.FromSeconds(15));
         return await ProtocoloDaSupervisao.LerAsync<RespostaDaSupervisao>(canal, ProtocoloDaSupervisao.MaximoResposta,
             prazo.Token);
+    }
+
+    internal const string ComandoDeEventos = "eventos";
+    // O Worker manda um quadro ao menos a cada 10 s; sem nenhum neste prazo, a conexão é dada como caída.
+    internal static readonly TimeSpan SilencioMaximo = TimeSpan.FromSeconds(25);
+
+    [SupportedOSPlatform("linux")]
+    internal static Task<RespostaDaSupervisao> AcompanharNoWorkerAsync(string[] args,
+        Func<JsonElement, CancellationToken, Task> aoReceber, CancellationToken token)
+    {
+        var uid = UidAtual;
+        var runtime = DiretorioDoRuntime(uid);
+        Exigir(runtime, uid, Diretorio, ModoPrivadoDiretorio);
+        return AcompanharAsync(Path.Combine(runtime, Subdiretorio), uid, args, aoReceber, SilencioMaximo, token);
+    }
+
+    // Eventos ao vivo (#410, AD-135): cada quadro com sucesso vai para aoReceber, na ordem. Devolve o quadro de recusa
+    // com que o Worker encerrou; conexão caída, silêncio acima do prazo ou cancelamento saem como exceção.
+    [SupportedOSPlatform("linux")]
+    internal static async Task<RespostaDaSupervisao> AcompanharAsync(string pasta, uint uid, string[] args,
+        Func<JsonElement, CancellationToken, Task> aoReceber, TimeSpan silencioMaximo, CancellationToken token)
+    {
+        Exigir(pasta, uid, Diretorio, ModoPrivadoDiretorio);
+        var caminho = Path.Combine(pasta, NomeDoSocket);
+        Exigir(caminho, uid, SocketUnix, ModoPrivadoArquivo);
+        using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        using (var conexao = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            conexao.CancelAfter(TimeSpan.FromSeconds(5));
+            await socket.ConnectAsync(new UnixDomainSocketEndPoint(caminho), conexao.Token);
+            if (!PeerAutorizado(socket, uid))
+                throw new IOException("Identidade do Worker local recusada.");
+        }
+        using var canal = new NetworkStream(socket);
+        await ProtocoloDaSupervisao.EscreverAsync(canal,
+            new PedidoDaSupervisao(ProtocoloDaSupervisao.Versao, [ComandoDeEventos, .. args]), ProtocoloDaSupervisao.MaximoPedido,
+            token);
+        while (true)
+        {
+            RespostaDaSupervisao quadro;
+            using (var silencio = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                silencio.CancelAfter(silencioMaximo);
+                try
+                {
+                    quadro = await ProtocoloDaSupervisao.LerAsync<RespostaDaSupervisao>(canal,
+                        ProtocoloDaSupervisao.MaximoResposta, silencio.Token);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    throw new IOException("O Worker ficou em silêncio além do prazo do acompanhamento.");
+                }
+            }
+            if (quadro.Codigo != 0 || quadro.Dados is not { } dados) return quadro;
+            await aoReceber(dados, token);
+        }
     }
 
     // Só a recusa enviada antes do pedido (código 3) é aceita; qualquer outra coisa mantém a falha de escrita.

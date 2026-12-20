@@ -8,5 +8,9 @@ public enum CategoriaDaFalhaDeCi
     RunnerIndisponivel,
     LimiteDeMinutosOuCobranca,
     LogsInacessiveis,
-    Indeterminada
+    Indeterminada,
+    // Rede, registro de pacotes, Docker ou o próprio runtime do host (#239): repetir pode resolver, mudar o código não.
+    Infraestrutura,
+    // Disco, memória ou tempo do job.
+    LimiteDeRecursos
 }
