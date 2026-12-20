@@ -13,7 +13,8 @@ internal sealed record PlanoDoSandbox(
     bool ComRede,
     string? CacheNuGet,
     string? DiretorioDoPostgreSql,
-    bool ComFerramentas = false);
+    bool ComFerramentas = false,
+    IReadOnlyList<MontagemDoProjeto>? MontagensDoProjeto = null);
 
 // Argumentos do bubblewrap (#341), na forma comprovada no spike #335:
 // - todos os namespaces (usuário, PID, rede, IPC, UTS, cgroup), sem namespace de usuário aninhado; sem rede além de lo;
@@ -24,11 +25,12 @@ internal sealed record PlanoDoSandbox(
 //   gravável; graváveis ficam só as raízes (em Escrita), o HOME da sessão, /tmp e /dev/shm privados;
 // - um init fixo (sem interpolação) sobe a ponte de rede quando há egress e faz exec do agente com "$@";
 // - em LeituraIsolada (#401, AD-105), nenhuma raiz nem Git: só o diretório vazio próprio da sessão em /trabalho e, quando
-//   há ferramentas concedidas, os sockets desta sessão só leitura em /run/dante-mcp com o repassador em /opt/dante/ponte.
+//   há ferramentas concedidas, os sockets desta sessão só leitura em /run/dante-mcp com o repassador em /opt/dante/ponte;
+// - em Escrita, as ferramentas de build do projeto da sessão (#463, AD-146), só leitura sob /base; sem elas, nada muda.
 internal static class MontagemDoBubblewrap
 {
     // Arquivos de /etc do host necessários para TLS, .NET e resolução local; montados só se existirem.
-    private static readonly string[] EtcDoHost = ["/etc/ssl", "/etc/ca-certificates", "/etc/dotnet", "/etc/alternatives",
+    internal static readonly string[] EtcDoHost = ["/etc/ssl", "/etc/ca-certificates", "/etc/dotnet", "/etc/alternatives",
         "/etc/ld.so.cache", "/etc/localtime"];
 
     internal const string InitSemRede = "exec \"$@\"";
@@ -81,6 +83,12 @@ internal static class MontagemDoBubblewrap
             foreach (var git in plano.DiretoriosGitComuns) a.AddRange(["--ro-bind", git, git]);
         }
         if (plano.CacheNuGet is not null) a.AddRange(["--ro-bind", plano.CacheNuGet, AmbienteDoSandbox.Home + "/.nuget/packages"]);
+        foreach (var montagem in plano.MontagensDoProjeto ?? [])
+        {
+            if (plano.Modo != ModoDoSandbox.Escrita || !CaminhosDoSandbox.DestinoSobABase(montagem.Destino))
+                throw new AgentProcessStartException("Ferramentas de projeto só na escrita e sob /base; sessão recusada.");
+            a.AddRange(["--ro-bind", montagem.Origem, montagem.Destino]);
+        }
         if (plano.DiretorioDoPostgreSql is not null)
             a.AddRange(["--ro-bind", plano.DiretorioDoPostgreSql, AmbienteDoSandbox.DiretorioDoPostgreSql]);
         if (plano.ComRede || plano.ComFerramentas)
