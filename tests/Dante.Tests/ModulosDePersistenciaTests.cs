@@ -34,12 +34,13 @@ public sealed class ModulosDePersistenciaTests
 
     public static TheoryData<string> Modulos => new(Nomes);
 
-    // Tabelas de negócio de cada módulo, em ordem ordinal: automacao ganhou as rotinas na #409 (AD-118).
+    // Tabelas de negócio de cada módulo, em ordem ordinal: automacao ganhou as rotinas na #409 (AD-118) e catalogo, as skills
+    // na #408 (AD-115).
     private static readonly Dictionary<string, string[]> TabelasDeNegocio = new()
     {
         ["automacao"] = ["ativacoes_de_rotina", "rotinas", "versoes_de_rotina"],
         ["conversas"] = [],
-        ["catalogo"] = [],
+        ["catalogo"] = ["ativacoes_de_skill", "skills", "versoes_de_skill"],
         ["comunicacao"] = []
     };
 

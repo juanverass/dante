@@ -1,6 +1,9 @@
+using Dante.Application;
 using Dante.Application.Catalogo;
+using Dante.Infrastructure.Catalogo;
 using Dante.Infrastructure.Data.Modulos;
 using Dante.Infrastructure.Data.Catalogo;
+using Dante.Infrastructure.Modulos.Catalogo;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Dante.Infrastructure.Composicao;
@@ -15,5 +18,12 @@ internal static class CatalogoServiceCollectionExtensions
         var opcoes = ModulosDePersistencia.Opcoes<CatalogoDbContext>(connectionString, CatalogoDbContext.Schema);
         services.AddScoped(_ => new CatalogoDbContext(opcoes));
         services.AddScoped<IUnitOfWorkDaCatalogo, UnitOfWorkDaCatalogo>();
+        // Catálogo de skills (AD-115).
+        services.AddScoped<ISkillRepository, SkillRepository>();
+        services.AddScoped<IVersaoDaSkillRepository, VersaoDaSkillRepository>();
+        services.AddScoped<IAtivacaoDeVersaoDaSkillRepository, AtivacaoDeVersaoDaSkillRepository>();
+        services.AddSingleton<ILeitorDeDiretorioDeSkill, LeitorDeDiretorioDeSkill>();
+        // Os casos de uso entram junto com as portas: sem banco ou com a orquestração desligada, nada do módulo é composto.
+        services.AddCasosDeUsoDeCatalogo();
     }
 }

@@ -200,6 +200,8 @@ public sealed class CrudBasicoAppServiceTests : IDisposable
                 typeof(Application.Execucoes.IContinuidadeDaExecucaoRepository), typeof(Application.Execucoes.ICheckpointDeContinuidadeRepository),
                 typeof(Application.Automacao.IRotinaRepository), typeof(Application.Automacao.IVersaoDaRotinaRepository),
                 typeof(Application.Automacao.IAtivacaoDeVersaoDaRotinaRepository),
+                typeof(Application.Catalogo.ISkillRepository), typeof(Application.Catalogo.IVersaoDaSkillRepository),
+                typeof(Application.Catalogo.IAtivacaoDeVersaoDaSkillRepository),
                 typeof(Application.Projetos.ProjetoAppService), typeof(ProjetoAppService) }.OrderBy(tipo => tipo.Name, StringComparer.Ordinal).ThenBy(tipo => tipo.Namespace, StringComparer.Ordinal),
             verificados.OrderBy(tipo => tipo.Name, StringComparer.Ordinal)
                 .ThenBy(tipo => tipo.Namespace, StringComparer.Ordinal));

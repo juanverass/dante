@@ -59,8 +59,9 @@ public sealed class ApplicationArchitectureTests
         // vereditos) + delegações (AD-70, #309) + 3 da coordenação (AD-75, #310: snapshot, revisões do plano e síntese)
         // + aprovações de ação (AD-72, #311) + 2 da continuidade por cota (#344: estado e checkpoints)
         // + 2 da esteira (AD-97, #369: autorizações prévias e Issues assumidas)
-        // + 3 das rotinas no módulo automacao (AD-118, #409: rotinas, versões e ativações).
-        Assert.Equal(36, repositories.Length);
+        // + 3 das rotinas no módulo automacao (AD-118, #409: rotinas, versões e ativações)
+        // + 3 das skills no módulo catalogo (AD-115, #408: skills, versões e ativações).
+        Assert.Equal(39, repositories.Length);
         Assert.All(repositories, adapter =>
         {
             var porta = Assert.Single(adapter.GetInterfaces(), i => i.Name == "I" + adapter.Name);
