@@ -286,8 +286,8 @@ public sealed partial class TelegramPollingService
         {
             await SendReplyAsync(chatId, $"Tarefa {codigo} enfileirada: {descricao}. {Aviso(plano)}",
                 cancellationToken);
-            filaDeTarefas.Liberar(numero, (controle, token) =>
-                RunTarefaAsync(codigo, plano, ambiente, userId, chatId, controle, token));
+            filaDeTarefas.Liberar(numero, (controle, limite, token) =>
+                RunTarefaAsync(codigo, plano, ambiente, userId, chatId, controle, limite, token));
             liberada = true;
         }
         finally
@@ -300,7 +300,7 @@ public sealed partial class TelegramPollingService
     // concessões da versão) roda um turno com o pedido fora de qualquer transação e é encerrada; o resultado é gravado
     // sob posse e só então entregue. Posse perdida ou encerramento cancelam o token: nada é gravado nem respondido.
     private async Task RunTarefaAsync(string codigo, PlanoDaTarefa plano, ResolvedRepositoryEnvironment? ambiente,
-        long userId, long chatId, ExecucaoSobPosse controle, CancellationToken cancellationToken)
+        long userId, long chatId, ExecucaoSobPosse controle, LimiteDaConta limite, CancellationToken cancellationToken)
     {
         await controle.IniciarAsync(cancellationToken);
         ResultadoDaEtapaDto resultado;
@@ -309,7 +309,8 @@ public sealed partial class TelegramPollingService
             resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: "Sessões de agente indisponíveis neste Worker.");
         else
         {
-            var observador = new ObservadorDaTarefa(sessions, userId);
+            // Limite do provider recebido em qualquer ponto da sessão fecha a conta na hora (#403).
+            var observador = new ObservadorDaTarefa(sessions, userId, limite);
             // Escrita (#307): só as worktrees prontas da execução, nunca o checkout principal.
             // Leitura com a concessão coordenacao (#309): a sessão delega pelo dante_coordenacao, sob esta posse.
             var iniciada = await sessions.StartAsync(SolicitacaoDaTarefa.Para(plano, userId, ambiente?.Values,
@@ -318,7 +319,10 @@ public sealed partial class TelegramPollingService
                 Observer = observador
             }, cancellationToken);
             if (!iniciada.Accepted || iniciada.Session is not { } sessao)
+            {
+                limite.Receber(iniciada.Error);
                 resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: iniciada.Error ?? "Sessão não iniciada.");
+            }
             else
             {
                 try
@@ -329,7 +333,10 @@ public sealed partial class TelegramPollingService
                     var envio = await sessions.SubmitReservedAsync(userId, sessao.Id, new AgentInput(plano.Pedido, []),
                         cancellationToken);
                     if (envio.Outcome == SubmitOutcome.Rejected)
+                    {
+                        limite.Receber(envio.Error);
                         resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: envio.Error);
+                    }
                     else
                     {
                         var (desfecho, erro) = await observador.Turno.WaitAsync(cancellationToken);

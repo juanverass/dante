@@ -19,11 +19,14 @@ namespace Dante.Worker.Execucoes;
 // existentes no repositório) e gravado na hora sob posse, com a sessão vinculada à etapa. Texto livre nunca é
 // resultado: sem entrega ao fim do turno, um lembrete; ainda sem, a delegação falha. A duração máxima corre a partir do
 // início gravado.
+// Conta do provider (#403, AD-133): depois das conferências e antes de gravar o início, a subordinada ocupa uma vaga da conta do
+// destinatário e confere a cota. A espera não consome a duração máxima: o processador devolve o trabalho sem contar tentativa.
 public sealed class ExecutorDeDelegacoesDaFila(
     IServiceScopeFactory escopos,
     Func<SessionRegistry> registroDeSessoes,
     ILogger<ExecutorDeDelegacoesDaFila> logger,
-    TimeProvider? relogio = null) : IExecutorDeEtapa
+    TimeProvider? relogio = null,
+    ControleDeContas? contas = null) : IExecutorDeEtapa
 {
     // A sessão da subordinada não herda o ambiente do Worker (token do Telegram, banco…), como no roteiro.
     private static readonly IReadOnlyDictionary<string, string> AmbienteMinimo = new Dictionary<string, string>();
@@ -63,6 +66,9 @@ public sealed class ExecutorDeDelegacoesDaFila(
             await RecusarAsync(alvo, controle, null, conferencia.Recusa ?? "Delegação recusada.", conferencia.Expirada);
             return;
         }
+        var driver = delegada.Versao.Configuracao.Driver;
+        using var vaga = contas is null ? null
+            : await contas.OcuparAsync(driver, escrita: false, conferirCota: true, cancellationToken);
         DateTimeOffset limite;
         try
         {
@@ -101,7 +107,9 @@ public sealed class ExecutorDeDelegacoesDaFila(
         JobExecutionContext contexto, EntregaPelaFerramenta entrega, CancellationToken cancellationToken)
     {
         var configuracao = delegada.Versao.Configuracao;
-        var observador = new ObservadorDoRoteiro(Sessoes, delegada.IdDoUsuarioNoCanal);
+        // Limite do provider fecha a conta assim que chega, também quando a entrega já foi gravada no turno (#403).
+        var limiteDaConta = new LimiteDaConta(contas, configuracao.Driver);
+        var observador = new ObservadorDoRoteiro(Sessoes, delegada.IdDoUsuarioNoCanal, limiteDaConta);
         // Só leitura: plan com teto plan, como a /tarefa de leitura; nada a delegação amplia. O dante_coordenacao vem no
         // perfil delegacao, com o escopo desta etapa: a única forma de entregar o resultado.
         var pedido = new SessionStartRequest(delegada.IdDoUsuarioNoCanal, configuracao.Driver, contexto, AmbienteMinimo,
@@ -116,6 +124,7 @@ public sealed class ExecutorDeDelegacoesDaFila(
         var iniciada = await Sessoes.StartAsync(pedido, cancellationToken);
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
         {
+            limiteDaConta.Receber(iniciada.Error);
             await RecusarAsync(alvo, controle, entrega, $"Sessão do destinatário não iniciada: {iniciada.Error ?? "recusada"}.",
                 false);
             return;
@@ -130,10 +139,11 @@ public sealed class ExecutorDeDelegacoesDaFila(
             await controle.VincularSessaoAsync(numero, cancellationToken);
             await controle.RegistrarProgressoAsync(MarcoDaDelegacao.SessaoAberta, cancellationToken);
             await controle.RegistrarProgressoAsync(MarcoDaDelegacao.TurnoEnviado, cancellationToken);
-            var (desfecho, erro) = await TurnoAsync(delegada, sessao.Id, observador, Prompt(delegada), cancellationToken);
+            var (desfecho, erro) = await TurnoAsync(delegada, sessao.Id, observador, limiteDaConta, Prompt(delegada),
+                cancellationToken);
             if (!controle.Concluida && desfecho == AgentTurnOutcome.Completed)
                 // Um lembrete; o resultado só vale pela ferramenta.
-                (desfecho, erro) = await TurnoAsync(delegada, sessao.Id, observador,
+                (desfecho, erro) = await TurnoAsync(delegada, sessao.Id, observador, limiteDaConta,
                     "O resultado não foi entregue. Chame agora a ferramenta entregar_resultado do dante_coordenacao com " +
                     $"o objeto do contrato {delegada.Delegacao.Contrato}; texto livre não é resultado.", cancellationToken);
             if (entrega.Desfecho is { } gravado)
@@ -153,12 +163,16 @@ public sealed class ExecutorDeDelegacoesDaFila(
     }
 
     private async Task<(AgentTurnOutcome Desfecho, string? Erro)> TurnoAsync(ExecucaoDelegadaDto delegada, string sessao,
-        ObservadorDoRoteiro observador, string texto, CancellationToken cancellationToken)
+        ObservadorDoRoteiro observador, LimiteDaConta limite, string texto, CancellationToken cancellationToken)
     {
         observador.ProximoTurno();
         var envio = await Sessoes.SubmitReservedAsync(delegada.IdDoUsuarioNoCanal, sessao, new AgentInput(texto, []),
             cancellationToken);
-        if (envio.Outcome == SubmitOutcome.Rejected) return (AgentTurnOutcome.Failed, envio.Error);
+        if (envio.Outcome == SubmitOutcome.Rejected)
+        {
+            limite.Receber(envio.Error);
+            return (AgentTurnOutcome.Failed, envio.Error);
+        }
         return await observador.Turno.WaitAsync(cancellationToken);
     }
 

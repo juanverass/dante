@@ -28,7 +28,8 @@ public sealed record SituacaoDaContaDto(AgentKind Conta, int SessoesAtivas, int 
 // execuções, de todos os projetos, disputam as mesmas vagas e a mesma cota:
 // * vaga: no máximo SessoesSimultaneas passos por conta, contados em memória (um Worker por banco, AD-72);
 // * cota: no limiar ou sem leitura confiável, o passo não começa e volta à fila até o reset (ou a reconsulta);
-// * limite real do provider: satura a conta para todas as execuções, não só para a que o recebeu;
+// * limite real do provider: satura a conta para todas as execuções, não só para a que o recebeu, desde o instante em que é
+//   recebido (#403, AD-133);
 // * credencial: sem validade para uma sessão, o host renova o login antes de despachar (AD-141), uma renovação por conta
 //   de cada vez e só sem escrita ativa da conta (a troca revoga o access token que as sessões em andamento usam); enquanto
 //   não renova, o passo espera em vez de falhar a execução.
@@ -57,12 +58,15 @@ public sealed class ControleDeContas(
     private readonly object gate = new();
     private readonly Dictionary<AgentKind, int> ativas = [];
     private readonly Dictionary<AgentKind, DateTimeOffset> saturadas = [];
+    // Limites recebidos cujo reset ainda está sendo lido: a conta fica fechada até a leitura terminar.
+    private readonly Dictionary<AgentKind, int> limitesPendentes = [];
     private readonly Dictionary<AgentKind, SemaphoreSlim> renovacoes = [];
     private readonly Dictionary<AgentKind, DateTimeOffset> renovacaoFalhouAte = [];
     // Escritas em andamento: cada uma tem só a cópia do access token do host no sandbox, sem como renovar.
     private readonly Dictionary<AgentKind, int> escritas = [];
 
-    // Ocupa uma vaga até o descarte. conferirCota: falso quando a continuidade da execução lê a cota e decide por ela.
+    // Ocupa uma vaga até o descarte. conferirCota: falso quando a continuidade da execução lê a cota e decide por ela. O limite
+    // real do provider (saturação registrada ou leitura do reset pendente) recusa sempre, decida quem decidir a cota (#403).
     public async Task<IDisposable> OcuparAsync(AgentKind conta, bool escrita, bool conferirCota,
         CancellationToken cancellationToken)
     {
@@ -78,9 +82,12 @@ public sealed class ControleDeContas(
         var vaga = new Vaga(this, conta);
         try
         {
+            ConferirSaturacao(conta);
             if (conferirCota) await ConferirCotaAsync(conta, limites, cancellationToken);
             // Só a escrita recebe credencial do host (sandbox de SO, AD-78).
             if (escrita) await ReservarEscritaAsync(conta, vaga, cancellationToken);
+            // Um limite recebido durante a leitura da cota ou a renovação também vale para esta admissão (#403).
+            ConferirSaturacao(conta);
             return vaga;
         }
         catch
@@ -90,20 +97,46 @@ public sealed class ControleDeContas(
         }
     }
 
+    // Até quando o limite real do provider fecha a conta (saturação registrada ou leitura do reset pendente); nulo com a conta
+    // aberta. Quem já tem a vaga confere aqui antes de abrir outra sessão no mesmo passo (#403, AD-133).
+    public DateTimeOffset? LimiteDoProviderAte(AgentKind conta)
+    {
+        lock (gate) return SaturadaAte(conta);
+    }
+
     // Motivo para não abrir agora outra sessão de escrita numa vaga já ocupada; nulo quando a credencial serve. Não renova: a própria
     // vaga conta como escrita em andamento.
     public string? CredencialInsuficiente(AgentKind conta) => credencial?.Conferir(conta)?.Motivo;
 
     // Erro real de limite devolvido pelo provider: vale mais que a leitura. Devolve até quando a conta fica parada.
-    public async Task<DateTimeOffset> RegistrarLimiteAsync(AgentKind conta, CancellationToken cancellationToken)
+    // A conta para de admitir já na chamada, antes de qualquer espera (#403, AD-133): quem recebe o limite chama aqui antes de
+    // ler o reset, fechar a sessão, gravar o resultado ou avisar o dono. Enquanto a leitura do reset não termina, a conta segue
+    // fechada; um limite seguinte nunca encurta um prazo ainda válido. Não lança: leitura que falha ou é cancelada fecha a conta
+    // pela espera sem reset, então pode rodar sem ninguém esperar por ela.
+    public Task<DateTimeOffset> RegistrarLimiteAsync(AgentKind conta, CancellationToken cancellationToken)
     {
-        (cotas as LeitorDeCotaCompartilhado)?.Esquecer(conta);
-        var leitura = await LerAsync(conta, cancellationToken);
-        var agora = relogio.GetUtcNow();
-        var ate = leitura is { Situacao: SituacaoDaCota.Saturada, LiberaEm: { } libera } && libera > agora ? libera
-            : agora + EsperaSemReset;
+        lock (gate) limitesPendentes[conta] = limitesPendentes.GetValueOrDefault(conta) + 1;
+        return LerResetAsync(conta, cancellationToken);
+    }
+
+    private async Task<DateTimeOffset> LerResetAsync(AgentKind conta, CancellationToken cancellationToken)
+    {
+        DateTimeOffset ate;
+        try
+        {
+            (cotas as LeitorDeCotaCompartilhado)?.Esquecer(conta);
+            var leitura = await LerAsync(conta, cancellationToken);
+            var agora = relogio.GetUtcNow();
+            ate = leitura is { Situacao: SituacaoDaCota.Saturada, LiberaEm: { } libera } && libera > agora ? libera
+                : agora + EsperaSemReset;
+        }
+        catch (Exception)
+        {
+            ate = relogio.GetUtcNow() + EsperaSemReset;
+        }
         lock (gate)
         {
+            limitesPendentes[conta]--;
             if (!saturadas.TryGetValue(conta, out var anterior) || anterior < ate) saturadas[conta] = ate;
             return saturadas[conta];
         }
@@ -118,10 +151,6 @@ public sealed class ControleDeContas(
 
     private async Task ConferirCotaAsync(AgentKind conta, OpcoesDaConta limites, CancellationToken cancellationToken)
     {
-        DateTimeOffset? saturada;
-        lock (gate) saturada = SaturadaAte(conta);
-        if (saturada is { } ate)
-            throw new ContaIndisponivelException($"a conta {conta} atingiu o limite do provider", Limitada(ate));
         var leitura = await LerAsync(conta, cancellationToken);
         if (leitura.Situacao == SituacaoDaCota.Disponivel) return;
         throw new ContaIndisponivelException($"conta {conta}: {leitura.Motivo}", leitura.Situacao == SituacaoDaCota.Saturada
@@ -201,11 +230,32 @@ public sealed class ControleDeContas(
             new($"{AguardandoRenovacao}: {motivo}", disponivelEm);
     }
 
+    // Última conferência antes de o passo iniciar a etapa e abrir a primeira sessão, com a vaga já ocupada: entre a admissão e a
+    // abertura cabem esperas (a leitura de cota da continuidade, o preparo da revisão), e um limite recebido nelas por outra
+    // execução vale para esta também (#403, AD-133). Fechada (saturação registrada ou leitura do reset pendente),
+    // ContaIndisponivelException: o processador devolve o trabalho à fila sem contar tentativa, com o motivo.
+    public void ExigirContaAberta(AgentKind conta) => ConferirSaturacao(conta);
+
+    private void ConferirSaturacao(AgentKind conta)
+    {
+        DateTimeOffset? saturada;
+        lock (gate) saturada = SaturadaAte(conta);
+        if (saturada is { } ate)
+            throw new ContaIndisponivelException($"a conta {conta} atingiu o limite do provider", Limitada(ate));
+    }
+
     private Task<LeituraDeCota> LerAsync(AgentKind conta, CancellationToken cancellationToken) =>
         LeituraDeCotaDoAgente.LerAsync(cotas, conta, opcoes[conta].LimiarPercentual, relogio.GetUtcNow, cancellationToken);
 
-    private DateTimeOffset? SaturadaAte(AgentKind conta) =>
-        saturadas.TryGetValue(conta, out var ate) && ate > relogio.GetUtcNow() ? ate : null;
+    // Com o reset ainda em leitura, a conta está fechada: o prazo conhecido, ou uma reconsulta curta enquanto não há prazo.
+    private DateTimeOffset? SaturadaAte(AgentKind conta)
+    {
+        var agora = relogio.GetUtcNow();
+        DateTimeOffset? valida = saturadas.TryGetValue(conta, out var ate) && ate > agora ? ate : null;
+        if (limitesPendentes.GetValueOrDefault(conta) == 0) return valida;
+        var curta = agora + EsperaPorVaga;
+        return valida is { } prazo && prazo > curta ? prazo : curta;
+    }
 
     private DateTimeOffset Limitada(DateTimeOffset ate)
     {
