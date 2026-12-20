@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using Dante.Infrastructure.AcessoWeb;
 using Dante.WebApi.CliRemota;
+using Dante.WebApi.EventosWeb;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -18,6 +19,8 @@ namespace Dante.WebApi.AcessoWeb;
 //   DELETE sessao           sai (revoga a sessão atual)
 //   GET    sessoes          as sessões ativas
 //   DELETE sessoes/{id}     revoga uma sessão
+//   GET    eventos          eventos em tempo real do dono em text/event-stream, com retomada por Last-Event-ID (#418,
+//                            AD-138; TransmissaoDeEventosWeb)
 // Ordem de cada requisição a esses endpoints, num ramo próprio escolhido pelo endpoint que o roteamento selecionou:
 // 1. limite por origem antes de autenticar (o LimiteDeTentativasDaCliRemota da AD-88, numa instância própria): esgotado,
 //    429 sem ler cookie, corpo, arquivo nem log por tentativa. Só uma sessão ou um código aceito devolve a tentativa;
@@ -64,6 +67,11 @@ public static class ConfiguracaoDoAcessoWeb
             opcoes.Cookie.SameSite = SameSiteMode.Strict;
             opcoes.Cookie.SecurePolicy = CookieSecurePolicy.Always;
         });
+        // Eventos em tempo real (#418, AD-138): o dono da web vem do vínculo do host; vínculo inválido ou mais de uma
+        // identidade web também impedem a partida. O leitor do banco só roda enquanto houver conexão.
+        services.AddSingleton(DonoDaWeb.DaConfiguracao(configuracao));
+        services.TryAddSingleton(new OpcoesDosEventosWeb());
+        services.AddSingleton<DistribuidorDeEventosWeb>();
         services.AddSingleton<AcessoWebComposto>();
         return services;
     }
@@ -87,6 +95,8 @@ public static class ConfiguracaoDoAcessoWeb
             .WithName("SessoesDoDono").WithSummary("Sessões ativas do dono.");
         grupo.MapDelete("/sessoes/{id}", Revogar).WithMetadata(EndpointDoAcessoWeb.ComSessao)
             .WithName("RevogacaoDeSessao").WithSummary("Revoga uma sessão do dono.");
+        grupo.MapGet(TransmissaoDeEventosWeb.Caminho, Eventos).WithMetadata(EndpointDoAcessoWeb.ComSessao)
+            .WithName("EventosDoDono").WithSummary("Eventos em tempo real do dono (SSE), com retomada por Last-Event-ID.");
         return app;
     }
 
@@ -186,6 +196,11 @@ public static class ConfiguracaoDoAcessoWeb
         }
         await proximo(contexto);
     }
+
+    private static Task Eventos(HttpContext contexto, DistribuidorDeEventosWeb distribuidor, CofreDoAcessoWeb cofre,
+        OpcoesDosEventosWeb opcoes, IHostApplicationLifetime ciclo) =>
+        TransmissaoDeEventosWeb.TransmitirAsync(contexto, SessaoDe(contexto.User)!, distribuidor, cofre, opcoes,
+            Auditoria(contexto), ciclo.ApplicationStopping);
 
     private static IResult Antiforgery(HttpContext contexto, IAntiforgery antiforgery) =>
         Results.Json(new TokenAntiforgeryDto(antiforgery.GetAndStoreTokens(contexto).RequestToken!));

@@ -14,7 +14,8 @@ public sealed class EventosAoVivoAppService(
     IEventoDeOrquestracaoRepository eventos,
     IExecucaoRepository execucoes,
     IEtapaDaExecucaoRepository etapas,
-    TimeProvider? relogio = null) : IEventosAoVivoAppService
+    TimeProvider? relogio = null,
+    IIssueDaEsteiraRepository? issuesDaEsteira = null) : IEventosAoVivoAppService
 {
     public const int TamanhoDoLote = 32;
     // Quanto o início espera a prova. Gravações seguram a trava só até o commit, então ela costuma vir na primeira tentativa.
@@ -86,18 +87,26 @@ public sealed class EventosAoVivoAppService(
         if (donas.Count == 0) return [];
         var numeros = (await etapas.ConsultarDasExecucoesAsync(donas.Keys.ToArray(), cancellationToken))
             .ToDictionary(e => e.Id, e => e.Numero);
+        // Demanda (#418): a Issue que a esteira assumiu com a execução raiz; a delegada herda a da raiz.
+        var demandas = new Dictionary<Guid, int?>();
+        foreach (var raiz in donas.Values.Select(e => e.IdExecucaoRaiz).Distinct())
+            demandas[raiz] = issuesDaEsteira is null ? null
+                : (await issuesDaEsteira.ObterDaExecucaoAsync(raiz, cancellationToken))?.Issue;
         return seguros.Where(e => e.IdExecucao is { } id && donas.ContainsKey(id)).Select(e =>
         {
             var (de, para, motivo) = Publicos(e.Tipo, e.Dados);
+            var execucao = donas[e.IdExecucao!.Value];
             return new EventoAoVivoDto
             {
                 Sequencia = e.Sequencia,
                 Tipo = e.Tipo,
-                Execucao = donas[e.IdExecucao!.Value].Codigo,
+                Execucao = execucao.Codigo,
                 Etapa = e.IdEtapa is { } idEtapa && numeros.TryGetValue(idEtapa, out var numero) ? numero : null,
                 De = de,
                 Para = para,
                 Motivo = motivo,
+                Projeto = AcompanhamentoDeExecucoesAppService.Contexto(execucao.Contexto).Alias,
+                Demanda = demandas[execucao.IdExecucaoRaiz],
                 OcorridoEm = e.OcorridoEm
             };
         }).ToArray();
