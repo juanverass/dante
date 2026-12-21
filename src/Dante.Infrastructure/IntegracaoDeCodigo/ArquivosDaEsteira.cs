@@ -16,7 +16,7 @@ internal sealed class ArquivosDaEsteira(string diretorio, RepositoryRegistry cad
         var pasta = new DirectoryInfo(Path.GetFullPath(diretorio));
         if (!pasta.Exists) return null;
         if (pasta.LinkTarget is not null) throw new InvalidDataException("O diretório das políticas da esteira é um link.");
-        if (DentroDeRepositorio(pasta))
+        if (DentroDeRepositorio(pasta, cadastro))
             throw new InvalidDataException("O diretório das políticas da esteira está dentro de um repositório Git; mova-o para fora.");
         var arquivo = new FileInfo(Path.Combine(pasta.FullName, alias[1..] + sufixo));
         if (arquivo.LinkTarget is not null) throw new InvalidDataException($"O arquivo da esteira de {alias} é um link.");
@@ -35,8 +35,9 @@ internal sealed class ArquivosDaEsteira(string diretorio, RepositoryRegistry cad
         }
     }
 
-    // Dentro (ou igual) do path de um repositório cadastrado, ou com um .git em algum ancestral.
-    private bool DentroDeRepositorio(DirectoryInfo pasta)
+    // Dentro (ou igual) do path de um repositório cadastrado, ou com um .git em algum ancestral. Também usada pelo catálogo
+    // de conectores (#404).
+    internal static bool DentroDeRepositorio(DirectoryInfo pasta, RepositoryRegistry cadastro)
     {
         var caminho = Path.TrimEndingDirectorySeparator(pasta.FullName) + Path.DirectorySeparatorChar;
         if (cadastro.List().Any(r => caminho.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(r.Path))

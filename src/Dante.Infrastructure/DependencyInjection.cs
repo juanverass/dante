@@ -40,6 +40,7 @@ public static class DependencyInjection
         services.AddPlanilhas(configuration);
         services.AddIntegracaoDeCi(configuration);
         services.AddIntegracaoDeCodigo(configuration);
+        services.AddConectores(configuration);
         return services;
     }
 

@@ -124,6 +124,11 @@ internal static partial class PoliticaDeAmbienteDosAgentes
         return null;
     }
 
+    // Conferência por valor fora dos bindings (credencial de conector MCP, #404): true quando o valor carrega uma
+    // credencial reservada do Worker presente no host, mesmo guardada sob um nome permitido.
+    internal static bool CarregaSegredoReservado(string valor, IReadOnlyDictionary<string, string?>? host = null) =>
+        Contem(valor, SegredosReservados(host ?? DoProcesso()));
+
     internal static IReadOnlyDictionary<string, string?> DoProcesso()
     {
         var host = new Dictionary<string, string?>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
