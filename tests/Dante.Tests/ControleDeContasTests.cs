@@ -87,6 +87,34 @@ public sealed class ControleDeContasTests
         using (await contas.OcuparAsync(AgentKind.Codex, false, true, default)) { }
     }
 
+    // #494 (AD-158): a espera pelo limite do provider diz a cota e o reset lido, no próprio Worker que recebeu o limite, sem
+    // depender de reinício. Enquanto o reset é lido, o motivo diz isso; sem reset lido, diz que não foi lido.
+    [Fact]
+    public async Task EsperaPeloLimiteMostraACotaEOResetLido()
+    {
+        var contas = Contas(claude: 4);
+        var portao = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cotas.Portao = portao;
+        cotas.Sessao[AgentKind.Claude] = 100;
+        var registro = contas.RegistrarLimiteAsync(AgentKind.Claude, default);
+        Assert.Contains("leitura do reset em andamento", (await Recusa(contas, AgentKind.Claude)).Message);
+        portao.SetResult();
+        await registro;
+        cotas.Portao = null;
+
+        var espera = await Recusa(contas, AgentKind.Claude);
+        Assert.Equal("a conta Claude atingiu o limite do provider: cota 100% em sessão (limiar 95%), reset em 2026-12-17 14:00:00Z",
+            espera.Message);
+        // A exigência antes de abrir a sessão mostra o mesmo motivo.
+        Assert.Equal(espera.Message, Assert.Throws<ContaIndisponivelException>(() => contas.ExigirContaAberta(AgentKind.Claude)).Message);
+
+        // Sem leitura da cota, a espera diz que o reset não foi lido.
+        cotas.Sessao[AgentKind.Codex] = null;
+        await contas.RegistrarLimiteAsync(AgentKind.Codex, default);
+        Assert.Contains("atingiu o limite do provider: reset não lido",
+            Assert.Throws<ContaIndisponivelException>(() => contas.ExigirContaAberta(AgentKind.Codex)).Message);
+    }
+
     [Fact]
     public async Task LimiteFechaAContaNaHoraEEnquantoOResetEstaSendoLido()
     {

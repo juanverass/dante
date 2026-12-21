@@ -58,6 +58,8 @@ public sealed class ControleDeContas(
     private readonly object gate = new();
     private readonly Dictionary<AgentKind, int> ativas = [];
     private readonly Dictionary<AgentKind, DateTimeOffset> saturadas = [];
+    // A cota e o reset lidos para o prazo em vigor de cada conta saturada: é o motivo visível da espera (#494, AD-158).
+    private readonly Dictionary<AgentKind, string> motivosDaSaturacao = [];
     // Limites recebidos cujo reset ainda está sendo lido: a conta fica fechada até a leitura terminar.
     private readonly Dictionary<AgentKind, int> limitesPendentes = [];
     private readonly Dictionary<AgentKind, SemaphoreSlim> renovacoes = [];
@@ -122,22 +124,36 @@ public sealed class ControleDeContas(
     private async Task<DateTimeOffset> LerResetAsync(AgentKind conta, CancellationToken cancellationToken)
     {
         DateTimeOffset ate;
+        string motivo;
         try
         {
             (cotas as LeitorDeCotaCompartilhado)?.Esquecer(conta);
             var leitura = await LerAsync(conta, cancellationToken);
             var agora = relogio.GetUtcNow();
-            ate = leitura is { Situacao: SituacaoDaCota.Saturada, LiberaEm: { } libera } && libera > agora ? libera
-                : agora + EsperaSemReset;
+            if (leitura is { Situacao: SituacaoDaCota.Saturada, LiberaEm: { } libera } && libera > agora)
+            {
+                ate = libera;
+                motivo = $"cota {leitura.Motivo}, reset em {libera:u}";
+            }
+            else
+            {
+                ate = agora + EsperaSemReset;
+                motivo = $"reset não lido ({leitura.Motivo}), nova conferência em {ate:u}";
+            }
         }
         catch (Exception)
         {
             ate = relogio.GetUtcNow() + EsperaSemReset;
+            motivo = $"reset não lido (a leitura da cota falhou), nova conferência em {ate:u}";
         }
         lock (gate)
         {
             limitesPendentes[conta]--;
-            if (!saturadas.TryGetValue(conta, out var anterior) || anterior < ate) saturadas[conta] = ate;
+            if (!saturadas.TryGetValue(conta, out var anterior) || anterior < ate)
+            {
+                saturadas[conta] = ate;
+                motivosDaSaturacao[conta] = motivo;
+            }
             return saturadas[conta];
         }
     }
@@ -236,12 +252,23 @@ public sealed class ControleDeContas(
     // ContaIndisponivelException: o processador devolve o trabalho à fila sem contar tentativa, com o motivo.
     public void ExigirContaAberta(AgentKind conta) => ConferirSaturacao(conta);
 
+    // O motivo traz a cota e o reset lidos (#494, AD-158), já no Worker que recebeu o limite: depois de um reinício, quem diz a cota
+    // é a admissão por cota, com a leitura nova.
     private void ConferirSaturacao(AgentKind conta)
     {
         DateTimeOffset? saturada;
-        lock (gate) saturada = SaturadaAte(conta);
+        string? detalhe;
+        lock (gate)
+        {
+            saturada = SaturadaAte(conta);
+            // O prazo lido ainda vale: a cota dele. Só com a primeira leitura pendente o reset ainda não é conhecido.
+            detalhe = saturadas.TryGetValue(conta, out var lido) && lido > relogio.GetUtcNow()
+                ? motivosDaSaturacao.GetValueOrDefault(conta)
+                : limitesPendentes.GetValueOrDefault(conta) > 0 ? "leitura do reset em andamento" : null;
+        }
         if (saturada is { } ate)
-            throw new ContaIndisponivelException($"a conta {conta} atingiu o limite do provider", Limitada(ate));
+            throw new ContaIndisponivelException(
+                $"a conta {conta} atingiu o limite do provider{(detalhe is null ? "" : $": {detalhe}")}", Limitada(ate));
     }
 
     private Task<LeituraDeCota> LerAsync(AgentKind conta, CancellationToken cancellationToken) =>

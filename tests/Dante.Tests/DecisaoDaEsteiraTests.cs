@@ -227,6 +227,21 @@ public sealed class DecisaoDaEsteiraTests
     [InlineData(null, false)]
     public void SoFimDeSessaoConhecidoEhRecuperavel(string? erro, bool esperado) => Assert.Equal(esperado, FimDeSessaoRecuperavel.Parece(erro));
 
+    // #494 (AD-158): a escrita que falhou pelo limite real do provider (inclusive o de 5 horas e o semanal do Claude, já gravados
+    // antes do reconhecimento) é recuperável como o fim de sessão; texto desconhecido ou parecido com limite, não.
+    [Theory]
+    [InlineData("You've hit your 5-hour limit · resets 2:30am (America/Sao_Paulo)", true)]
+    [InlineData("You've hit your weekly limit · resets Dec 24, 9am (America/Sao_Paulo)", true)]
+    [InlineData("You've hit your usage limit · resets 2:30am (America/Sao_Paulo)", true)]
+    [InlineData("O processo do Claude encerrou inesperadamente (código 143).", true)]
+    [InlineData("You've hit your usage limitations in the build", false)]
+    [InlineData("You've hit your weekly limitations in the build", false)]
+    [InlineData("You've hit your 10 limit on exports", false)]
+    [InlineData("erro que ninguém conhece", false)]
+    [InlineData(null, false)]
+    public void EscritaQueFalhouPeloLimiteDoProviderEhRecuperavel(string? erro, bool esperado) =>
+        Assert.Equal(esperado, RoteirosAppService.FalhaDeEscritaRecuperavel(erro));
+
     private static (TipoDePassoDaEsteira, string?) Passo(FatosDaEsteira fatos) =>
         DecisaoDaEsteira.Decidir(fatos) is var passo ? (passo.Tipo, passo.Acao?.Nome) : default;
 
