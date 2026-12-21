@@ -14,6 +14,7 @@ public interface IDemandaRepository : IRepository<Demanda>
     Task<Demanda?> ObterPorNumeroAsync(long numero, CancellationToken cancellationToken = default);
     // Lido sem rastrear: depois de uma corrida perdida, a demanda vencedora não se mistura com a recusada.
     Task<Demanda?> ObterPorChaveDeDeduplicacaoAsync(Guid idProjeto, string chave, CancellationToken cancellationToken = default);
+    // As listas são retratos de leitura, sem rastreamento: não se atualizam e não desanexam o que o escopo já leu.
     Task<IReadOnlyList<Demanda>> ListarDoDonoAsync(string canal, long idDoDono, Guid? idProjeto, EstadoDaDemanda? estado,
         CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Demanda>> ListarPorIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default);

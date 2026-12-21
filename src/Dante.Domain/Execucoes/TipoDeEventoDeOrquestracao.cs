@@ -64,5 +64,14 @@ public enum TipoDeEventoDeOrquestracao
     // Recuperação pela esteira sob autorização prévia (#450, AD-142); a etapa é a que continua o trabalho. Dados: autorização, rodada,
     // contagem, limite e causa, nunca texto do agente.
     RodadaAdicionalConcedida,
-    EscritaRetomada
+    EscritaRetomada,
+    // Entrega de uma demanda (#406, AD-108), gravada com a conclusão da etapa sob posse, uma por execução. Dados: código da
+    // demanda, hash do resultado, hash do documento, quantidade de partes e se todos os critérios foram atendidos. O
+    // documento (resultado do agente e conclusão por critério de aceite) vai nos eventos TrechoDoResultadoDaDemanda da
+    // mesma transação. É a única exceção à regra de que texto de resposta não vira evento: o resultado é o produto da
+    // demanda e não tem outra tabela (sem migration). Texto que pareça credencial nunca entra.
+    ResultadoDaDemandaRegistrado,
+    // Uma parte do documento do ResultadoDaDemandaRegistrado (#406, AD-108), para caber no limite dos dados do evento.
+    // Dados: hash do documento, número da parte e o trecho.
+    TrechoDoResultadoDaDemanda
 }

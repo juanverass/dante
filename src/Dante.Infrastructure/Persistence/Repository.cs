@@ -37,6 +37,10 @@ public class Repository<TEntity> : IRepository<TEntity>
         return DbSet;
     }
 
+    // Lista de leitura: a linha atual do banco, sem rastrear e sem tirar do rastreamento o que o escopo já carregou. Uma
+    // entidade lida antes para ser alterada continua anexada e grava com o seu token; os itens da lista não se gravam.
+    protected IQueryable<TEntity> Listagem() => DbSet.AsNoTracking();
+
     public virtual async Task AdicionarAsync(TEntity entidade, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entidade);

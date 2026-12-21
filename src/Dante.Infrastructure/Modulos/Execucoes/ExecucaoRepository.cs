@@ -48,6 +48,11 @@ public sealed class ExecucaoRepository(OrquestracaoDbContext context) : Reposito
         return [.. ativas.Concat(encerradas).OrderByDescending(x => x.CriadaEm).ThenByDescending(x => x.Numero)];
     }
 
+    public async Task<IReadOnlyList<Execucao>> ListarDaDemandaAsync(Guid idDemanda,
+        CancellationToken cancellationToken = default) =>
+        await DbSet.AsNoTracking().Where(x => x.IdDemanda == idDemanda && x.IdExecucaoPai == null)
+            .OrderBy(x => x.CriadaEm).ThenBy(x => x.Numero).ToListAsync(cancellationToken);
+
     private static readonly EstadoDaExecucao[] Terminais =
         [EstadoDaExecucao.Concluida, EstadoDaExecucao.Falhou, EstadoDaExecucao.Cancelada];
 }
