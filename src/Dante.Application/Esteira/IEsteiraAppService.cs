@@ -10,6 +10,8 @@ public sealed record EscolhaDaEsteiraDto(string Motivo, int? Issue = null, Resol
 {
     // Vez da Issue sob a autorização; passa de 1 só na operação permanente.
     public int Tentativa { get; init; } = 1;
+    // Posição da Issue nova na política (a mesma da OrdemDaEsteira), que segue com a execução para a fila (#500, AD-166).
+    public int? Prioridade { get; init; }
     // A autorização deixou de valer entre a listagem e a escolha (troca ou pausa): nada a dizer sobre o projeto, que já é de outra.
     public bool ForaDeVigor { get; init; }
 }

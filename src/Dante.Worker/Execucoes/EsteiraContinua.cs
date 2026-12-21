@@ -179,7 +179,7 @@ public sealed class EsteiraContinua(
         if (escolha.Reaberta) proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
         else if (escolha is { Issue: { } issue, Grupo: { } grupo, Objetivo: { } objetivo })
         {
-            motivo = $"{motivo}: {await CriarAsync(id, alias, dono, issue, escolha.Tentativa, grupo, objetivo, cancellationToken)}";
+            motivo = $"{motivo}: {await CriarAsync(id, alias, dono, issue, escolha.Tentativa, escolha.Prioridade, grupo, objetivo, cancellationToken)}";
             // Criada ou recusada, a próxima Issue espera uma volta: a vaga e a cota já mudaram.
             proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
         }
@@ -189,7 +189,7 @@ public sealed class EsteiraContinua(
     }
 
     private async Task<string> CriarAsync(Guid idAutorizacao, string alias, ProprietarioDaExecucao dono, int issue, int tentativa,
-        Dante.Application.Grupos.ResolucaoDeGrupoDto grupo, string objetivo, CancellationToken cancellationToken)
+        int? prioridade, Dante.Application.Grupos.ResolucaoDeGrupoDto grupo, string objetivo, CancellationToken cancellationToken)
     {
         var contexto = await EmEscopoAsync(s => Task.FromResult(new AgentContextResolver(s.GetRequiredService<IWorkspaceGeral>(),
             s.GetRequiredService<ICatalogoDeRepositorios>()).ResolveContext(dono.IdDoUsuario, AgentKind.Codex, alias)));
@@ -197,7 +197,7 @@ public sealed class EsteiraContinua(
         // Uma chave por autorização, Issue e vez dela: se o processo cair entre criar e ver o resultado, a volta seguinte acha a mesma execução.
         var criada = await executor.CriarAsync(grupo, objetivo, contexto.Context, dono,
             ChaveDoRoteiroComClaim.De(dono, alias, issue, idAutorizacao, tentativa), jobs.LastNumber, aguardarClaim: true, cancellationToken,
-            new OrigemNaEsteira(idAutorizacao, issue, tentativa));
+            new OrigemNaEsteira(idAutorizacao, issue, tentativa, prioridade));
         return criada.Codigo is { } codigo ? $"Issue #{issue} assumida em {codigo} com {grupo.Nome}"
             : $"Issue #{issue} não assumida: {criada.Recusa}";
     }

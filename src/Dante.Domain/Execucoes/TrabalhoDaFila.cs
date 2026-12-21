@@ -85,6 +85,16 @@ public sealed class TrabalhoDaFila : EntidadeBase
             System.Text.Json.JsonSerializer.Serialize(dados), prioridade, disponivelEm);
     }
 
+    // A prioridade da Issue da execução, lida do ledger quando o trabalho entra na fila (#500, AD-166): com a distribuição justa
+    // desligada, a ordem de sempre (prioridade, disponivel_em, criado_em) também respeita a Issue. Só antes da primeira reivindicação.
+    public void AdotarPrioridadeDaIssue(int prioridade)
+    {
+        if (prioridade < 0) throw new ArgumentOutOfRangeException(nameof(prioridade), "Prioridade da Issue inválida.");
+        if (Estado != EstadoDoTrabalho.Pendente || Geracao != 0)
+            throw new InvalidOperationException("A prioridade só muda antes da primeira reivindicação.");
+        Prioridade = prioridade;
+    }
+
     // Backoff exponencial de erro transitório do D.A.N.T.E.: base, 2×base, 4×base… até o teto.
     public static TimeSpan Backoff(int tentativas, TimeSpan basico, TimeSpan teto)
     {

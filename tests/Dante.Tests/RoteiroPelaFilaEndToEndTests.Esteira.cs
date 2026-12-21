@@ -63,6 +63,15 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).All(i => i.Estado == EstadoDaIssueDaEsteira.Entregue));
 
         Assert.Equal(["status:review"], e.GitHub.Issues[9].Labels.Where(l => l.StartsWith("status:")));
+        // #500 (AD-166): a posição da Issue na política (alta: 0, media: 1) fica no evento de criação da execução e em todo passo dela.
+        Assert.Equal(2L, await Escalar(banco, "SELECT count(*) FROM orquestracao.eventos ev JOIN orquestracao.issues_da_esteira i " +
+            $"ON i.id_execucao = ev.id_execucao WHERE ev.tipo = {(int)TipoDeEventoDeOrquestracao.ExecucaoCriada} " +
+            $"AND ev.dados ->> '{PrioridadeDaIssue.Chave}' = CASE i.issue WHEN 9 THEN '0' ELSE '1' END"));
+        Assert.True(await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila t JOIN orquestracao.issues_da_esteira i " +
+            $"ON i.id_execucao = t.id_execucao WHERE t.tipo = {(int)TipoDeTrabalho.AvancarExecucao}") > 2);
+        Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila t JOIN orquestracao.issues_da_esteira i " +
+            $"ON i.id_execucao = t.id_execucao WHERE t.tipo = {(int)TipoDeTrabalho.AvancarExecucao} " +
+            "AND t.prioridade <> CASE i.issue WHEN 9 THEN 0 ELSE 1 END"));
         // Toda mutação passou pelo gateway, aprovada pela autorização, e nenhuma é merge.
         Assert.Equal(10L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE " +
             $"estado = {(int)EstadoDaAprovacaoDeAcao.Executada} AND id_autorizacao_previa = '{autorizacao}'"));
