@@ -9,6 +9,9 @@ public interface IAprovacaoDeAcaoRepository : IRepository<AprovacaoDeAcao>
 {
     Task<IReadOnlyList<AprovacaoDeAcao>> ListarDaExecucaoAsync(Guid idExecucao, CancellationToken cancellationToken = default);
 
+    // Aprovadas por uma autorização prévia e ainda não iniciadas (#419, AD-112): o que pausar ou revogar cancela.
+    Task<IReadOnlyList<AprovacaoDeAcao>> ListarAprovadasPelaAutorizacaoAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
+
     // Pedidos pendentes ou aprovados e ainda não executados do dono, mais antigos primeiro. Com identidades ligadas
     // (#402), os de qualquer uma delas.
     Task<IReadOnlyList<AprovacaoDeAcao>> ListarEmAbertoDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,

@@ -59,10 +59,16 @@ public enum DesfechoDaDecisaoDeAcao
     // Já decidida, expirada ou cancelada antes: a decisão não muda.
     JaDecidida,
     // Inexistente ou de outro dono (indistinguíveis).
-    NaoEncontrada
+    NaoEncontrada,
+    // A autorização por projeto (#419, AD-112) não cobre o pedido agora: ele continua pendente, e só o dono decide.
+    ForaDaAutorizacao
 }
 
-public sealed record DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao Desfecho, AprovacaoDeAcaoDto? Aprovacao);
+public sealed record DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao Desfecho, AprovacaoDeAcaoDto? Aprovacao)
+{
+    // Em ForaDaAutorizacao: o que faltou.
+    public string? Motivo { get; init; }
+}
 
 // O que a ação de fato fez, dito por quem a executa (o consumidor, PR 3). SemEfeito: comprovadamente nada mudou.
 // Incerta: pode ter mudado; o estado observado é relatado e a ação nunca é repetida automaticamente.

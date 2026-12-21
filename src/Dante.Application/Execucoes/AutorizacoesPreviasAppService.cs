@@ -18,7 +18,11 @@ public sealed class AutorizacoesPreviasAppService(
     IFilaDeTrabalho fila,
     IUnitOfWorkDaOrquestracao unidade,
     TimeProvider? relogio = null,
-    Dante.Application.Esteira.SinaisDoCiDasPrs? sinais = null) : IAutorizacoesPreviasAppService
+    Dante.Application.Esteira.SinaisDoCiDasPrs? sinais = null,
+    // Autorização por projeto (#419, AD-112): sem o cadastro de projetos e agentes, ela não é proposta.
+    Dante.Application.Demandas.IProjetoOperacionalRepository? projetos = null,
+    Dante.Application.Agentes.IAgenteRepository? agentes = null,
+    Dante.Application.Agentes.IVersaoDoAgenteRepository? versoes = null) : IAutorizacoesPreviasAppService
 {
     private const int LimiteDaLista = 20;
     // Uma operação permanente acumula Issues sem fim; a consulta mostra as em curso e estas últimas encerradas.
@@ -64,6 +68,54 @@ public sealed class AutorizacoesPreviasAppService(
         var proposta = AutorizacaoPrevia.Permanente(alias, dela?.CanalDoDono ?? dono.Canal, dela?.IdDoDono ?? dono.IdDoUsuario,
             politica.Hash, autorizados, nova.Acoes ?? [], nova.Demandas, nova.Sessoes, relogio.GetUtcNow(), emVigor?.Id);
         return await GravarPropostaAsync(dono, proposta, cancellationToken);
+    }
+
+    public async Task<AutorizacaoPreviaDto> ProporNoProjetoAsync(ProprietarioDaExecucao dono, NovaAutorizacaoDoProjetoDto nova,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dono);
+        ArgumentNullException.ThrowIfNull(nova);
+        var projeto = await ProjetoDoDonoAsync(dono, nova.Projeto, cancellationToken);
+        if (!projeto.AceitaDemandas) throw new InvalidOperationException($"O projeto {projeto.Chave} está arquivado.");
+        if (await autorizacoes.ObterIdEmVigorDoProjetoAsync(projeto.Id, cancellationToken) is not null)
+            throw new InvalidOperationException($"O projeto {projeto.Chave} já tem uma autorização em vigor; revogue-a antes de propor outra.");
+        // A versão não é argumento: vale a ativa agora, presa pelo hash. Só participa quem é do projeto.
+        var equipes = new List<GrupoAutorizado>();
+        foreach (var nome in nova.Equipes ?? [])
+        {
+            if (!projeto.Grupos.Contains(nome, StringComparer.Ordinal))
+                throw new InvalidOperationException($"A equipe {nome} não participa do projeto {projeto.Chave}.");
+            var resolucao = await grupos.ResolverParaExecucaoAsync(nome, cancellationToken);
+            if (!resolucao.Resolvido || resolucao.Versao is not { } versao)
+                throw new InvalidOperationException(resolucao.Erro ?? $"A equipe {nome} não está disponível.");
+            equipes.Add(new GrupoAutorizado(resolucao.Nome, versao.HashDaConfiguracao));
+        }
+        var admitidos = new List<GrupoAutorizado>();
+        foreach (var handle in nova.Agentes ?? [])
+        {
+            if (!projeto.Agentes.Contains(handle, StringComparer.Ordinal))
+                throw new InvalidOperationException($"O agente {handle} não participa do projeto {projeto.Chave}.");
+            if (await agentes!.ObterPorHandleAsync(handle, cancellationToken) is not { Estado: Dante.Domain.Agentes.EstadoDoAgente.Ativo } agente ||
+                agente.IdVersaoAtual is not { } idVersao || await versoes!.ObterPorIdAsync(idVersao, cancellationToken) is not { } versao)
+                throw new InvalidOperationException($"O agente {handle} não está ativo.");
+            admitidos.Add(new GrupoAutorizado(agente.Handle, versao.HashDaConfiguracao));
+        }
+        var agora = relogio.GetUtcNow();
+        var proposta = AutorizacaoPrevia.DoProjeto(projeto.Id, projeto.CanalDoDono, projeto.IdDoDono, equipes, admitidos, nova.Acoes ?? [],
+            nova.Modelos, nova.MaximoDeUsos, nova.MaximoDeUsosPorDia, agora, agora + nova.Validade);
+        return await GravarPropostaAsync(dono, proposta, cancellationToken);
+    }
+
+    private async Task<Dante.Domain.Demandas.ProjetoOperacional> ProjetoDoDonoAsync(ProprietarioDaExecucao dono, string? chave,
+        CancellationToken cancellationToken)
+    {
+        if (projetos is null || agentes is null || versoes is null)
+            throw new InvalidOperationException("O cadastro de projetos e agentes não está disponível; nada foi feito.");
+        // De outro dono é indistinguível de inexistente.
+        if (!Dante.Domain.Demandas.ProjetoOperacional.ChaveValida(chave) ||
+            await projetos.ObterPorChaveAsync(chave!, cancellationToken) is not { } projeto || !dono.EDono(projeto.CanalDoDono, projeto.IdDoDono))
+            throw new InvalidOperationException("Projeto não encontrado.");
+        return projeto;
     }
 
     public Task<AutorizacaoPreviaDto?> AlterarCapacidadeAsync(ProprietarioDaExecucao dono, Guid id, int demandas, int sessoes,
@@ -139,6 +191,78 @@ public sealed class AutorizacoesPreviasAppService(
         MudarAsync(dono, id, a => a.Revogar(a.CanalDoDono, a.IdDoDono, ProtecaoDeSegredos.Redigir(motivo), relogio.GetUtcNow()),
             TipoDeEventoDaAutorizacao.Revogada, cancellationToken, detalhe: a => a.Motivo);
 
+    public async Task<IReadOnlyList<AutorizacaoPreviaDto>> PausarDoProjetoAsync(ProprietarioDaExecucao dono, string projeto, string? motivo,
+        CancellationToken cancellationToken = default) =>
+        await EmLoteAsync(dono, await DoProjetoAsync(dono, projeto, cancellationToken), revogar: false, motivo, cancellationToken);
+
+    public async Task<IReadOnlyList<AutorizacaoPreviaDto>> RevogarDoProjetoAsync(ProprietarioDaExecucao dono, string projeto, string? motivo,
+        CancellationToken cancellationToken = default) =>
+        await EmLoteAsync(dono, await DoProjetoAsync(dono, projeto, cancellationToken), revogar: true, motivo, cancellationToken);
+
+    public Task<IReadOnlyList<AutorizacaoPreviaDto>> PausarTodasAsync(ProprietarioDaExecucao dono, string? motivo,
+        CancellationToken cancellationToken = default) =>
+        EmLoteAsync(dono, null, revogar: false, motivo, cancellationToken);
+
+    public Task<IReadOnlyList<AutorizacaoPreviaDto>> RevogarTodasAsync(ProprietarioDaExecucao dono, string? motivo,
+        CancellationToken cancellationToken = default) =>
+        EmLoteAsync(dono, null, revogar: true, motivo, cancellationToken);
+
+    private async Task<Guid> DoProjetoAsync(ProprietarioDaExecucao dono, string projeto, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dono);
+        var lido = await ProjetoDoDonoAsync(dono, projeto, cancellationToken);
+        return await autorizacoes.ObterIdEmVigorDoProjetoAsync(lido.Id, cancellationToken) ??
+            throw new InvalidOperationException($"O projeto {lido.Chave} não tem autorização em vigor.");
+    }
+
+    // Tudo numa transação, cada autorização relida travada: ou todas mudam, ou nenhuma. Pausar deixa a pausada como está; revogar encerra
+    // também as pausadas. Nas por projeto, o que elas aprovaram e ainda não começou é cancelado na mesma transação.
+    private async Task<IReadOnlyList<AutorizacaoPreviaDto>> EmLoteAsync(ProprietarioDaExecucao dono, Guid? soEsta, bool revogar, string? motivo,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dono);
+        var ids = soEsta is { } id ? [id] : (await autorizacoes.ListarEmVigorDoDonoAsync(dono.Identidades, cancellationToken)).Select(a => a.Id).ToArray();
+        var mudadas = new List<AutorizacaoPrevia>();
+        var redigido = ProtecaoDeSegredos.Redigir(motivo);
+        try
+        {
+            await fila.ExecutarEmTransacaoAsync(async token =>
+            {
+                foreach (var idAutorizacao in ids)
+                {
+                    if (await autorizacoes.ObterParaAtualizarAsync(idAutorizacao, token) is not { } a || !dono.EDono(a.CanalDoDono, a.IdDoDono) ||
+                        a.Estado is not (EstadoDaAutorizacaoPrevia.Ativa or EstadoDaAutorizacaoPrevia.Pausada) ||
+                        (!revogar && a.Estado == EstadoDaAutorizacaoPrevia.Pausada))
+                        continue;
+                    if (revogar) a.Revogar(a.CanalDoDono, a.IdDoDono, redigido, relogio.GetUtcNow());
+                    else a.Pausar(a.CanalDoDono, a.IdDoDono, redigido);
+                    await CancelarAprovadasAsync(a, token);
+                    await RegistrarAsync(dono, a, revogar ? TipoDeEventoDaAutorizacao.Revogada : TipoDeEventoDaAutorizacao.Pausada, a.Motivo, token);
+                    mudadas.Add(a);
+                }
+                await unidade.SalvarAlteracoesAsync(token);
+            }, cancellationToken);
+        }
+        catch (ConflitoDeConcorrenciaException)
+        {
+            throw new InvalidOperationException("Nada mudou: uma autorização ou ação aprovada acabou de mudar. Consulte e tente de novo.");
+        }
+        var dtos = new List<AutorizacaoPreviaDto>();
+        foreach (var a in mudadas) dtos.Add(await DtoAsync(a, cancellationToken));
+        return dtos;
+    }
+
+    // Autorização por projeto fora de vigor: o que ela aprovou e ainda não começou é cancelado agora, e não só na hora de executar. O
+    // banco trava a autorização ao começar uma execução, então uma execução que começou antes desta gravação faz esta perder (xmin).
+    private async Task CancelarAprovadasAsync(AutorizacaoPrevia autorizacao, CancellationToken cancellationToken)
+    {
+        if (!autorizacao.PorProjeto || autorizacao.Estado is not (EstadoDaAutorizacaoPrevia.Pausada or EstadoDaAutorizacaoPrevia.Revogada)) return;
+        var agora = relogio.GetUtcNow();
+        foreach (var aprovada in await aprovacoes.ListarAprovadasPelaAutorizacaoAsync(autorizacao.Id, cancellationToken))
+            aprovada.Cancelar(autorizacao.Estado == EstadoDaAutorizacaoPrevia.Pausada
+                ? "A autorização do projeto foi pausada; nada foi executado." : "A autorização do projeto foi revogada; nada foi executado.", agora);
+    }
+
     public async Task<IReadOnlyList<AutorizacaoPreviaDto>> ListarAsync(ProprietarioDaExecucao dono,
         CancellationToken cancellationToken = default)
     {
@@ -146,8 +270,9 @@ public sealed class AutorizacoesPreviasAppService(
         var dtos = new List<AutorizacaoPreviaDto>();
         // O corte vale para o histórico, não para o que está em vigor (#497, AD-163): a ativa ou pausada do dono (no máximo uma por
         // projeto) entra mesmo com propostas, recusas e encerradas mais novas além do limite, com as Issues e os sinais do CI dela.
+        // De todos os formatos, também as por projeto (#419, AD-112), que a consulta da esteira deixa de fora.
         var recentes = await autorizacoes.ListarDoDonoAsync(dono.Identidades, LimiteDaLista, cancellationToken);
-        var emVigor = (await autorizacoes.ListarEmVigorAsync(cancellationToken))
+        var emVigor = (await autorizacoes.ListarEmVigorDoDonoAsync(dono.Identidades, cancellationToken))
             .Where(a => dono.EDono(a.CanalDoDono, a.IdDoDono) && recentes.All(r => r.Id != a.Id));
         foreach (var autorizacao in recentes.Concat(emVigor).OrderByDescending(a => a.CriadaEm))
             dtos.Add(await DtoAsync(autorizacao, cancellationToken));
@@ -167,17 +292,24 @@ public sealed class AutorizacoesPreviasAppService(
         {
             if (emVez?.Invoke(autorizacao, cancellationToken) is { } outra) await outra;
             else
-            {
-                mudanca(autorizacao);
-                await RegistrarAsync(dono, autorizacao, tipo, detalhe?.Invoke(autorizacao), cancellationToken);
-                await unidade.SalvarAlteracoesAsync(cancellationToken);
-            }
+                // Travada e relida antes de mudar e de consultar o que ela aprovou, até o fim da transação: uma aprovação simultânea trava
+                // a mesma linha, então ou gravou antes e é cancelada aqui, ou espera e vê a pausa ou a revogação. Sem a trava, ela gravaria
+                // entre a consulta e esta gravação sem mudar a versão da autorização, e ficaria aprovada para depois da retomada.
+                await fila.ExecutarEmTransacaoAsync(async token =>
+                {
+                    autorizacao = await autorizacoes.ObterParaAtualizarAsync(id, token) ??
+                        throw new InvalidOperationException("Autorização prévia não encontrada.");
+                    mudanca(autorizacao);
+                    await CancelarAprovadasAsync(autorizacao, token);
+                    await RegistrarAsync(dono, autorizacao, tipo, detalhe?.Invoke(autorizacao), token);
+                    await unidade.SalvarAlteracoesAsync(token);
+                }, cancellationToken);
         }
         catch (ConflitoDeConcorrenciaException)
         {
             // Outra decisão gravou antes, ou o projeto já tem uma autorização em vigor (índice único).
             throw new InvalidOperationException(
-                $"Nada mudou: {autorizacao.Alias} já tem outra autorização em vigor, ou esta acabou de mudar. Consulte e tente de novo.");
+                $"Nada mudou: {autorizacao.Alias ?? "o projeto"} já tem outra autorização em vigor, ou esta acabou de mudar. Consulte e tente de novo.");
         }
         return await DtoAsync(autorizacao, cancellationToken);
     }
@@ -242,10 +374,11 @@ public sealed class AutorizacoesPreviasAppService(
         }, cancellationToken);
 
     // Em curso sob autorizações já encerradas do projeto, do mesmo dono.
-    private async Task<IReadOnlyList<(IssueDaEsteira Issue, AutorizacaoPrevia Autorizacao)>> OrfasAsync(string alias,
+    private async Task<IReadOnlyList<(IssueDaEsteira Issue, AutorizacaoPrevia Autorizacao)>> OrfasAsync(string? alias,
         Func<string, long, bool> doDono, CancellationToken cancellationToken)
     {
         var orfas = new List<(IssueDaEsteira, AutorizacaoPrevia)>();
+        if (alias is null) return orfas;
         foreach (var issue in (await issues.ListarDoProjetoAsync(alias, cancellationToken)).Where(EmCurso))
             if (await autorizacoes.ObterPorIdAsync(issue.IdAutorizacao, cancellationToken) is { Estado: EstadoDaAutorizacaoPrevia.Revogada } encerrada &&
                 doDono(encerrada.CanalDoDono, encerrada.IdDoDono))
@@ -284,7 +417,7 @@ public sealed class AutorizacoesPreviasAppService(
         if (nova.EhPermanente) return seguem;
         if (seguem.Count > nova.MaximoDeIssues)
             throw new InvalidOperationException($"{seguem.Count} Issues seguiriam sob a autorização nova, que admite {nova.MaximoDeIssues}.");
-        if (seguem.Count(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento) is var andando && andando > nova.Paralelismo)
+        if (seguem.Count(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento) is var andando && andando > (nova.Paralelismo ?? 0))
             throw new InvalidOperationException($"{andando} Issues estão em andamento, e a autorização nova admite {nova.Paralelismo} ao mesmo tempo.");
         return seguem;
     }
@@ -340,10 +473,15 @@ public sealed class AutorizacoesPreviasAppService(
             foreach (var orfa in await OrfasAsync(a.Alias, (canal, id) => canal == a.CanalDoDono && id == a.IdDoDono, cancellationToken))
                 if (orfa.Autorizacao.Id != a.Substitui) recebe.Add(await ResumoAsync(orfa.Issue));
         }
-        return new AutorizacaoPreviaDto(a.Id, a.Alias, a.Estado, a.Vigente(relogio.GetUtcNow()), a.Grupos, a.Acoes, a.Issues,
+        var agora = relogio.GetUtcNow();
+        var (usos, naJanela) = a.PorProjeto ? await autorizacoes.ContarUsosAsync(a.Id, agora - AutorizacaoPrevia.JanelaDoLimiteDiario, cancellationToken)
+            : (0, 0);
+        return new AutorizacaoPreviaDto(a.Id, a.Alias, a.Estado, a.Vigente(agora), a.Grupos, a.Acoes, a.Issues,
             a.Paralelismo, a.MaximoDeIssues, a.HashDaPolitica, a.CriadaEm, a.ValidaAte, a.Hash, a.Motivo, assumidas)
         {
-            Sessoes = a.Sessoes, Substitui = a.Substitui, Refazer = a.Refazer, Recebe = recebe, EmRevisaoHerdadas = herdadas
+            Sessoes = a.Sessoes, Substitui = a.Substitui, Refazer = a.Refazer, Recebe = recebe, EmRevisaoHerdadas = herdadas,
+            IdProjeto = a.IdProjeto, Agentes = a.Agentes, Modelos = a.Modelos, MaximoDeUsos = a.MaximoDeUsos,
+            MaximoDeUsosPorDia = a.MaximoDeUsosPorDia, Usos = usos, UsosNasUltimas24Horas = naJanela
         };
 
         async Task<IssueDaEsteiraDto> ResumoAsync(IssueDaEsteira issue)

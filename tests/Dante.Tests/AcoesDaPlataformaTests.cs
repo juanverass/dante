@@ -301,7 +301,9 @@ public sealed class AcoesDaPlataformaTests
 
         await using var limpo = await FilaAsync();
         await using var contexto = new OrquestracaoDbContext(OrquestracaoDbContextFactory.Opcoes(limpo.ConnectionString));
-        const string novas = "SELECT count(*) FROM pg_constraint WHERE pg_get_constraintdef(oid) LIKE '%planilha.escrever%'";
+        // A autorização por projeto (AD-112) também cita a ação no seu CHECK; aqui só importa o da aprovação.
+        const string novas = "SELECT count(*) FROM pg_constraint WHERE pg_get_constraintdef(oid) LIKE '%planilha.escrever%' " +
+            "AND conname = 'ck_aprovacoes_de_acao_acao'";
         Assert.Equal(1L, await Escalar(limpo, novas));
         await contexto.GetService<IMigrator>().MigrateAsync("20261219174616_OperacaoPermanente");
         Assert.Equal(0L, await Escalar(limpo, novas));

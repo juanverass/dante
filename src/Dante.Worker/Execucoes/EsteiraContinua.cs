@@ -101,7 +101,7 @@ public sealed class EsteiraContinua(
             .ListarEmAndamentoAsync(cancellationToken)).Select(i => i.Id).ToArray());
         foreach (var id in emAndamento) await IsolarAsync(id, () => AvancarAsync(id, cancellationToken), cancellationToken);
         var ativas = await EmEscopoAsync(async s => (await s.GetRequiredService<IAutorizacaoPreviaRepository>()
-            .ListarAtivasAsync(cancellationToken)).Select(a => (a.Id, a.Alias, Dono: new ProprietarioDaExecucao(a.CanalDoDono, a.IdDoDono))).ToArray());
+            .ListarAtivasAsync(cancellationToken)).Select(a => (a.Id, Alias: a.Alias!, Dono: new ProprietarioDaExecucao(a.CanalDoDono, a.IdDoDono))).ToArray());
         foreach (var (id, alias, dono) in ativas)
             await IsolarAsync(id, () => EscolherAsync(id, alias, dono, cancellationToken), cancellationToken);
         await LimparWorktreesAsync(cancellationToken);

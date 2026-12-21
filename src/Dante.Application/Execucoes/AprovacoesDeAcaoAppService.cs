@@ -22,7 +22,9 @@ public sealed class AprovacoesDeAcaoAppService(
     IIssueDaEsteiraRepository issuesDaEsteira,
     IEventoDeOrquestracaoRepository eventos,
     TimeProvider? relogio = null,
-    IEnumerable<IObservadorDeAcaoProtegida>? observadores = null) : IAprovacoesDeAcaoAppService
+    IEnumerable<IObservadorDeAcaoProtegida>? observadores = null,
+    // A autorização por projeto (#419, AD-112) conta os usos com a linha dela travada; sem transação, não decide nada.
+    IFilaDeTrabalho? fila = null) : IAprovacoesDeAcaoAppService
 {
     public const int LimiteDaManutencao = 100;
     public const int MaximoDoValorExibido = 300;
@@ -161,12 +163,62 @@ public sealed class AprovacoesDeAcaoAppService(
             return new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.NaoEncontrada, null);
         if (aprovacao.Estado != EstadoDaAprovacaoDeAcao.Pendente)
             return new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.JaDecidida, await DtoAsync(aprovacao, cancellationToken));
-        if (await issuesDaEsteira.ObterDaExecucaoAsync(aprovacao.IdExecucao, cancellationToken) is not { } vinculo ||
-            await autorizacoes.ObterPorIdAsync(vinculo.IdAutorizacao, cancellationToken) is not { } autorizacao)
+        if (await issuesDaEsteira.ObterDaExecucaoAsync(aprovacao.IdExecucao, cancellationToken) is not { } vinculo)
+            return await AprovarPeloProjetoAsync(aprovacao, cancellationToken);
+        if (await autorizacoes.ObterPorIdAsync(vinculo.IdAutorizacao, cancellationToken) is not { } autorizacao)
             throw new InvalidOperationException("A execução não foi iniciada por uma autorização prévia.");
         aprovacao.AprovarPorAutorizacaoPrevia(autorizacao, vinculo, relogio.GetUtcNow());
         return await GravarDecisaoAsync(aprovacao, DesfechoDaDecisaoDeAcao.Aprovada, cancellationToken);
     }
+
+    // Execução de uma demanda (#419, AD-112): responde a autorização por projeto em vigor do projeto dela, e só se cobre o pedido inteiro.
+    // Os fatos vêm do ledger; os usos são contados com a autorização travada, então pedidos simultâneos não passam do limite. O que ela não
+    // cobre fica pendente para o dono.
+    private async Task<DecisaoDeAcaoDto> AprovarPeloProjetoAsync(AprovacaoDeAcao aprovacao, CancellationToken cancellationToken)
+    {
+        var fatos = await autorizacoes.LerFatosDoPedidoAsync(aprovacao, cancellationToken);
+        if (fatos.IdProjeto is not { } idProjeto)
+            throw new InvalidOperationException("A execução não foi iniciada por uma autorização prévia.");
+        if (fila is null)
+            throw new InvalidOperationException("Sem transação no ledger, a autorização do projeto não decide; o pedido continua com o dono.");
+        var agora = relogio.GetUtcNow();
+        if (agora >= aprovacao.ExpiraEm)
+        {
+            aprovacao.Expirar(agora);
+            return await GravarDecisaoAsync(aprovacao, DesfechoDaDecisaoDeAcao.Expirada, cancellationToken);
+        }
+        if (aprovacao.IdVersaoDoSolicitante is { } versao && await RevogacaoAsync(versao, cancellationToken) is { } revogada)
+        {
+            aprovacao.Cancelar(revogada, agora);
+            return await GravarDecisaoAsync(aprovacao, DesfechoDaDecisaoDeAcao.Cancelada, cancellationToken);
+        }
+        if (await autorizacoes.ObterIdEmVigorDoProjetoAsync(idProjeto, cancellationToken) is not { } idAutorizacao)
+            return await ForaDaAutorizacaoAsync(aprovacao, "o projeto não tem autorização em vigor", cancellationToken);
+        string? falta = null;
+        try
+        {
+            await fila.ExecutarEmTransacaoAsync(async token =>
+            {
+                var autorizacao = await autorizacoes.ObterParaAtualizarAsync(idAutorizacao, token) ??
+                    throw new InvalidOperationException("Autorização prévia não encontrada.");
+                var quando = relogio.GetUtcNow();
+                var (usos, naJanela) = await autorizacoes.ContarUsosAsync(autorizacao.Id, quando - AutorizacaoPrevia.JanelaDoLimiteDiario, token);
+                if ((falta = autorizacao.FaltaParaAprovar(aprovacao, fatos, usos, naJanela, quando)) is not null) return;
+                aprovacao.AprovarPorAutorizacaoDoProjeto(autorizacao, fatos, usos, naJanela, quando);
+                await unidade.SalvarAlteracoesAsync(token);
+            }, cancellationToken);
+        }
+        catch (ConflitoDeConcorrenciaException)
+        {
+            // Outra decisão gravou antes neste pedido.
+            return new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.JaDecidida, null);
+        }
+        return falta is not null ? await ForaDaAutorizacaoAsync(aprovacao, falta, cancellationToken)
+            : new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.Aprovada, await DtoAsync(aprovacao, cancellationToken));
+    }
+
+    private async Task<DecisaoDeAcaoDto> ForaDaAutorizacaoAsync(AprovacaoDeAcao aprovacao, string motivo, CancellationToken cancellationToken) =>
+        new(DesfechoDaDecisaoDeAcao.ForaDaAutorizacao, await DtoAsync(aprovacao, cancellationToken)) { Motivo = motivo };
 
     public async Task<DecisaoDeAcaoDto> RecusarAsync(ProprietarioDaExecucao decisor, Guid id, string? motivo,
         CancellationToken cancellationToken = default)
