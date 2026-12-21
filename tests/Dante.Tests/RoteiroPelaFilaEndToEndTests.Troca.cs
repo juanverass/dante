@@ -78,7 +78,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
     {
         await using var banco = await FilaAsync();
         await using var e = await EsteiraDeTeste.CriarAsync(banco);
-        e.Ci.Estado = EstadoDoCheckDeCi.Falha;
+        e.SegurarEncaminhamento(7);
         e.Issue(7, "Espera o dono");
         var antiga = await e.AutorizarAsync(maximo: 2);
         await e.EscreverAsync("turn:Tarefa do grupo", "a\n");
@@ -103,7 +103,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Equal(pasta, e.Implementando().Single().StartOptions!.WorkingDirectory);
         Assert.Equal(1L, await EventosAsync(banco, TipoDeEventoDeOrquestracao.EscritaRetomada));
 
-        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        e.LiberarEncaminhamento(7);
         await e.ServicoAsync(s => s.RetomarAsync(DonoDaEsteira, antes[0].Execucao!));
         await e.AteAsync(async () => (await e.IssuesAsync(nova.Id)).Single(i => i.Issue == 7).Estado == EstadoDaIssueDaEsteira.Entregue);
         Assert.Single(e.GitHub.Prs);

@@ -9,6 +9,9 @@ public interface IAutorizacaoPreviaRepository : IRepository<AutorizacaoPrevia>
     // Todas as ativas, para a esteira; a vigência (prazo) é conferida por quem usa.
     Task<IReadOnlyList<AutorizacaoPrevia>> ListarAtivasAsync(CancellationToken cancellationToken = default);
 
+    // Ativas e pausadas: a pausa para a esteira, não a leitura do que já está em revisão (#497, AD-163).
+    Task<IReadOnlyList<AutorizacaoPrevia>> ListarEmVigorAsync(CancellationToken cancellationToken = default);
+
     // Relida com a linha travada até o fim da transação, que é obrigatória.
     Task<AutorizacaoPrevia?> ObterParaAtualizarAsync(Guid id, CancellationToken cancellationToken = default);
 

@@ -6,7 +6,7 @@ public enum EstadoDaIssueDaEsteira
 {
     // A esteira conduz a execução.
     EmAndamento,
-    // PR aberta, CI conferido e Issue encaminhada; o merge é do dono.
+    // PR aberta e Issue encaminhada para revisão, sem esperar o CI (AD-163); o merge é do dono.
     Entregue,
     // A esteira parou e espera uma pessoa; o motivo diz por quê. Volta a EmAndamento por decisão do dono.
     AguardandoPessoa,
@@ -58,7 +58,7 @@ public sealed class IssueDaEsteira : EntidadeBase
     public DateTimeOffset CriadaEm { get; private set; }
     public DateTimeOffset AtualizadaEm { get; private set; }
 
-    // Andamento para a interface (por exemplo, "aguardando o CI"); não muda o estado.
+    // Andamento para a interface (por exemplo, "agentes trabalhando"); não muda o estado.
     public bool Anotar(string? motivo, DateTimeOffset quando)
     {
         var texto = Execucao.TextoOpcional(motivo);

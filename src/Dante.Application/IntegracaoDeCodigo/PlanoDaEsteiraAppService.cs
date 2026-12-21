@@ -428,8 +428,8 @@ public sealed class PlanoDaEsteiraAppService(
             [GateDaEsteira.AprovacaoDeCadaMutacao], "PR da branch publicada, no commit aprovado (AD-82).");
         Adicionar(TipoDeEtapaPrevista.CiManualNoHead, null, CatalogoDeAcoes.DispararCi.Nome,
             [GateDaEsteira.CiNoHeadExato, GateDaEsteira.AprovacaoDeCadaMutacao],
-            "workflow_dispatch manual no head exato da PR, pelo gateway e só se o host declarar o disparo (AD-132); o resultado " +
-            "vale só para aquele SHA (AD-76/77).");
+            "workflow_dispatch manual no head exato da PR, pelo gateway e só se o host declarar o disparo (AD-132), uma vez por head; " +
+            "dispara e segue: o resultado vale só para aquele SHA (AD-76/77) e não segura a entrega (AD-163).");
         Adicionar(TipoDeEtapaPrevista.ComentarRevisao, null, CatalogoDeAcoes.ComentarRevisao.Nome,
             [GateDaEsteira.RevisorIndependente, GateDaEsteira.AprovacaoDeCadaMutacao],
             "Comentário da revisão preso ao head da PR (AD-82).");

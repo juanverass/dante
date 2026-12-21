@@ -61,6 +61,15 @@ public interface IMutacoesDeCodigoAppService
     // mesma leitura, para a prioridade da retomada (#464). NaoEncontrada: o provedor respondeu 404 para a Issue (apagada ou
     // transferida). Só lê.
     Task<IssueReivindicadaDto> ConferirIssueReivindicadaAsync(string alias, int issue, CancellationToken cancellationToken = default);
+
+    // A PR e a Issue de uma entrega da esteira agora, do provedor de código (nunca do CI): o head antes de encaminhar e o fim da espera
+    // por merge ou conclusão (#497, AD-163). Cada parte é lida de forma independente; nula quando não houve leitura conclusiva (ou, na
+    // PR, quando não foi pedida). Nunca lança por falha do provedor. Só lê.
+    Task<SituacaoDaEntregaDto> LerEntregaAsync(string alias, int issue, int? pullRequest, CancellationToken cancellationToken = default);
 }
+
+public sealed record PullRequestDaEntregaDto(EstadoDoPullRequestDeCodigo Estado, string ShaDoHead, bool DeFork);
+
+public sealed record SituacaoDaEntregaDto(PullRequestDaEntregaDto? PullRequest, EstadoDoItemDeCodigo? EstadoDaIssue);
 
 public sealed record IssueReivindicadaDto(string? Impedimento, IReadOnlyList<string> Labels, bool NaoEncontrada = false);

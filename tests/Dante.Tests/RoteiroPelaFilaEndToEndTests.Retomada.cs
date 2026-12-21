@@ -116,8 +116,10 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Concluir(segunda, "Feito.");
         await e.RevisarAsync("aprovado", "ok");
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
-        Assert.Equal("parcial.txt\nresto.txt", RepositorioGitDeTeste.Git(pasta, "diff", "--name-only", "HEAD~1", "HEAD"));
-        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        // Lido do commit publicado: entregue sem esperar o CI (#497, AD-163), a worktree pode já ter sido limpa.
+        var publicado = e.GitHub.Prs.Single().Head;
+        Assert.Equal("parcial.txt\nresto.txt",
+            RepositorioGitDeTeste.Git(e.GitHub.RemotoGit!, "diff", "--name-only", publicado + "~1", publicado));
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
         Assert.Single(e.GitHub.Issues[7].Comentarios, c => c.ToString().Contains("reivindicada"));
 
@@ -240,7 +242,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
         Assert.Single(e.GitHub.Issues[7].Comentarios, c => c.ToString().Contains("reivindicada"));
         Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.execucoes"));
-        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, (await e.IssuesAsync(autorizacao)).Single().Estado);
+        // A mesma execução segue até a revisão, sem esperar o CI (#497, AD-163).
+        await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
+        Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.execucoes"));
     }
 
     private const string LimiteDeCincoHoras = "You've hit your 5-hour limit · resets 2:30am (America/Sao_Paulo)";

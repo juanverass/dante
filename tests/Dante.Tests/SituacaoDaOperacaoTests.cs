@@ -99,4 +99,40 @@ public sealed class SituacaoDaOperacaoTests
         Assert.Equal(["@first", "Ativa", "1/4", "sem limite", "permanente", situacao], linha.Colunas);
         Assert.Equal(paradas > 0, linha.Destaque);
     }
+
+    // #497 (AD-163): a PR em revisão que ficou numa autorização encerrada aparece em Execuções com o sinal do CI, mas não é assumida pela
+    // vigente: não conta no limite de Issues dela.
+    [Fact]
+    public async Task EntregueHerdadaApareceEmExecucoesSemContarNoLimite()
+    {
+        var painel = new DadosDoPainel((comando, _) => Task.FromResult(new RespostaDaSupervisao(0, JsonSerializer.SerializeToElement<object>(comando[0] switch
+        {
+            "projetos" => new[] { new { alias = "@first" } },
+            "execucoes" => Array.Empty<object>(),
+            _ => new
+            {
+                habilitada = true,
+                projetos = new[] { new { alias = "@first", motivo = "nenhuma Issue elegível" } },
+                contas = Array.Empty<object>(),
+                autorizacoes = new[]
+                {
+                    new
+                    {
+                        alias = "@first", estado = "Ativa", paralelismo = 1, maximoDeIssues = (int?)2, validaAte = (string?)"2026-12-28T00:00:00Z",
+                        issuesAssumidas = Array.Empty<object>(),
+                        emRevisaoHerdadas = new[]
+                        {
+                            new { issue = 7, execucao = "E1", estadoDaExecucao = "Concluida", estado = "Entregue", motivo = "", pullRequest = 500,
+                                ci = new { sinal = "Vermelho", descricao = "CI vermelho" } }
+                        }
+                    }
+                }
+            }
+        }))));
+
+        var projeto = Assert.Single((await painel.LerAsync(SecaoDoPainel.Projetos, CancellationToken.None)).Linhas);
+        Assert.Equal("0/2", projeto.Colunas[3]);
+        var execucao = Assert.Single((await painel.LerAsync(SecaoDoPainel.Execucoes, CancellationToken.None)).Linhas);
+        Assert.Equal(["E1", "Concluida", "@first#7", "", "#500", "em revisão humana · CI vermelho"], execucao.Colunas);
+    }
 }

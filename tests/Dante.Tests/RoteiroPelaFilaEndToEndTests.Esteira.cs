@@ -59,7 +59,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             await e.AteAsync(() => revisor.Disposed);
         }
         await e.AteAsync(() => e.GitHub.Prs.Count == 2);
-        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        // #497 (AD-163): o CI continua rodando (o falso fica em andamento) e não segura a entrega.
+        Assert.Equal(EstadoDoCheckDeCi.EmAndamento, e.Ci.Estado);
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).All(i => i.Estado == EstadoDaIssueDaEsteira.Entregue));
 
         Assert.Equal(["status:review"], e.GitHub.Issues[9].Labels.Where(l => l.StartsWith("status:")));
@@ -99,18 +100,48 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.AteAsync(() => e.Revisando().Length == 1);
         await EntregarAsync(e.Revisando().Single(), "aprovado", "ok", []);
         Concluir(e.Revisando().Single(), "ok");
-        await e.AteAsync(() => e.GitHub.Prs.Count == 1);
-        // CI que falha não é corrigido às cegas nem encaminhado: para e chama o dono.
+        // CI que falha não é corrigido às cegas nem segura a Issue (#497, AD-163). Uma pendência que só a pessoa resolve, sim: para e
+        // chama o dono.
         e.Ci.Estado = EstadoDoCheckDeCi.Falha;
+        e.SegurarEncaminhamento(7);
+        await e.AteAsync(() => e.GitHub.Prs.Count == 1);
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
-        Assert.Contains("CI", (await e.IssuesAsync(autorizacao)).Single().Motivo);
+        Assert.Contains("status:in-progress", (await e.IssuesAsync(autorizacao)).Single().Motivo);
         Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.execucoes"));
         Assert.Single(e.GitHub.Issues[7].Comentarios);
-        // Resolvida pelo dono, continua a mesma execução.
-        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        // Resolvida pelo dono, continua a mesma execução e vai à revisão com o CI ainda vermelho.
+        e.LiberarEncaminhamento(7);
         await e.ServicoAsync(s => s.RetomarAsync(DonoDaEsteira, e.Implementados.First()));
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
         Assert.Single(e.GitHub.Prs);
+        Assert.Equal(["status:review"], e.GitHub.Issues[7].Labels.Where(l => l.StartsWith("status:")));
+    }
+
+    // #497 (AD-163): CI vermelho, cancelado, na fila sem job ou que nem começou não muda o desfecho: a PR vai à revisão humana, a vaga fica
+    // livre para a próxima Issue, e o sinal do CI aparece na Issue da esteira.
+    [PostgreSqlTheory]
+    [InlineData(EstadoDoCheckDeCi.Falha)]
+    [InlineData(EstadoDoCheckDeCi.Cancelado)]
+    [InlineData(EstadoDoCheckDeCi.NaFila)]
+    [InlineData(EstadoDoCheckDeCi.SemExecucao)]
+    public async Task EsteiraEntregaSemEsperarOCiEMostraOSinal(EstadoDoCheckDeCi estado)
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Ci.Estado = estado;
+        e.Issue(7, "Primeira", "prioridade:alta");
+        e.Issue(8, "Segunda");
+        var autorizacao = await e.AutorizarAsync(paralelismo: 1, maximo: 2);
+        await e.EscreverAsync("turn:Tarefa do grupo", "a\n");
+        await e.RevisarAsync("aprovado", "ok");
+        await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single(i => i.Issue == 7).Estado == EstadoDaIssueDaEsteira.Entregue);
+        Assert.Equal(["status:review"], e.GitHub.Issues[7].Labels.Where(l => l.StartsWith("status:")));
+        // A vaga é da próxima Issue elegível.
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        Assert.Contains("#8", e.Implementando().Single().Calls.Single(c => c.StartsWith("turn:")));
+        await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single(i => i.Issue == 7).Ci is not null);
+        Assert.Equal(ClassificacaoDoCi.De(estado, false), (await e.IssuesAsync(autorizacao)).Single(i => i.Issue == 7).Ci!.Sinal);
+        Assert.DoesNotContain(e.GitHub.Escritas, w => w.Caminho.Contains("merge"));
     }
 
     [PostgreSqlFact]
@@ -153,8 +184,11 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.AteAsync(async () => await Escalar(banco, "SELECT count(*) FROM orquestracao.pedidos_de_aprovacao") == 1);
         for (var i = 0; i < 3; i++) await e.VoltaAsync();
         Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.pedidos_de_aprovacao WHERE estado = 0"));
+        // O CI não segura a Issue (#497, AD-163): para a revogação achá-la em andamento, o provedor não responde a leitura da PR.
+        e.SegurarLeituraDaPr();
         await e.AutorizacoesAsync(s => s.RetomarAsync(DonoDaEsteira, autorizacao));
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
+        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, (await e.IssuesAsync(autorizacao)).Single().Estado);
 
         // Política trocada: nada novo é assumido até outra autorização.
         e.Politica(versao: 2);
@@ -252,6 +286,20 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             return (string)(await comando.ExecuteScalarAsync())!;
         }
 
+        // #497 (AD-163): o CI não segura mais nada depois da PR. Para o teste ter a Issue parada com a PR aberta, uma pessoa tira a Issue
+        // de status:in-progress logo depois da criação: o encaminhamento recusa e a esteira para à espera dela, por um motivo que não é o CI.
+        public void SegurarEncaminhamento(int issue) => GitHub.AoCriarPr = _ => GitHub.Issues[issue].Labels.Remove("status:in-progress");
+
+        // A pessoa devolve a label: retomada, a Issue segue para a revisão.
+        public void LiberarEncaminhamento(int issue)
+        {
+            if (!GitHub.Issues[issue].Labels.Contains("status:in-progress")) GitHub.Issues[issue].Labels.Add("status:in-progress");
+        }
+
+        // A leitura da PR no provedor falha depois da criação: a Issue fica em andamento, antes do encaminhamento, sem chamar ninguém.
+        public void SegurarLeituraDaPr() => GitHub.AoCriarPr = pr =>
+            GitHub.Falhar("GET", $"{GitHubSimulado.Repo}/pulls/{pr.Numero}", System.Net.HttpStatusCode.ServiceUnavailable, vezes: int.MaxValue);
+
         public FakeSessionDriver[] Implementando() => Vivos("turn:Tarefa do grupo");
         public FakeSessionDriver[] Revisando() => Vivos("turn:Revisão");
 
@@ -302,6 +350,13 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         {
             await using var escopo = A.Provider.CreateAsyncScope();
             return await acao(escopo.ServiceProvider.GetRequiredService<IEsteiraAppService>());
+        }
+
+        // Uma leitura do CI das PRs, como a do host (#497, AD-163), fora da volta.
+        public async Task<IReadOnlyList<Dante.Application.Esteira.MudancaDoSinalDoCi>> LerCiAsync()
+        {
+            await using var escopo = A.Provider.CreateAsyncScope();
+            return await escopo.ServiceProvider.GetRequiredService<Dante.Application.Esteira.ILeituraDoCiDasPrs>().LerAsync();
         }
 
         public async Task<IReadOnlyList<IssueDaEsteiraDto>> IssuesAsync(Guid autorizacao) =>
@@ -433,7 +488,13 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             return Task.FromResult(new SituacaoDoCiDoPullRequestDto
             {
                 NumeroDoPr = pr.Numero,
-                PullRequest = new PullRequestDeCiDto(consulta.Repositorio, pr.Numero, pr.Head, EstadoDoPullRequestDeCi.Aberto, false, false, "PR",
+                // O estado é o da PR no GitHub simulado: mesclada ou fechada lá, mesclada ou fechada aqui (#497, AD-163).
+                PullRequest = new PullRequestDeCiDto(consulta.Repositorio, pr.Numero, pr.Head, pr.Estado switch
+                    {
+                        "merged" => EstadoDoPullRequestDeCi.Mesclado,
+                        "closed" => EstadoDoPullRequestDeCi.Fechado,
+                        _ => EstadoDoPullRequestDeCi.Aberto
+                    }, false, false, "PR",
                     new Uri($"https://github.com/dono/app/pull/{pr.Numero}")),
                 Check = new CheckAgregadoDeCiDto { Consulta = consulta, Estado = Estado, ObtidoEm = DateTimeOffset.UtcNow }
             });

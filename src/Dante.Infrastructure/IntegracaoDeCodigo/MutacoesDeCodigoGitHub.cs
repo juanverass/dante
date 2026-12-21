@@ -705,7 +705,8 @@ internal sealed class MutacoesDeCodigoGitHub(
     // executaria é o da ref, e nenhuma outra leitura fica entre essa conferência e a escrita. A ref em outro commit, ausente ou
     // ilegível recusa sem escrever. Uma execução lá (de um disparo cuja resposta se perdeu, ou de um CI automático) é o efeito, e
     // nada é disparado; uma lista que não se pode interpretar também não dispara. O disparo é uma escrita só; sem resposta, só a
-    // releitura decide, e o que ela não comprovar (inclusive o head que mudou durante o disparo) fica Incerta, nunca é repetido.
+    // releitura imediata (uma, sem espera: #497, AD-163) decide, e o que ela não comprovar (inclusive o head que mudou durante o
+    // disparo) fica Incerta, nunca é repetido.
     private async Task<DesfechoDaMutacaoDeCodigo> DispararCiAsync(Acesso acesso, DisparoDeCiDoPullRequest disparo,
         CancellationToken cancellationToken)
     {
@@ -735,8 +736,9 @@ internal sealed class MutacoesDeCodigoGitHub(
         string? execucao = null;
         try
         {
-            // Aceito ou sem resposta, a execução pode demorar a aparecer: a leitura se repete com espera.
-            execucao = await RelerAsync(() => ExecucaoNoHeadAsync(acesso, disparo, cancellationToken), aceita: true, cancellationToken);
+            // Uma leitura só, sem espera (#497, AD-163): quem dispara não aguarda o CI aparecer, e a volta da fila segue. A proteção contra
+            // um segundo disparo é a conferência antes de escrever e o ledger (o disparo nunca é repetido), não a espera.
+            execucao = await ExecucaoNoHeadAsync(acesso, disparo, cancellationToken);
         }
         catch (FalhaNoProvedorDeCodigoException)
         {

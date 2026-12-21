@@ -103,7 +103,9 @@ public sealed class ApplicationCompositionTests
         Type[] singletons = [typeof(Dante.Application.Mapeamento.IMapsterTypeAdapter), typeof(PoliticaDeSensibilidade),
             typeof(Dante.Application.Execucoes.CanalDeCancelamento), typeof(Dante.Application.Agentes.ConfinamentoDeEscrita),
             // Memória curta entre perguntas, sem nada de escopo dentro (#239).
-            typeof(Dante.Application.IntegracaoDeCi.HistoricoDeDiagnosticosDeCi)];
+            typeof(Dante.Application.IntegracaoDeCi.HistoricoDeDiagnosticosDeCi),
+            // O último sinal do CI de cada PR da esteira, só para mostrar, sem nada de escopo dentro (#497, AD-163).
+            typeof(Dante.Application.Esteira.SinaisDoCiDasPrs)];
         Assert.All(services, s => Assert.Equal(singletons.Contains(s.ServiceType) ? ServiceLifetime.Singleton : ServiceLifetime.Scoped, s.Lifetime));
 
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
