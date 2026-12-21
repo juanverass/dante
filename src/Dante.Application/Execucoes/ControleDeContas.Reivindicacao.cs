@@ -56,8 +56,11 @@ public sealed partial class ControleDeContas
         {
             if (SaturadaAte(conta) is { } ate)
             {
+                // A cota e o reset lidos (#494, AD-158) também aqui: com a distribuição justa, é este o motivo que a fila mostra.
+                var detalhe = DetalheDaSaturacao(conta);
                 contas.Add(new ContaNoRetrato(conta, false, false,
-                    $"{AguardandoVaga}: a conta {conta} atingiu o limite do provider até {ate:yyyy-MM-dd HH:mm} UTC"));
+                    $"{AguardandoVaga}: a conta {conta} atingiu o limite do provider até {ate:yyyy-MM-dd HH:mm} UTC" +
+                    (detalhe is null ? "" : $" ({detalhe})")));
                 if (abertura is null || ate < abertura) abertura = ate;
                 continue;
             }

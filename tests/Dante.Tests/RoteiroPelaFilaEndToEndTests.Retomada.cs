@@ -1,5 +1,6 @@
 using Dante.Application.Execucoes;
 using Dante.Application.IntegracaoDeCi;
+using Dante.Domain.Agentes;
 using Dante.Domain.Execucoes;
 using Dante.Worker.Sessions;
 using static Dante.Tests.FilaDuravelPostgreSqlTests;
@@ -136,6 +137,57 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Equal(2L, await EventosAsync(banco, TipoDeEventoDeOrquestracao.EscritaRetomada));
     }
 
+    // #494 (AD-158), o caso das E56 e E62 do piloto: a escrita falha com o limite de 5 horas do Claude, com trabalho na worktree. A
+    // esteira retoma a escrita na mesma worktree, mas a sessão só abre quando a conta volta: até lá, o trabalho espera na fila com a
+    // cota e o reset lidos no motivo, antes e depois do reinício. O limite de retomadas vale como para o fim de sessão.
+    [PostgreSqlFact]
+    public async Task LimiteDeCincoHorasRetomaAEscritaDepoisDoResetAteOLimite()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Limites = new(RetomadasDeEscrita: 1);
+        e.Issue(7, "Interrompida pela cota");
+        var autorizacao = await e.AutorizarAsync();
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        var primeira = e.Implementando().Single();
+        var pasta = primeira.StartOptions!.WorkingDirectory;
+        File.WriteAllText(Path.Combine(pasta, "parcial.txt"), "metade\n");
+        e.Cotas.Definir(AgentKind.Claude, 100);
+        primeira.Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed, LimiteDeCincoHoras));
+
+        // Retomada concedida, mas nenhuma sessão nova com a conta saturada: o motivo da espera diz a cota e o reset lido.
+        await e.AteAsync(async () => await EventosAsync(banco, TipoDeEventoDeOrquestracao.EscritaRetomada) == 1);
+        await e.AteAsync(async () => await MotivoDaEsperaAsync(banco) is { } motivo && motivo.Contains("reset em"));
+        var espera = await MotivoDaEsperaAsync(banco);
+        Assert.Contains("a conta Claude atingiu o limite do provider: cota 100% em sessão (limiar 95%), reset em ", espera);
+        for (var i = 0; i < 3; i++) await e.VoltaAsync();
+        Assert.Single(e.A.Drivers.Created, d => d.Calls.Any(c => c.StartsWith("turn:Tarefa do grupo")));
+
+        // Reinício do Worker (troca de build) com a cota ainda saturada: a admissão por cota segue segurando o passo.
+        e.A.Contas = new ControleDeContas(new Dictionary<AgentKind, OpcoesDaConta>
+        {
+            [AgentKind.Claude] = new(2), [AgentKind.Codex] = new(1)
+        }, e.Cotas);
+        await e.A.ReiniciarProcessadorAsync();
+        await e.AteAsync(async () => await MotivoDaEsperaAsync(banco) is { } motivo && motivo.StartsWith("conta Claude: 100% em sessão"));
+        Assert.Single(e.A.Drivers.Created, d => d.Calls.Any(c => c.StartsWith("turn:Tarefa do grupo")));
+
+        // Depois do reset, a escrita continua na mesma worktree, com o trabalho parcial.
+        e.Cotas.Definir(AgentKind.Claude, 10);
+        await e.AteAsync(() => e.Implementando() is [var outra] && outra != primeira);
+        var segunda = e.Implementando().Single();
+        Assert.Equal(pasta, segunda.StartOptions!.WorkingDirectory);
+        Assert.Contains("Retomada: a sessão anterior", segunda.Calls.Single(c => c.StartsWith("turn:")));
+        Assert.Equal("metade\n", File.ReadAllText(Path.Combine(pasta, "parcial.txt")));
+
+        // Outro limite passa do limite de retomadas: falha definitiva, com a worktree preservada.
+        File.WriteAllText(Path.Combine(pasta, "parcial.txt"), "mais\n");
+        segunda.Emit(new TurnCompletedEvent(AgentTurnOutcome.Failed, LimiteDeCincoHoras));
+        await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Encerrada);
+        Assert.Equal(1L, await EventosAsync(banco, TipoDeEventoDeOrquestracao.EscritaRetomada));
+        Assert.Equal("mais\n", File.ReadAllText(Path.Combine(pasta, "parcial.txt")));
+    }
+
     [PostgreSqlFact]
     public async Task FalhaDoTrabalhoOuSemAutorizacaoEmVigorNaoEhRetomada()
     {
@@ -189,6 +241,21 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Single(e.GitHub.Issues[7].Comentarios, c => c.ToString().Contains("reivindicada"));
         Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.execucoes"));
         Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, (await e.IssuesAsync(autorizacao)).Single().Estado);
+    }
+
+    private const string LimiteDeCincoHoras = "You've hit your 5-hour limit · resets 2:30am (America/Sao_Paulo)";
+
+    // O motivo gravado no trabalho que espera na fila: é o que a esteira mostra.
+    private static async Task<string?> MotivoDaEsperaAsync(Banco banco)
+    {
+        await using var conexao = new Npgsql.NpgsqlConnection(banco.ConnectionString);
+        await conexao.OpenAsync();
+        await using var comando = new Npgsql.NpgsqlCommand(
+            // Também reivindicado: a volta do teste adianta o trabalho, que passa boa parte do tempo sendo reivindicado e devolvido; o
+            // motivo da última devolução continua na linha.
+            $"SELECT ultimo_erro FROM orquestracao.trabalhos_da_fila WHERE estado IN ({(int)EstadoDoTrabalho.Pendente}, {(int)EstadoDoTrabalho.Reivindicado}) " +
+            "ORDER BY criado_em DESC LIMIT 1", conexao);
+        return await comando.ExecuteScalarAsync() as string;
     }
 
     private static Task<long> EventosAsync(Banco banco, TipoDeEventoDeOrquestracao tipo) =>

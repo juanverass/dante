@@ -117,7 +117,7 @@ public sealed partial class RoteirosAppService
             return await ComContagemAsync(TipoDeRecuperacao.RodadaAdicional, limites.RodadasAdicionais, veredito);
         }
         if (!ultima.Escrita || ultima.Estado != (execucao.Estado == EstadoDaExecucao.Falhou ? EstadoDaEtapa.Falhou : EstadoDaEtapa.Interrompida) ||
-            execucao.Estado == EstadoDaExecucao.Falhou && !FimDeSessaoRecuperavel.Parece(ultima.Erro)) return null;
+            execucao.Estado == EstadoDaExecucao.Falhou && !FalhaDeEscritaRecuperavel(ultima.Erro)) return null;
         return await ComContagemAsync(TipoDeRecuperacao.RetomadaDaEscrita, limites.RetomadasDeEscrita, null);
 
         async Task<(RecuperacaoPossivelDto, EtapaDaExecucao, VereditoRegistrado?)?> ComContagemAsync(TipoDeRecuperacao tipo, int limite,
@@ -157,6 +157,12 @@ public sealed partial class RoteirosAppService
         // Sem alterações, a limpeza remove o diretório: não há o que continuar.
         return execucao.Estado == EstadoDaExecucao.Falhou && artefato.Vazio ? "a worktree não tem alterações a continuar" : null;
     }
+
+    // Fim de sessão conhecido, ou limite real do provider (#494, AD-158): o trabalho na worktree segue válido e a escrita continua
+    // depois do reset. A retomada não abre sessão antes dele: a admissão por cota da conta segura o passo na fila. Inclui as
+    // execuções que falharam assim antes do reconhecimento, pelo texto gravado na etapa. Texto desconhecido segue sem recuperação.
+    internal static bool FalhaDeEscritaRecuperavel(string? erro) =>
+        FimDeSessaoRecuperavel.Parece(erro) || ErroDeLimiteDoProvedor.Parece(erro);
 
     private static TipoDeEventoDeOrquestracao TipoDoEvento(TipoDeRecuperacao tipo) => tipo == TipoDeRecuperacao.RodadaAdicional
         ? TipoDeEventoDeOrquestracao.RodadaAdicionalConcedida : TipoDeEventoDeOrquestracao.EscritaRetomada;
