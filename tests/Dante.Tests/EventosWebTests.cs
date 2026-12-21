@@ -969,6 +969,7 @@ public sealed class EventosWebTests : IDisposable
         public Task<IReadOnlyList<IssueDaEsteira>> ListarDaAutorizacaoAsync(Guid idAutorizacao, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<IssueDaEsteira>> ListarDaCadeiaAsync(Guid idAutorizacao, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<IssueDaEsteira>> ListarEmAndamentoAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<IssueDaEsteira>> ListarDoProjetoAsync(string alias, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         Task<IssueDaEsteira?> Dante.Application.Comum.IRepository<IssueDaEsteira>.ObterPorIdAsync(Guid id, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task AdicionarAsync(IssueDaEsteira entidade, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public void Atualizar(IssueDaEsteira entidade) => throw new NotSupportedException();

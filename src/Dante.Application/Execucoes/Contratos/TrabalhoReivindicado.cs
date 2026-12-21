@@ -1,3 +1,4 @@
+using Dante.Domain.Agentes;
 using Dante.Domain.Execucoes;
 
 namespace Dante.Application.Execucoes;
@@ -11,4 +12,9 @@ public sealed record TrabalhoReivindicado(Guid Id, TipoDeTrabalho Tipo, Guid? Id
     string Trabalhador, Guid Boot)
 {
     public PosseDoTrabalho Posse => new(Id, Geracao, Trabalhador, Boot);
+
+    // Só na reivindicação justa (#490, AD-157): a conta em que o trabalho abre sessão (nula quando não abre), o projeto e a classe.
+    public AgentKind? Conta { get; init; }
+    public string? Projeto { get; init; }
+    public ClasseDoTrabalho Classe { get; init; }
 }
