@@ -120,6 +120,10 @@ public sealed class TelegramAgentes(IServiceScopeFactory escopos)
             linhas.Add($"Modo padrão: {Nome(c.PerfilPadrao)}; máximo: {Nome(c.PerfilMaximo)}; escrita: {(c.PodeEscrever ? "sim" : "não")}");
             linhas.Add($"Capacidades: {Lista(c.Capacidades.Select(Nome))}");
             linhas.Add($"Ferramentas do D.A.N.T.E.: {Lista(c.Ferramentas.Select(Nome))}");
+            // Concessões da AD-116: guardadas na versão; ainda não aplicadas às sessões.
+            linhas.Add($"Skills: {Lista(c.Skills.Select(skill => $"{skill.Nome} ({skill.Hash[..12]})"))}");
+            linhas.Add($"Conectores: {Lista(c.Conectores.Select(conector => $"{conector.Nome} ({string.Join(", ", conector.Ferramentas)})"))}");
+            linhas.Add($"Memória: {Memoria(c.Memoria)}");
             linhas.Add("Repositórios: " + (c.QualquerRepositorioPermitido ? "qualquer cadastrado"
                 : c.Repositorios.Count == 0 ? "nenhum (só o workspace geral)" : string.Join(", ", c.Repositorios)));
             var limites = new[]
@@ -275,6 +279,13 @@ public sealed class TelegramAgentes(IServiceScopeFactory escopos)
         valores.ToArray() is { Length: > 0 } lista ? string.Join(", ", lista) : "nenhuma";
 
     private static string Nome<T>(T valor) where T : struct, Enum => valor.ToString().ToLowerInvariant();
+
+    private static string Memoria(EscopoDeMemoria memoria) => memoria switch
+    {
+        EscopoDeMemoria.Leitura => "leitura",
+        EscopoDeMemoria.LeituraECaptura => "leitura e captura",
+        _ => "nenhuma"
+    };
 
     private static string Estado(EstadoDoAgente estado) => estado switch
     {

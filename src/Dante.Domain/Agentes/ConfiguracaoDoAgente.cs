@@ -12,10 +12,17 @@ namespace Dante.Domain.Agentes;
 // Formato (AD-70): a delegação (PodeConsultar e LimitesDeDelegacao, #309) só entra no JSON canônico quando a versão a
 // define, e então o formato passa a 2. Sem ela, o JSON é byte a byte o do formato 1: as versões gravadas antes da #309
 // continuam reproduzindo o próprio hash, e uma versão nova sem delegação tem o mesmo hash que teria antes.
+// Formato 3 (AD-116): as concessões de skills, conectores e memória entram no JSON canônico só quando a versão define
+// alguma delas, com as três chaves juntas. Sem elas, o JSON continua o do formato 1 ou 2, byte a byte.
 public sealed class ConfiguracaoDoAgente
 {
     public const int VersaoDoFormato = 1;
     public const int VersaoDoFormatoComDelegacao = 2;
+    public const int VersaoDoFormatoComConcessoes = 3;
+    public const int MaximoDeSkills = 20;
+    public const int MaximoDeConectores = 20;
+    public const int MaximoDeFerramentasPorConector = 50;
+    public const int TamanhoMaximoDoNomeDeConcessao = 64;
     public const int MaximoDeConsultados = 20;
     public const int TamanhoMaximoDasInstrucoes = 4000;
     public const int TamanhoMaximoDoModelo = 100;
@@ -24,12 +31,20 @@ public sealed class ConfiguracaoDoAgente
     public const string QualquerRepositorio = "*";
 
     private static readonly Regex FormatoDoAlias = new("^@[a-z][a-z0-9_]*$", RegexOptions.CultureInvariant);
+    // Skills e conectores: minúsculas, dígitos e hífen, começando por letra. Ferramenta de conector: minúsculas, dígitos e
+    // sublinhado, como os nomes de ferramenta MCP. Hash de skill: SHA-256 em hex minúsculo. Nada é normalizado: o que
+    // não estiver exatamente nessa forma é recusado.
+    private static readonly Regex FormatoDoNome = new(@"^[a-z][a-z0-9-]*\z", RegexOptions.CultureInvariant);
+    private static readonly Regex FormatoDaFerramenta = new(@"^[a-z][a-z0-9_]*\z", RegexOptions.CultureInvariant);
+    private static readonly Regex FormatoDoHash = new(@"^[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
 
     public ConfiguracaoDoAgente(AgentKind driver, AgentPermissionProfile perfilPadrao, AgentPermissionProfile perfilMaximo,
         bool podeEscrever, string? modelo = null, string? esforco = null, string? instrucoes = null,
         IEnumerable<CapacidadeDoAgente>? capacidades = null, IEnumerable<FerramentaDoDante>? ferramentas = null,
         IEnumerable<string>? repositorios = null, LimitesDoAgente? limites = null,
-        IEnumerable<string>? podeConsultar = null, LimitesDeDelegacao? limitesDeDelegacao = null)
+        IEnumerable<string>? podeConsultar = null, LimitesDeDelegacao? limitesDeDelegacao = null,
+        IEnumerable<SkillConcedida>? skills = null, IEnumerable<ConectorConcedido>? conectores = null,
+        EscopoDeMemoria memoria = EscopoDeMemoria.Nenhuma)
     {
         if (!Enum.IsDefined(driver)) throw new ArgumentOutOfRangeException(nameof(driver), "Driver inválido.");
         if (!Enum.IsDefined(perfilPadrao)) throw new ArgumentOutOfRangeException(nameof(perfilPadrao), "Perfil inválido.");
@@ -59,6 +74,13 @@ public sealed class ConfiguracaoDoAgente
             throw new ArgumentException("Consultar outros agentes exige a ferramenta coordenacao.", nameof(podeConsultar));
         limitesDeDelegacao?.Validar();
         LimitesDeDelegacao = limitesDeDelegacao;
+        Skills = NormalizarSkills(skills);
+        Conectores = NormalizarConectores(conectores);
+        if (!Enum.IsDefined(memoria)) throw new ArgumentOutOfRangeException(nameof(memoria), "Escopo de memória inválido.");
+        // A memória é o Brain: sem a concessão brain, o escopo é sempre Nenhuma.
+        if (memoria != EscopoDeMemoria.Nenhuma && !Ferramentas.Contains(FerramentaDoDante.Brain))
+            throw new ArgumentException("Escopo de memória exige a ferramenta brain.", nameof(memoria));
+        Memoria = memoria;
     }
 
     public AgentKind Driver { get; }
@@ -76,10 +98,19 @@ public sealed class ConfiguracaoDoAgente
     public IReadOnlyList<string> PodeConsultar { get; }
     // Nulo = sem limites próprios: vale o teto global (LimitesDeDelegacao.Teto).
     public LimitesDeDelegacao? LimitesDeDelegacao { get; }
+    // Concessões da AD-116: só guardadas e exibidas; nenhuma é aplicada a sessões nesta entrega.
+    public IReadOnlyList<SkillConcedida> Skills { get; }
+    public IReadOnlyList<ConectorConcedido> Conectores { get; }
+    public EscopoDeMemoria Memoria { get; }
 
     public LimitesDeDelegacao LimitesEfetivosDeDelegacao => LimitesDeDelegacao ?? LimitesDeDelegacao.Teto;
 
     public bool DefineDelegacao => PodeConsultar.Count > 0 || LimitesDeDelegacao is not null;
+
+    public bool DefineConcessoes => Skills.Count > 0 || Conectores.Count > 0 || Memoria != EscopoDeMemoria.Nenhuma;
+
+    public int Formato => DefineConcessoes ? VersaoDoFormatoComConcessoes
+        : DefineDelegacao ? VersaoDoFormatoComDelegacao : VersaoDoFormato;
 
     public bool PodeDelegarPara(string handle) =>
         Ferramentas.Contains(FerramentaDoDante.Coordenacao) && PodeConsultar.Contains(handle);
@@ -113,6 +144,21 @@ public sealed class ConfiguracaoDoAgente
             json.WriteStartArray("capacidades");
             foreach (var capacidade in Capacidades) json.WriteStringValue(capacidade.ToString());
             json.WriteEndArray();
+            // Só no formato 3: as chaves das concessões, em ordem alfabética junto das demais.
+            if (DefineConcessoes)
+            {
+                json.WriteStartArray("conectores");
+                foreach (var conector in Conectores)
+                {
+                    json.WriteStartObject();
+                    json.WriteStartArray("ferramentas");
+                    foreach (var ferramenta in conector.Ferramentas) json.WriteStringValue(ferramenta);
+                    json.WriteEndArray();
+                    json.WriteString("nome", conector.Nome);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+            }
             // Só no formato 2 (ver o comentário da classe): sem delegação, o JSON é o do formato 1.
             if (DefineDelegacao)
             {
@@ -137,8 +183,7 @@ public sealed class ConfiguracaoDoAgente
             json.WriteStartArray("ferramentas");
             foreach (var ferramenta in Ferramentas) json.WriteStringValue(ferramenta.ToString());
             json.WriteEndArray();
-            json.WriteString("formato", (DefineDelegacao ? VersaoDoFormatoComDelegacao : VersaoDoFormato)
-                .ToString(System.Globalization.CultureInfo.InvariantCulture));
+            json.WriteString("formato", Formato.ToString(System.Globalization.CultureInfo.InvariantCulture));
             json.WriteString("instrucoes", Instrucoes);
             json.WriteStartObject("limites");
             Numero(json, "execucoesSimultaneas", Limites.ExecucoesSimultaneas);
@@ -146,6 +191,7 @@ public sealed class ConfiguracaoDoAgente
             Numero(json, "tokensPorExecucao", Limites.TokensPorExecucao);
             Numero(json, "turnosPorEtapa", Limites.TurnosPorEtapa);
             json.WriteEndObject();
+            if (DefineConcessoes) json.WriteString("memoria", Memoria.ToString());
             json.WriteString("modelo", Modelo);
             json.WriteString("perfilMaximo", PerfilMaximo.ToString());
             json.WriteString("perfilPadrao", PerfilPadrao.ToString());
@@ -153,6 +199,18 @@ public sealed class ConfiguracaoDoAgente
             json.WriteStartArray("repositorios");
             foreach (var repositorio in Repositorios) json.WriteStringValue(repositorio);
             json.WriteEndArray();
+            if (DefineConcessoes)
+            {
+                json.WriteStartArray("skills");
+                foreach (var skill in Skills)
+                {
+                    json.WriteStartObject();
+                    json.WriteString("hash", skill.Hash);
+                    json.WriteString("nome", skill.Nome);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+            }
             json.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.ToArray());
@@ -205,6 +263,71 @@ public sealed class ConfiguracaoDoAgente
             throw new ArgumentException($"No máximo {MaximoDeConsultados} agentes consultados.", nameof(valores));
         Array.Sort(lista, StringComparer.Ordinal);
         return Array.AsReadOnly(lista);
+    }
+
+    // Concessão repetida, vazia ou malformada é recusada (AD-116), em vez de deduplicada: um cadastro ambíguo não vira
+    // silenciosamente outra concessão. Ordem canônica por nome.
+    private static IReadOnlyList<SkillConcedida> NormalizarSkills(IEnumerable<SkillConcedida>? valores)
+    {
+        var lista = (valores ?? []).ToArray();
+        if (lista.Length > MaximoDeSkills)
+            throw new ArgumentException($"No máximo {MaximoDeSkills} skills.", nameof(valores));
+        foreach (var skill in lista)
+        {
+            if (skill is null) throw new ArgumentException("Skill vazia.", nameof(valores));
+            NomeDeConcessao(skill.Nome, "Skill");
+            if (skill.Hash is null || !FormatoDoHash.IsMatch(skill.Hash))
+                throw new ArgumentException($"Hash da skill {skill.Nome} inválido: use o SHA-256 em hex minúsculo.",
+                    nameof(valores));
+        }
+        Repetido(lista.Select(skill => skill.Nome), "Skill");
+        return Array.AsReadOnly(lista.Select(skill => new SkillConcedida(skill.Nome, skill.Hash))
+            .OrderBy(skill => skill.Nome, StringComparer.Ordinal).ToArray());
+    }
+
+    private static IReadOnlyList<ConectorConcedido> NormalizarConectores(IEnumerable<ConectorConcedido>? valores)
+    {
+        var lista = (valores ?? []).ToArray();
+        if (lista.Length > MaximoDeConectores)
+            throw new ArgumentException($"No máximo {MaximoDeConectores} conectores.", nameof(valores));
+        var normalizados = new List<ConectorConcedido>(lista.Length);
+        foreach (var conector in lista)
+        {
+            if (conector is null) throw new ArgumentException("Conector vazio.", nameof(valores));
+            NomeDeConcessao(conector.Nome, "Conector");
+            // Os servidores do próprio D.A.N.T.E. são concedidos por Ferramentas, nunca como conector.
+            if (conector.Nome.StartsWith("dante", StringComparison.Ordinal))
+                throw new ArgumentException($"Conector {conector.Nome} reservado: use as ferramentas do D.A.N.T.E.",
+                    nameof(valores));
+            var ferramentas = (conector.Ferramentas ?? []).ToArray();
+            if (ferramentas.Length == 0)
+                throw new ArgumentException($"Conector {conector.Nome} sem ferramentas.", nameof(valores));
+            if (ferramentas.Length > MaximoDeFerramentasPorConector)
+                throw new ArgumentException(
+                    $"No máximo {MaximoDeFerramentasPorConector} ferramentas no conector {conector.Nome}.", nameof(valores));
+            foreach (var ferramenta in ferramentas)
+                if (ferramenta is null || ferramenta.Length > TamanhoMaximoDoNomeDeConcessao ||
+                    !FormatoDaFerramenta.IsMatch(ferramenta))
+                    throw new ArgumentException($"Ferramenta inválida no conector {conector.Nome}.", nameof(valores));
+            Repetido(ferramentas, $"Ferramenta do conector {conector.Nome}");
+            Array.Sort(ferramentas, StringComparer.Ordinal);
+            normalizados.Add(new ConectorConcedido(conector.Nome, Array.AsReadOnly(ferramentas)));
+        }
+        Repetido(normalizados.Select(conector => conector.Nome), "Conector");
+        return Array.AsReadOnly(normalizados.OrderBy(conector => conector.Nome, StringComparer.Ordinal).ToArray());
+    }
+
+    private static void NomeDeConcessao(string? nome, string tipo)
+    {
+        if (string.IsNullOrEmpty(nome)) throw new ArgumentException($"{tipo} sem nome.", nameof(nome));
+        if (nome.Length > TamanhoMaximoDoNomeDeConcessao || !FormatoDoNome.IsMatch(nome))
+            throw new ArgumentException($"{tipo} com nome inválido: use minúsculas, dígitos e hífen.", nameof(nome));
+    }
+
+    private static void Repetido(IEnumerable<string> nomes, string tipo)
+    {
+        var repetido = nomes.GroupBy(nome => nome, StringComparer.Ordinal).FirstOrDefault(grupo => grupo.Count() > 1);
+        if (repetido is not null) throw new ArgumentException($"Concessão repetida ({tipo}): {repetido.Key}.", nameof(nomes));
     }
 
     private static IReadOnlyList<string> NormalizarRepositorios(IEnumerable<string>? valores)

@@ -350,7 +350,8 @@ Exemplo em um subshell com a conexão do laboratório em um arquivo de modo 0600
 ```
 
 **Arquivo de entrada**: JSON regular de até 64 KiB, que espelha os DTOs (camelCase, enums por nome). Membro
-desconhecido, `null` em lista ou campo obrigatório e enum numérico são recusados (código 2) — inclusive autor, banco
+desconhecido, propriedade repetida, `null` em lista ou campo obrigatório, enum numérico e enum que não seja exatamente
+um nome declarado (nomes combinados por vírgula, outra caixa) são recusados (código 2) — inclusive autor, banco
 ou credencial no arquivo. Sem `modelo`/`esforco`, o agente usa o padrão do driver e nenhum processo é iniciado; com
 eles, o catálogo da CLI do driver é consultado ao salvar (processo efêmero, sem turno), e a CLI avisa.
 
@@ -358,6 +359,18 @@ eles, o catálogo da CLI do driver é consultado ao salvar (processo efêmero, s
 { "handle": "codex-revisor", "nome": "Revisor Codex",
   "configuracao": { "driver": "Codex", "capacidades": ["Revisar"], "podeEscrever": false,
                     "perfilPadrao": "Plan", "perfilMaximo": "Plan", "repositorios": ["@dante"] } }
+```
+
+Concessões da [AD-116](../context/decisoes/AD-116.md), opcionais: `skills` (nome e SHA-256 da versão da skill),
+`conectores` (nome e ferramentas permitidas) e `memoria` (`Nenhuma`, `Leitura` ou `LeituraECaptura`, que exige a
+ferramenta `Brain`). Concessão repetida, vazia ou malformada é recusada. Por enquanto só são guardadas e exibidas.
+
+```json
+{ "handle": "prospector",
+  "configuracao": { "driver": "Claude", "capacidades": ["Atender", "Produzir"], "ferramentas": ["Brain"],
+                    "instrucoes": "Prospecção B2B.", "memoria": "Leitura",
+                    "skills": [ { "nome": "roteiro-de-contato", "hash": "<sha-256 em hex minúsculo>" } ],
+                    "conectores": [ { "nome": "crm", "ferramentas": ["listar_contatos", "criar_nota"] } ] } }
 ```
 
 ```json

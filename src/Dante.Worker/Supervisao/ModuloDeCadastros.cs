@@ -38,7 +38,9 @@ internal sealed class ModuloDeCadastros : IModuloDaSupervisao
     private static object AgenteExibido(AgenteDto a) => new
     {
         a.Handle, a.Nome, a.Estado, Versao = a.NumeroDaVersaoAtual, a.VersaoAtual?.HashDaConfiguracao, a.VersaoAtual?.Configuracao.Driver,
-        a.VersaoAtual?.Configuracao.Modelo, a.VersaoAtual?.Configuracao.PodeEscrever, a.VersaoAtual?.Configuracao.Capacidades
+        a.VersaoAtual?.Configuracao.Modelo, a.VersaoAtual?.Configuracao.PodeEscrever, a.VersaoAtual?.Configuracao.Capacidades,
+        // Concessões (AD-116): nomes, hashes e ferramentas; nenhum segredo.
+        a.VersaoAtual?.Configuracao.Skills, a.VersaoAtual?.Configuracao.Conectores, a.VersaoAtual?.Configuracao.Memoria
     };
 
     private static object GrupoExibido(GrupoDeAgentesDto g) => new

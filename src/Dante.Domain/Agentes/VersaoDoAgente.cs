@@ -41,6 +41,9 @@ public sealed class VersaoDoAgente : EntidadeBase
         MinutosParaIniciarDelegacao = configuracao.LimitesDeDelegacao?.MinutosParaIniciar;
         MinutosDeDelegacao = configuracao.LimitesDeDelegacao?.MinutosDeDuracao;
         ParalelismoDeDelegacoes = configuracao.LimitesDeDelegacao?.Paralelismo;
+        Skills = configuracao.Skills;
+        Conectores = configuracao.Conectores;
+        Memoria = configuracao.Memoria;
         HashDaConfiguracao = configuracao.Hash();
         IdDoAutor = idDoAutor;
         CriadaEm = criadaEm;
@@ -69,6 +72,10 @@ public sealed class VersaoDoAgente : EntidadeBase
     public int? MinutosParaIniciarDelegacao { get; private set; }
     public int? MinutosDeDelegacao { get; private set; }
     public int? ParalelismoDeDelegacoes { get; private set; }
+    // Concessões (AD-116): vazias e Nenhuma nas versões anteriores, que continuam no formato 1 ou 2 do hash.
+    public IReadOnlyList<SkillConcedida> Skills { get; private set; } = [];
+    public IReadOnlyList<ConectorConcedido> Conectores { get; private set; } = [];
+    public EscopoDeMemoria Memoria { get; private set; }
     public string HashDaConfiguracao { get; private set; } = "";
     // Pessoa (id no canal) que criou esta versão.
     public long IdDoAutor { get; private set; }
@@ -81,7 +88,8 @@ public sealed class VersaoDoAgente : EntidadeBase
         ProfundidadeMaximaDeDelegacao is { } profundidade
             ? new LimitesDeDelegacao(profundidade, DelegacoesPorExecucao ?? 0, MinutosParaIniciarDelegacao ?? 0,
                 MinutosDeDelegacao ?? 0, ParalelismoDeDelegacoes ?? 0)
-            : null);
+            : null,
+        Skills, Conectores, Memoria);
 
     // Uma linha adulterada pode nem formar uma configuração válida (consultados sem a concessão coordenacao, limite acima
     // do teto): também não é íntegra, em vez de derrubar quem confere.
