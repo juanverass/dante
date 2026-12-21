@@ -402,10 +402,15 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
             [descartada] = AcaoDoTrabalho.Descartar,
             [esgotada] = AcaoDoTrabalho.Executar
         }, acoes);
+        // O motivo traz também o reset não lido (#494, AD-158): a leitura da cota falha neste teste.
+        var reconsulta = relogio.GetUtcNow() + ControleDeContas.EsperaSemReset;
         foreach (var (id, conta) in new[] { (planejamento, AgentKind.Codex), (comum, AgentKind.Claude) })
-            Assert.Equal($"{ControleDeContas.AguardandoVaga}: a conta {conta} atingiu o limite do provider até " +
-                $"{relogio.GetUtcNow() + ControleDeContas.EsperaSemReset:yyyy-MM-dd HH:mm} UTC",
-                await Escalar<string>(banco, $"SELECT ultimo_erro FROM orquestracao.trabalhos_da_fila WHERE id = '{id}'"));
+        {
+            var motivo = await Escalar<string>(banco, $"SELECT ultimo_erro FROM orquestracao.trabalhos_da_fila WHERE id = '{id}'");
+            Assert.StartsWith($"{ControleDeContas.AguardandoVaga}: a conta {conta} atingiu o limite do provider até " +
+                $"{reconsulta:yyyy-MM-dd HH:mm} UTC (reset não lido (", motivo);
+            Assert.EndsWith($"), nova conferência em {reconsulta:u})", motivo);
+        }
         Assert.All(contas.Situacao(), c => Assert.Equal(0, c.SessoesAtivas));
     }
 

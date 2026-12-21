@@ -115,6 +115,35 @@ public sealed class ControleDeContasTests
             Assert.Throws<ContaIndisponivelException>(() => contas.ExigirContaAberta(AgentKind.Codex)).Message);
     }
 
+    // #494 com a #490 (AD-158 e AD-157): com a distribuição justa, quem espera na fila recebe o motivo do retrato, e ele também traz a
+    // cota e o reset lidos; enquanto o reset é lido, diz isso. Sem leitura da cota, diz que o reset não foi lido.
+    [Fact]
+    public async Task RetratoDaDistribuicaoJustaMostraACotaEOResetLido()
+    {
+        var contas = Contas(claude: 4);
+        var portao = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cotas.Portao = portao;
+        cotas.Sessao[AgentKind.Claude] = 100;
+        var registro = contas.RegistrarLimiteAsync(AgentKind.Claude, default);
+        Assert.Contains("(leitura do reset em andamento)", Motivo(contas.Retratar(), AgentKind.Claude));
+        portao.SetResult();
+        var ate = await registro;
+        cotas.Portao = null;
+
+        Assert.Equal($"{ControleDeContas.AguardandoVaga}: a conta Claude atingiu o limite do provider até {ate:yyyy-MM-dd HH:mm} UTC " +
+            "(cota 100% em sessão (limiar 95%), reset em 2026-12-17 14:00:00Z)", Motivo(contas.Retratar(), AgentKind.Claude));
+        // A reivindicação vê o mesmo motivo que o registro de espera.
+        using (var reserva = contas.ReservarParaReivindicacao())
+            Assert.Equal(Motivo(contas.Retratar(), AgentKind.Claude), reserva.Retrato.Contas.Single(c => c.Conta == AgentKind.Claude).Motivo);
+
+        cotas.Sessao[AgentKind.Codex] = null;
+        await contas.RegistrarLimiteAsync(AgentKind.Codex, default);
+        Assert.Contains("atingiu o limite do provider até", Motivo(contas.Retratar(), AgentKind.Codex));
+        Assert.Contains("(reset não lido", Motivo(contas.Retratar(), AgentKind.Codex));
+
+        static string? Motivo(RetratoDasContas retrato, AgentKind conta) => retrato.Contas.Single(c => c.Conta == conta).Motivo;
+    }
+
     [Fact]
     public async Task LimiteFechaAContaNaHoraEEnquantoOResetEstaSendoLido()
     {

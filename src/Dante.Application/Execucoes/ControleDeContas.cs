@@ -279,15 +279,19 @@ public sealed partial class ControleDeContas(
         lock (gate)
         {
             saturada = SaturadaAte(conta);
-            // O prazo lido ainda vale: a cota dele. Só com a primeira leitura pendente o reset ainda não é conhecido.
-            detalhe = saturadas.TryGetValue(conta, out var lido) && lido > relogio.GetUtcNow()
-                ? motivosDaSaturacao.GetValueOrDefault(conta)
-                : limitesPendentes.GetValueOrDefault(conta) > 0 ? "leitura do reset em andamento" : null;
+            detalhe = DetalheDaSaturacao(conta);
         }
         if (saturada is { } ate)
             throw new ContaIndisponivelException(
                 $"a conta {conta} atingiu o limite do provider{(detalhe is null ? "" : $": {detalhe}")}", Limitada(ate));
     }
+
+    // Sob o gate. O prazo lido ainda vale: a cota dele. Só com a primeira leitura pendente o reset ainda não é conhecido. Serve à guarda
+    // (ConferirSaturacao) e ao retrato da distribuição justa (#490, AD-157), que dá o motivo de quem espera na fila.
+    private string? DetalheDaSaturacao(AgentKind conta) =>
+        saturadas.TryGetValue(conta, out var lido) && lido > relogio.GetUtcNow()
+            ? motivosDaSaturacao.GetValueOrDefault(conta)
+            : limitesPendentes.GetValueOrDefault(conta) > 0 ? "leitura do reset em andamento" : null;
 
     private Task<LeituraDeCota> LerAsync(AgentKind conta, CancellationToken cancellationToken) =>
         LeituraDeCotaDoAgente.LerAsync(cotas, conta, opcoes[conta].LimiarPercentual, relogio.GetUtcNow, cancellationToken);
