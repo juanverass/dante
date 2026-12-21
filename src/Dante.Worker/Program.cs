@@ -19,6 +19,13 @@ if (args.FirstOrDefault() == Dante.Worker.Coordenacao.ServidorMcpDeCoordenacao.A
     return;
 }
 
+// dante_conectores (#420): iniciado pela CLI na sessão de leitura isolada que tem conector concedido; sem Telegram nem host.
+if (args.FirstOrDefault() == Dante.Worker.Conectores.ServidorMcpDeConectores.Argumento)
+{
+    Environment.ExitCode = await Dante.Worker.Conectores.ServidorMcpDeConectores.ExecutarProcessoAsync(args);
+    return;
+}
+
 // Servidor MCP de planilhas iniciado pela CLI do agente numa sessão (#224): sem Telegram nem host.
 if (args.FirstOrDefault() == ServidorMcpDePlanilhas.Argumento)
 {

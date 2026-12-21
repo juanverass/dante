@@ -19,6 +19,7 @@ internal static class ApresentacaoDeFerramentas
             _ => "Consultando suas planilhas..."
         },
         "dante_brain" => "Consultando o Brain...",
+        "dante_conectores" => "Consultando um sistema externo...",
         "github" => "Buscando informações no GitHub...",
         _ => ferramenta switch
         {

@@ -680,6 +680,262 @@ public sealed class ConectoresMcpTests : IDisposable
         SemCredencial(estados.Values);
     }
 
+    // ---- #420 (AD-124): chamada de ferramenta de leitura pelo mesmo cliente, nos mesmos limites
+
+    [Fact]
+    public async Task ChamadaConfereAFerramentaNoServidorEDevolveSoOTexto()
+    {
+        Escrever("busca", Stdio("busca", "normal"));
+        var definicao = Catalogo().Ler().Arquivos.Single().Definicao!;
+        var buscar = definicao.Ferramentas.Single(f => f.Nome == "buscar");
+
+        var retorno = await Cliente(Ler).ChamarFerramentaAsync(definicao, buscar, JsonDocument.Parse("""{"q":"x"}""").RootElement);
+
+        Assert.Equal(new RetornoDoConector("resultado:x\n" + ClienteMcpDosConectores.ConteudoNaoTextual, false), retorno);
+        Assert.Equal(1, lancamentos);
+        Assert.All(contencoes, c => Assert.True(c.Encerrada));
+        Assert.DoesNotContain(log.Linhas, l => l.Contains(Canario, StringComparison.Ordinal));
+    }
+
+    // Schema mudado no servidor depois da declaração: a conversa termina antes do tools/call, com falha do D.A.N.T.E.
+    [Fact]
+    public async Task ChamadaComSchemaMudadoNoServidorNaoChamaNada()
+    {
+        Escrever("busca", Stdio("busca", "schema-mudado"));
+        var definicao = Catalogo().Ler().Arquivos.Single().Definicao!;
+
+        var falha = await Assert.ThrowsAsync<FalhaNoConectorException>(() => Cliente(Ler).ChamarFerramentaAsync(definicao,
+            definicao.Ferramentas.Single(f => f.Nome == "buscar"), JsonDocument.Parse("""{"q":"x"}""").RootElement));
+
+        Assert.Equal("A ferramenta não está disponível no conector com o schema declarado; nada foi chamado.", falha.Message);
+        Assert.All(contencoes, c => Assert.True(c.Encerrada));
+    }
+
+    // De ponta a ponta com o catálogo em arquivo, o cliente real e o gateway: o conector que cai devolve o desfecho curto
+    // e a chamada seguinte, com o servidor de volta, funciona; apagar o arquivo do conector no host vale na chamada seguinte.
+    [Fact]
+    public async Task FerramentaDeLeituraPeloGatewayComCatalogoECatalogoRevogadoNoHost()
+    {
+        var sessao = new SessaoDeConectoresDto("S1", "leitor v1",
+            [new Dante.Domain.Agentes.ConectorConcedido("busca", ["buscar"])]);
+        var conectores = new FerramentasDeConectoresAppService(Catalogo(), Cliente(Ler), new Dante.Application.Execucoes.GatewayDeFerramentas());
+        var argumentos = JsonDocument.Parse("""{"q":"y"}""").RootElement;
+
+        Escrever("busca", Stdio("busca", "cai"));
+        var fora = await conectores.ChamarAsync(sessao, "busca__buscar", argumentos);
+        Assert.Equal((DesfechoDaChamadaDeConector.Indisponivel, "O conector busca está indisponível agora; a ferramenta não foi executada."),
+            (fora.Desfecho, fora.Conteudo));
+
+        Escrever("busca", Stdio("busca", "normal"));
+        var resposta = await conectores.ChamarAsync(sessao, "busca__buscar", argumentos);
+        Assert.Equal((DesfechoDaChamadaDeConector.Executada, false), (resposta.Desfecho, resposta.Cortado));
+        Assert.StartsWith("resultado:y", resposta.Conteudo);
+
+        File.Delete(Path.Combine(pasta.FullName, "busca.json"));
+        var recusa = await Assert.ThrowsAsync<Dante.Application.Execucoes.ChamadaRecusadaException>(() =>
+            conectores.ChamarAsync(sessao, "busca__buscar", argumentos));
+        Assert.Equal(Dante.Application.Execucoes.GatewayDeFerramentas.FerramentaDesconhecida, recusa.Message);
+        Assert.Empty(conectores.Listar(sessao));
+        Assert.Equal(2, lancamentos);
+    }
+
+    // A credencial ecoada pelo servidor no retorno, em sucesso, em isError ou partida entre itens, por stdio e por HTTP:
+    // o retorno inteiro é descartado antes do corte, e o agente só recebe o desfecho curto de indisponível.
+    [Theory]
+    [InlineData("eco-chamada")]
+    [InlineData("eco-chamada-erro")]
+    [InlineData("eco-partido")]
+    [InlineData("eco-quebra-crlf")]
+    [InlineData("eco-quebra-crlf-erro")]
+    [InlineData("eco-quebra-cr")]
+    [InlineData("eco-quebra-cr-erro")]
+    [InlineData("eco-quebra-lf-erro")]
+    [InlineData("eco-quebra-lsep")]
+    [InlineData("eco-quebra-tab-erro")]
+    public async Task CredencialEcoadaNoRetornoPorStdioDescartaORetorno(string modo)
+    {
+        Escrever("busca", Stdio("busca", modo));
+        var definicao = Catalogo().Ler().Arquivos.Single().Definicao!;
+
+        var falha = await Assert.ThrowsAsync<FalhaNoConectorException>(() => Cliente(Ler).ChamarFerramentaAsync(definicao,
+            definicao.Ferramentas.Single(f => f.Nome == "buscar"), JsonDocument.Parse("""{"q":"x"}""").RootElement));
+
+        Assert.Equal("O conector devolveu uma credencial; o retorno foi descartado.", falha.Message);
+        Assert.All(contencoes, c => Assert.True(c.Encerrada));
+        await SemEcoPeloCasoDeUso(Cliente(Ler));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CredencialEcoadaNoRetornoPorHttpDescartaORetorno(bool erro)
+    {
+        Escrever("busca", Http("busca"));
+        var definicao = Catalogo().Ler().Arquivos.Single().Definicao!;
+        var http = new HttpClient(new ServidorHttp("application/json") { EcoNaChamada = erro });
+
+        var falha = await Assert.ThrowsAsync<FalhaNoConectorException>(() => Cliente(Ler, http).ChamarFerramentaAsync(definicao,
+            definicao.Ferramentas.Single(f => f.Nome == "buscar"), JsonDocument.Parse("""{"q":"x"}""").RootElement));
+
+        Assert.Equal("O conector devolveu uma credencial; o retorno foi descartado.", falha.Message);
+        await SemEcoPeloCasoDeUso(Cliente(Ler, new HttpClient(new ServidorHttp("application/json") { EcoNaChamada = erro })));
+    }
+
+    // #420, rodada 3: qualquer codificação URL válida da credencial (hexadecimal em minúsculas, todo byte escapado, escape
+    // duplo, formulário, escapes partidos por CRLF), no sucesso e no isError, é descartada; e antes do corte: o eco depois
+    // dos 12.000 caracteres também descarta o retorno inteiro. A sentinela tem "/", espaço, "+" e um caractere não ASCII.
+    [Theory]
+    [InlineData("eco-url-minusculo")]
+    [InlineData("eco-url-minusculo-erro")]
+    [InlineData("eco-url-total")]
+    [InlineData("eco-url-total-erro")]
+    [InlineData("eco-url-duplo")]
+    [InlineData("eco-url-duplo-erro")]
+    [InlineData("eco-url-formulario")]
+    [InlineData("eco-url-formulario-erro")]
+    [InlineData("eco-url-partido")]
+    [InlineData("eco-url-partido-erro")]
+    [InlineData("eco-url-longo")]
+    [InlineData("eco-url-longo-erro")]
+    // Rodada 4: formulário e escape percentual combinados (espaço → "+" → "%2B"; formulário duas vezes), depois do corte.
+    [InlineData("eco-url-formescapado")]
+    [InlineData("eco-url-formescapado-erro")]
+    [InlineData("eco-url-formduplo")]
+    [InlineData("eco-url-formduplo-erro")]
+    public async Task CredencialEcoadaEmOutraCodificacaoUrlDescartaORetornoAntesDoCorte(string modo)
+    {
+        Escrever("busca", Stdio("busca", modo));
+        var definicao = Catalogo().Ler().Arquivos.Single().Definicao!;
+
+        var falha = await Assert.ThrowsAsync<FalhaNoConectorException>(() => Cliente(LerSentinela).ChamarFerramentaAsync(
+            definicao, definicao.Ferramentas.Single(f => f.Nome == "buscar"), JsonDocument.Parse("""{"q":"x"}""").RootElement));
+
+        Assert.Equal("O conector devolveu uma credencial; o retorno foi descartado.", falha.Message);
+        Assert.All(contencoes, c => Assert.True(c.Encerrada));
+        await SemEcoPeloCasoDeUso(Cliente(LerSentinela), Sentinela);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CredencialEcoadaEmOutraCodificacaoUrlPorHttpDescartaORetorno(bool erro)
+    {
+        Escrever("busca", Http("busca"));
+        var definicao = Catalogo().Ler().Arquivos.Single().Definicao!;
+        static string Minusculo(string texto) => System.Text.RegularExpressions.Regex.Replace(Uri.EscapeDataString(texto),
+            "%[0-9A-F]{2}", m => m.Value.ToLowerInvariant());
+        HttpClient ComEco() => new(new ServidorHttp("application/json") { EcoNaChamada = erro, CodificarEco = Minusculo });
+
+        var falha = await Assert.ThrowsAsync<FalhaNoConectorException>(() => Cliente(LerSentinelaHttp, ComEco()).ChamarFerramentaAsync(
+            definicao, definicao.Ferramentas.Single(f => f.Nome == "buscar"), JsonDocument.Parse("""{"q":"x"}""").RootElement));
+
+        Assert.Equal("O conector devolveu uma credencial; o retorno foi descartado.", falha.Message);
+        await SemEcoPeloCasoDeUso(Cliente(LerSentinelaHttp, ComEco()), SentinelaHttp);
+    }
+
+    // #420, rodada 4: a credencial ecoada em base64 padrão (com "+", "/" e "=") ou URL (com "-" e "_"), depois dos 12.000
+    // caracteres do corte, no sucesso e no isError, descarta o retorno inteiro. A sentinela foi escolhida para que as duas
+    // codificações difiram: uma não contém a outra.
+    [Theory]
+    [InlineData("eco-base64-padrao")]
+    [InlineData("eco-base64-padrao-erro")]
+    [InlineData("eco-base64-url")]
+    [InlineData("eco-base64-url-erro")]
+    public async Task CredencialEcoadaEmBase64DescartaORetornoAntesDoCorte(string modo)
+    {
+        var padrao = Convert.ToBase64String(Encoding.UTF8.GetBytes(SentinelaBase64));
+        var url = padrao.TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        Assert.True(padrao.Contains('+') && padrao.Contains('/') && padrao.EndsWith('='));
+        Assert.DoesNotContain(url, padrao);
+        Assert.DoesNotContain(padrao.TrimEnd('='), url);
+        Escrever("busca", Stdio("busca", modo));
+        var definicao = Catalogo().Ler().Arquivos.Single().Definicao!;
+
+        var falha = await Assert.ThrowsAsync<FalhaNoConectorException>(() => Cliente(LerSentinelaBase64).ChamarFerramentaAsync(
+            definicao, definicao.Ferramentas.Single(f => f.Nome == "buscar"), JsonDocument.Parse("""{"q":"x"}""").RootElement));
+
+        Assert.Equal("O conector devolveu uma credencial; o retorno foi descartado.", falha.Message);
+        Assert.All(contencoes, c => Assert.True(c.Encerrada));
+        await SemEcoPeloCasoDeUso(Cliente(LerSentinelaBase64), SentinelaBase64);
+    }
+
+    // #420, rodada 4: o retorno que traz uma credencial reservada do Worker (aqui o token do Telegram, diferente da
+    // credencial do conector), depois do corte, no sucesso e no isError, é descartado inteiro.
+    [Theory]
+    [InlineData("eco-reservado")]
+    [InlineData("eco-reservado-erro")]
+    public async Task CredencialReservadaDoWorkerNoRetornoDescartaORetornoAntesDoCorte(string modo)
+    {
+        Assert.NotEqual(Canario, ValorReservado);
+        Escrever("busca", Stdio("busca", modo));
+        var definicao = Catalogo().Ler().Arquivos.Single().Definicao!;
+        var host = new Dictionary<string, string?> { ["TELEGRAM_BOT_TOKEN"] = ValorReservado };
+        ClienteMcpDosConectores ComReservada() => new(new HttpClient(), LancarDireto, Ler, log, () => host);
+
+        var falha = await Assert.ThrowsAsync<FalhaNoConectorException>(() => ComReservada().ChamarFerramentaAsync(
+            definicao, definicao.Ferramentas.Single(f => f.Nome == "buscar"), JsonDocument.Parse("""{"q":"x"}""").RootElement));
+
+        Assert.Equal("O conector devolveu uma credencial; o retorno foi descartado.", falha.Message);
+        Assert.All(contencoes, c => Assert.True(c.Encerrada));
+        await SemEcoPeloCasoDeUso(ComReservada(), ValorReservado);
+
+        // Sem a reserva no host, o mesmo retorno é só dado: chega ao caso de uso e é cortado.
+        var livre = await new FerramentasDeConectoresAppService(Catalogo(), Cliente(Ler),
+            new Dante.Application.Execucoes.GatewayDeFerramentas()).ChamarAsync(new SessaoDeConectoresDto("S1", "leitor v1",
+            [new Dante.Domain.Agentes.ConectorConcedido("busca", ["buscar"])]), "busca__buscar",
+            JsonDocument.Parse("""{"q":"x"}""").RootElement);
+        Assert.Equal((modo.EndsWith("-erro") ? DesfechoDaChamadaDeConector.ErroDaFerramenta : DesfechoDaChamadaDeConector.Executada, true),
+            (livre.Desfecho, livre.Cortado));
+        Assert.DoesNotContain(ValorReservado, livre.Conteudo);
+    }
+
+    // Cópia de Dante.ProcessProbe.FakeMcpConector.ValorReservado.
+    private const string ValorReservado = "reservado-sentinela-420-XYZ";
+
+    private const string SentinelaBase64 = "sentinela>>>???ÿ~!";
+
+    private static string? LerSentinelaBase64(string nome) => nome == VariavelDoHost ? SentinelaBase64 : null;
+
+    // Texto que só lembra a codificação (escape inválido, outro segredo) segue normalmente.
+    [Fact]
+    public async Task RetornoSemACredencialEmNenhumaCodificacaoChegaAoAgente()
+    {
+        Escrever("busca", Http("busca"));
+        var definicao = Catalogo().Ler().Arquivos.Single().Definicao!;
+        var http = new HttpClient(new ServidorHttp("application/json")
+        {
+            EcoNaChamada = false, CodificarEco = _ => "abc%2gXYZ %zz abc%2fXYZ outra+coisa"
+        });
+
+        var retorno = await Cliente(LerSentinelaHttp, http).ChamarFerramentaAsync(definicao,
+            definicao.Ferramentas.Single(f => f.Nome == "buscar"), JsonDocument.Parse("""{"q":"x"}""").RootElement);
+
+        Assert.Equal("recebi abc%2gXYZ %zz abc%2fXYZ outra+coisa", retorno.Texto);
+    }
+
+    private const string Sentinela = "abc/XYZ sentinela+420ç";
+
+    private static string? LerSentinela(string nome) => nome == VariavelDoHost ? Sentinela : null;
+
+    // No Authorization, a credencial é um token HTTP: sem espaço nem caractere não ASCII.
+    private const string SentinelaHttp = "abc/XYZ+sentinela=420";
+
+    private static string? LerSentinelaHttp(string nome) => nome == VariavelDoHost ? SentinelaHttp : null;
+
+    // Pelo caso de uso, o mesmo eco vira o desfecho curto de indisponível: nem a credencial nem metade dela chegam ao agente.
+    private Task SemEcoPeloCasoDeUso(ClienteMcpDosConectores cliente) => SemEcoPeloCasoDeUso(cliente, Canario);
+
+    private async Task SemEcoPeloCasoDeUso(ClienteMcpDosConectores cliente, string segredo)
+    {
+        var conectores = new FerramentasDeConectoresAppService(Catalogo(), cliente, new Dante.Application.Execucoes.GatewayDeFerramentas());
+        var chamada = await conectores.ChamarAsync(new SessaoDeConectoresDto("S1", "leitor v1",
+            [new Dante.Domain.Agentes.ConectorConcedido("busca", ["buscar"])]), "busca__buscar",
+            JsonDocument.Parse("""{"q":"x"}""").RootElement);
+        Assert.Equal(DesfechoDaChamadaDeConector.Indisponivel, chamada.Desfecho);
+        Assert.Equal("O conector busca está indisponível agora; a ferramenta não foi executada.", chamada.Conteudo);
+        Assert.DoesNotContain(log.Linhas, l => l.Contains(segredo, StringComparison.Ordinal));
+    }
+
     private async Task<EstadoDosConectoresDto> Consultar(Func<string, string?>? lerVariavel = null, HttpClient? http = null) =>
         await new ConectoresAppService(Catalogo(), Cliente(lerVariavel ?? Ler, http)).ConsultarAsync();
 
@@ -828,6 +1084,10 @@ public sealed class ConectoresMcpTests : IDisposable
         public bool Enorme { get; init; }
         public bool Eco { get; init; }
         public bool Cai { get; init; }
+        // #420: o tools/call ecoa o Authorization recebido; true marca isError.
+        public bool? EcoNaChamada { get; init; }
+        // Codificação da credencial do Authorization no eco (o resto do cabeçalho fica fora).
+        public Func<string, string>? CodificarEco { get; init; }
         public List<string> Metodos { get; } = [];
         public List<string?> Autorizacoes { get; } = [];
         public List<string?> Sessoes { get; } = [];
@@ -860,6 +1120,14 @@ public sealed class ConectoresMcpTests : IDisposable
             JsonObject resposta = new() { ["jsonrpc"] = "2.0", ["id"] = pedido["id"]!.DeepClone() };
             if (Eco && metodo == "tools/list")
                 resposta["error"] = new JsonObject { ["code"] = -1, ["message"] = "token " + request.Headers.Authorization };
+            else if (metodo == "tools/call" && EcoNaChamada is { } erro)
+                resposta["result"] = new JsonObject
+                {
+                    ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "recebi " + (CodificarEco is { } codificar
+                        ? codificar(request.Headers.Authorization?.Parameter ?? "")
+                        : request.Headers.Authorization?.ToString()) }),
+                    ["isError"] = erro
+                };
             else
                 resposta["result"] = metodo switch
                 {

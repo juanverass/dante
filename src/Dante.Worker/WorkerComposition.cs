@@ -80,6 +80,11 @@ internal static class WorkerComposition
         services.AddSingleton<IProvedorDeFerramentas, FerramentasDoBrainParaAgentes>();
         // dante_coordenacao (#308): só a sessão de revisão confinada de um roteiro o recebe.
         services.AddSingleton<IProvedorDeFerramentas, Dante.Worker.Coordenacao.FerramentasDeCoordenacao>();
+        // dante_conectores (#420, AD-124): só a sessão de leitura isolada com conector concedido pela versão o recebe, e só
+        // com banco e Orquestracao:Habilitada (a mesma condição do cadastro de agentes, de onde vem a versão). Sem isso, o
+        // provedor não existe: a leitura isolada com conector concedido é recusada antes da CLI e nada é contatado.
+        if (OrquestracaoHabilitada(configuration))
+            services.AddSingleton<IProvedorDeFerramentas, Dante.Worker.Conectores.FerramentasDeConectores>();
         services.AddSingleton<IAgentToolServers, CompositorDeFerramentas>();
         services.AddSingleton<TelegramPlanilhas>();
         services.AddSingleton<SessionRegistry>();
