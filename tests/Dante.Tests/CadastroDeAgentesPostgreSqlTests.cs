@@ -100,6 +100,90 @@ public sealed class CadastroDeAgentesPostgreSqlTests
                 .GetRequiredService<ICadastroDeAgentesAppService>().ObterAsync("revisor"))!.Estado);
     }
 
+    // #412 (AD-116): as concessões voltam do banco com o hash do formato 3 e são imutáveis também por SQL direto.
+    [PostgreSqlFact]
+    public async Task ConcessoesPersistemIntegrasEOBancoRecusaAlteraLas()
+    {
+        const string hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        await using var banco = await CadastroAsync();
+        await using var provider = Provider(banco.ConnectionString);
+        await using (var escopo = provider.CreateAsyncScope())
+        {
+            var cadastro = escopo.ServiceProvider.GetRequiredService<ICadastroDeAgentesAppService>();
+            await cadastro.CriarAsync(new NovoAgenteDto("vendas", new ConfiguracaoDoAgenteDto
+            {
+                Driver = AgentKind.Claude, Capacidades = [CapacidadeDoAgente.Atender, CapacidadeDoAgente.Produzir],
+                Ferramentas = [FerramentaDoDante.Brain], Skills = [new SkillConcedida("roteiro", hash)],
+                Conectores = [new ConectorConcedido("crm", ["listar_contatos", "criar_nota"])],
+                Memoria = EscopoDeMemoria.LeituraECaptura
+            }, 1));
+            await cadastro.CriarAsync(new NovoAgenteDto("simples", new ConfiguracaoDoAgenteDto { Driver = AgentKind.Codex }, 1));
+        }
+        await using (var escopo = provider.CreateAsyncScope())
+        {
+            var cadastro = escopo.ServiceProvider.GetRequiredService<ICadastroDeAgentesAppService>();
+            var vendas = (await cadastro.ObterAsync("vendas"))!.VersaoAtual!;
+            Assert.Equal(new SkillConcedida("roteiro", hash), Assert.Single(vendas.Configuracao.Skills));
+            Assert.Equal(["criar_nota", "listar_contatos"], Assert.Single(vendas.Configuracao.Conectores).Ferramentas);
+            Assert.Equal(EscopoDeMemoria.LeituraECaptura, vendas.Configuracao.Memoria);
+            Assert.Equal([CapacidadeDoAgente.Produzir, CapacidadeDoAgente.Atender], vendas.Configuracao.Capacidades);
+            Assert.Equal((3, vendas.HashDaConfiguracao), (vendas.Configuracao.Formato, vendas.Configuracao.Hash()));
+            var simples = (await cadastro.ObterAsync("simples"))!.VersaoAtual!;
+            Assert.Equal((1, simples.HashDaConfiguracao), (simples.Configuracao.Formato, simples.Configuracao.Hash()));
+            var versoes = escopo.ServiceProvider.GetRequiredService<IVersaoDoAgenteRepository>();
+            foreach (var handle in new[] { "vendas", "simples" })
+                Assert.All(await versoes.ListarDoAgenteAsync((await cadastro.ObterAsync(handle))!.Id),
+                    versao => Assert.True(versao.Integra));
+        }
+        // Recarregada em outro escopo, a versão não aceita alteração por cast em nenhum nível das concessões.
+        await using (var escopo = provider.CreateAsyncScope())
+        {
+            var cadastro = escopo.ServiceProvider.GetRequiredService<ICadastroDeAgentesAppService>();
+            var versao = Assert.Single(await escopo.ServiceProvider.GetRequiredService<IVersaoDoAgenteRepository>()
+                .ListarDoAgenteAsync((await cadastro.ObterAsync("vendas"))!.Id));
+            Assert.Throws<NotSupportedException>(() => ((IList<string>)versao.Conectores[0].Ferramentas).Add("apagar_tudo"));
+            Assert.Throws<NotSupportedException>(() => ((IList<string>)versao.Conectores[0].Ferramentas)[0] = "apagar_tudo");
+            Assert.Throws<NotSupportedException>(() =>
+                ((IList<ConectorConcedido>)versao.Conectores).Add(new ConectorConcedido("erp", ["ler"])));
+            Assert.Throws<NotSupportedException>(() => ((IList<SkillConcedida>)versao.Skills).Clear());
+            Assert.True(versao.Integra);
+        }
+        foreach (var sql in new[]
+                 {
+                     "UPDATE orquestracao.versoes_de_agente SET skills = '[]'::jsonb",
+                     "UPDATE orquestracao.versoes_de_agente SET conectores = '[{\"nome\":\"crm\",\"ferramentas\":[\"apagar_tudo\"]}]'::jsonb",
+                     "UPDATE orquestracao.versoes_de_agente SET memoria = 'Nenhuma'",
+                     "UPDATE orquestracao.versoes_de_agente SET capacidades = '{Implementar}'"
+                 })
+            Assert.Equal(PostgresErrorCodes.RestrictViolation,
+                (await Assert.ThrowsAsync<PostgresException>(() => Executar(banco, sql))).SqlState);
+        // Uma linha nova não concede memória sem brain (a presença do Brain precisa ser verdadeira: NULL na lista não basta)
+        // nem grava escopo ou concessão fora da forma.
+        foreach (var (ferramentas, memoria, skills, conectores) in new[]
+                 {
+                     ("'{}'", "'Leitura'", "'[]'::jsonb", "'[]'::jsonb"),
+                     ("'{}'", "'LeituraECaptura'", "'[]'::jsonb", "'[]'::jsonb"),
+                     ("ARRAY[NULL]::text[]", "'Leitura'", "'[]'::jsonb", "'[]'::jsonb"),
+                     ("ARRAY[NULL]::text[]", "'LeituraECaptura'", "'[]'::jsonb", "'[]'::jsonb"),
+                     ("ARRAY['Coordenacao', NULL]::text[]", "'Leitura'", "'[]'::jsonb", "'[]'::jsonb"),
+                     ("'{Coordenacao}'", "'Leitura'", "'[]'::jsonb", "'[]'::jsonb"),
+                     ("'{Brain}'", "'Total'", "'[]'::jsonb", "'[]'::jsonb"),
+                     ("'{}'", "'Nenhuma'", "'{}'::jsonb", "'[]'::jsonb"),
+                     ("'{}'", "'Nenhuma'", "'[]'::jsonb", "'\"crm\"'::jsonb")
+                 })
+            Assert.Equal(PostgresErrorCodes.CheckViolation, (await Assert.ThrowsAsync<PostgresException>(() => Executar(banco,
+                "INSERT INTO orquestracao.versoes_de_agente (id, id_agente, numero, driver, capacidades, perfil_padrao, " +
+                "perfil_maximo, pode_escrever, ferramentas, repositorios, hash_da_configuracao, id_do_autor, criada_em, " +
+                "memoria, skills, conectores) " +
+                $"SELECT gen_random_uuid(), id, 99, 0, '{{}}', 0, 0, false, {ferramentas}, '{{}}', repeat('a', 64), 1, now(), " +
+                $"{memoria}, {skills}, {conectores} FROM orquestracao.agentes WHERE handle = 'simples'"))).SqlState);
+        // Controle: a mesma forma de INSERT, com Brain presente, é aceita; as recusas acima vêm das concessões.
+        await Executar(banco, "INSERT INTO orquestracao.versoes_de_agente (id, id_agente, numero, driver, capacidades, " +
+            "perfil_padrao, perfil_maximo, pode_escrever, ferramentas, repositorios, hash_da_configuracao, id_do_autor, " +
+            "criada_em, memoria, skills, conectores) SELECT gen_random_uuid(), id, 99, 0, '{}', 0, 0, false, '{Brain}', '{}', " +
+            "repeat('a', 64), 1, now(), 'Leitura', '[]'::jsonb, '[]'::jsonb FROM orquestracao.agentes WHERE handle = 'simples'");
+    }
+
     [PostgreSqlFact]
     public async Task HandleUnicoNoBancoViraConflitoNaCorrida()
     {
