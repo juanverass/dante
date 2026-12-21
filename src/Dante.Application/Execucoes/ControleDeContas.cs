@@ -71,6 +71,8 @@ public sealed partial class ControleDeContas(
     private readonly Dictionary<AgentKind, DateTimeOffset> renovacaoFalhouAte = [];
     // Escritas em andamento: cada uma tem só a cópia do access token do host no sandbox, sem como renovar.
     private readonly Dictionary<AgentKind, int> escritas = [];
+    // Completa na próxima vaga devolvida, de qualquer conta (#498, AD-164).
+    private TaskCompletionSource devolvida = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // Ocupa uma vaga até o descarte. conferirCota: falso quando a continuidade da execução lê a cota e decide por ela. O limite
     // real do provider (saturação registrada ou leitura do reset pendente) recusa sempre, decida quem decidir a cota (#403).
@@ -80,6 +82,7 @@ public sealed partial class ControleDeContas(
         var limites = opcoes[conta];
         // A vaga reservada pela reivindicação deste trabalho (#490, AD-157) já está contada: a guarda só confere o resto.
         var vaga = AdotarReservada(conta);
+        var contadaAqui = vaga is null;
         if (vaga is null)
         {
             var projeto = ProjetoEmCurso;
@@ -89,11 +92,12 @@ public sealed partial class ControleDeContas(
                 var atual = ativas.GetValueOrDefault(conta);
                 if (atual >= limites.SessoesSimultaneas)
                     throw new ContaIndisponivelException($"as {limites.SessoesSimultaneas} vaga(s) da conta {conta} estão ocupadas",
-                        relogio.GetUtcNow() + EsperaPorVaga);
+                        relogio.GetUtcNow() + EsperaPorVaga, porFaltaDeVaga: true);
                 // Na distribuição justa (#490, AD-157), o contínuo não toma vaga reservada para pessoas também fora da reivindicação: na
                 // troca de agente e em cada sessão seguinte do mesmo trabalho.
                 if (classe == ClasseDoTrabalho.Continuo && limites.SessoesSimultaneas - atual <= limites.ReservaParaPessoas)
-                    throw new ContaIndisponivelException(MotivoDaReserva(conta, limites), relogio.GetUtcNow() + EsperaPorVaga);
+                    throw new ContaIndisponivelException(MotivoDaReserva(conta, limites), relogio.GetUtcNow() + EsperaPorVaga,
+                        porFaltaDeVaga: true);
                 ativas[conta] = atual + 1;
                 vaga = new Vaga(this, conta);
                 // Troca de agente ou segunda sessão de um trabalho com projeto (#490, AD-157): a vaga conta para o projeto nesta conta.
@@ -112,6 +116,10 @@ public sealed partial class ControleDeContas(
         }
         catch
         {
+            // Vaga contada nesta própria admissão e recusada (cota, credencial, limite): não houve capacidade nova, e quem espera vaga
+            // não acorda por ela (#498, AD-164). Sem isso, a recusa por cota de quem espera completaria a própria espera. A reservada
+            // pela reivindicação estava contada antes: devolvê-la libera capacidade de verdade.
+            if (contadaAqui) vaga.SemAvisoDeDevolucao();
             vaga.Dispose();
             throw;
         }
@@ -174,6 +182,14 @@ public sealed partial class ControleDeContas(
             }
             return saturadas[conta];
         }
+    }
+
+    // Quem espera vaga dentro de um passo já começado (a sessão de correção pela validação, #498, AD-164) acorda pela próxima vaga
+    // devolvida em vez de só pelo prazo. Pegue a tarefa antes de tentar ocupar: uma devolução entre a recusa e a espera não se perde.
+    // Só a vaga que existia antes da admissão conta como devolvida: a de uma admissão recusada (a própria ou outra) não completa a tarefa.
+    public Task ProximaVagaDevolvida()
+    {
+        lock (gate) return devolvida.Task;
     }
 
     public IReadOnlyList<SituacaoDaContaDto> Situacao()
@@ -319,6 +335,7 @@ public sealed partial class ControleDeContas(
         private int liberada;
         private int adotada;
         private bool escrita;
+        private bool semAviso;
 
         public AgentKind Conta => conta;
         public string? Projeto { get; set; }
@@ -326,6 +343,9 @@ public sealed partial class ControleDeContas(
 
         // Só uma vez: a primeira OcuparAsync do trabalho na mesma conta a usa; as seguintes ocupam vaga própria.
         public bool Adotar() => Interlocked.Exchange(ref adotada, 1) == 0;
+
+        // Sob o descarte de uma admissão recusada: a devolução não acorda quem espera vaga (#498, AD-164).
+        public void SemAvisoDeDevolucao() => semAviso = true;
 
         public void ComEscrita()
         {
@@ -340,13 +360,20 @@ public sealed partial class ControleDeContas(
         {
             if (Interlocked.Exchange(ref liberada, 1) == 1) return;
             bool avisar;
+            TaskCompletionSource? devolvida = null;
             lock (controle.gate)
             {
                 controle.ativas[conta]--;
                 if (escrita) controle.escritas[conta]--;
                 if (Projeto is { } projeto) controle.MenosUmDoProjeto(conta, projeto);
                 avisar = !Tentativa;
+                if (!semAviso)
+                {
+                    devolvida = controle.devolvida;
+                    controle.devolvida = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
             }
+            devolvida?.TrySetResult();
             // Vaga liberada acorda a fila: o trabalho que esperava por ela não precisa do polling.
             if (avisar) controle.AoLiberarVaga?.Invoke();
         }

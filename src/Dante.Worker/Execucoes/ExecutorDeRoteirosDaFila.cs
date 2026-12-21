@@ -4,6 +4,7 @@ using Dante.Application.Agentes;
 using Dante.Application.Contextos;
 using Dante.Application.Execucoes;
 using Dante.Application.Grupos;
+using Dante.Domain.Agentes;
 using Dante.Domain.Execucoes;
 using Dante.Domain.Grupos;
 using Dante.Worker.Sessions;
@@ -56,6 +57,9 @@ public sealed class ExecutorDeRoteirosDaFila(
 
     private static readonly TimeSpan EsperaPorAutorizacao = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan EsperaPorEspaco = TimeSpan.FromMinutes(1);
+    // Teto de cada espera da sessão de correção por vaga (#498, AD-164): a recusa pelo limite do projeto não acorda pela vaga da conta.
+    private static readonly TimeSpan EsperaMaximaPelaVaga = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan EsperaMinimaPelaVaga = TimeSpan.FromSeconds(1);
     internal const string EsperandoValidacao = "Esperando o host conseguir compilar e testar o resultado";
 
     // Correções pelo próprio implementador quando build ou testes falham (#369, AD-98), antes de chamar o revisor.
@@ -177,16 +181,20 @@ public sealed class ExecutorDeRoteirosDaFila(
         // O host antes da conta (#469, AD-148): sem disco nada começa, e o revisor só é chamado com o resultado da validação.
         if (espaco?.Falta() is { } falta) throw new AmbienteIndisponivelException(falta, DateTimeOffset.UtcNow + EsperaPorEspaco);
         if (passo.Passo == TipoDePassoDoRoteiro.Revisar) await ExigirValidacaoAsync(alvo, controle, roteiro, cancellationToken);
-        // Conta do provider (#369, AD-96): a vaga fica ocupada até o fim do passo. Sem vaga, cota ou credencial,
+        // Conta do provider (#369, AD-96): a vaga fica ocupada até o fim da primeira sessão do passo; a validação no host e a
+        // gravação correm sem ela, e a sessão de correção a ocupa de novo (#498, AD-164). Sem vaga, cota ou credencial,
         // ContaIndisponivelException, e o processador devolve o trabalho sem contar tentativa. Com continuidade, quem lê a
         // cota e decide é ela, logo abaixo; o limite real do provider recusa mesmo assim (#403), aqui e de novo logo antes da
         // primeira sessão (TurnoAsync), porque a leitura da continuidade pode demorar.
         // O limite do projeto vem antes (#480, AD-154): quem espera por ele não segura a vaga de outro projeto.
         // Sob autorização com prazo não há limite, mas a sessão conta: se a operação a substituir no meio, o limite já a enxerga.
-        using var doProjeto = daEsteira is null ? null : sessoesPorProjeto.Ocupar(daEsteira.Alias, daEsteira.Sessoes ?? int.MaxValue);
-        using var vaga = contas is null ? null : await contas.OcuparAsync(versao.Configuracao.Driver,
-            passo.Passo != TipoDePassoDoRoteiro.Revisar,
-            conferirCota: roteiro.Continuidade is null || passo.Passo == TipoDePassoDoRoteiro.Revisar, cancellationToken);
+        // A readmissão da correção relê o limite vigente do projeto (AD-154): pausada ou revogada a autorização, o passo iniciado termina
+        // com o último limite; assumido por outra operação, vale o dela.
+        using var vagas = new VagasDoPasso(sessoesPorProjeto, daEsteira?.Alias, daEsteira?.Sessoes ?? int.MaxValue, contas,
+            versao.Configuracao.Driver, escrita: passo.Passo != TipoDePassoDoRoteiro.Revisar,
+            conferirCota: roteiro.Continuidade is null || passo.Passo == TipoDePassoDoRoteiro.Revisar,
+            limiteVigente: daEsteira is null ? null : token => LimiteVigenteDoProjetoAsync(alvo.IdExecucao, token));
+        await vagas.OcuparAsync(cancellationToken);
         // Continuidade por cota (#344): na fronteira do passo de escrita, antes de qualquer worktree ou processo, a cota
         // dos implementadores é lida e a decisão gravada sob posse. Se o passo não segue com este papel (troca, pausa ou
         // bloqueio), o trabalho já terminou: nada mais roda aqui.
@@ -230,7 +238,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                     await FalharAsync(alvo, controle, roteiro, invalidaNaContinuacao);
                     return;
                 }
-                await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
+                await EscreverAsync(alvo, controle, roteiro, passo, participante, versao, vagas,
                     PromptDeImplementacao(roteiro, participante, objetivo) + continuacao, cancellationToken);
                 break;
             case TipoDePassoDoRoteiro.Implementar:
@@ -239,7 +247,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                     await FalharAsync(alvo, controle, roteiro, recusaDaReserva);
                     return;
                 }
-                await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
+                await EscreverAsync(alvo, controle, roteiro, passo, participante, versao, vagas,
                     PromptDeImplementacao(roteiro, participante, objetivo) + continuacao, cancellationToken);
                 break;
             case TipoDePassoDoRoteiro.Corrigir:
@@ -251,12 +259,12 @@ public sealed class ExecutorDeRoteirosDaFila(
                     return;
                 }
                 var revisoes = await VereditosAsync(roteiro, cancellationToken);
-                await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
+                await EscreverAsync(alvo, controle, roteiro, passo, participante, versao, vagas,
                     PromptDeCorrecao(roteiro, participante, objetivo, passo.Rodada, revisoes, roteiro.UltimaInstrucaoDeCorrecao) +
                     continuacao, cancellationToken);
                 break;
             default:
-                await RevisarAsync(alvo, controle, roteiro, passo, participante, versao, objetivo, cancellationToken);
+                await RevisarAsync(alvo, controle, roteiro, passo, participante, versao, vagas, objetivo, cancellationToken);
                 break;
         }
     }
@@ -274,6 +282,19 @@ public sealed class ExecutorDeRoteirosDaFila(
         if (autorizacao?.Vigente(agora) == true) return autorizacao;
         throw new AmbienteIndisponivelException(autorizacao is { Estado: EstadoDaAutorizacaoPrevia.Pausada } && !autorizacao.Venceu(agora)
             ? "autorização pausada" : IssueDaEsteira.SemAutorizacao, agora + EsperaPorAutorizacao);
+    }
+
+    // Nulo fora de vigor: quem decide o que fazer é quem chama (o passo já iniciado continua com o último limite).
+    private async Task<int?> LimiteVigenteDoProjetoAsync(Guid idExecucao, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await AutorizacaoDaExecucaoAsync(idExecucao, cancellationToken) is { } vigente ? vigente.Sessoes ?? int.MaxValue : null;
+        }
+        catch (AmbienteIndisponivelException)
+        {
+            return null;
+        }
     }
 
     public async Task AoInterromperAsync(ExecucaoInterrompidaDto interrupcao, CancellationToken cancellationToken)
@@ -296,7 +317,7 @@ public sealed class ExecutorDeRoteirosDaFila(
 
     // Implementar ou corrigir: sessão de escrita confinada só nas worktrees prontas da execução.
     private async Task EscreverAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, RoteiroDaExecucaoDto roteiro,
-        PassoExecutadoDto passo, ParticipanteDaExecucaoDto participante, VersaoDoAgenteDto versao, string prompt,
+        PassoExecutadoDto passo, ParticipanteDaExecucaoDto participante, VersaoDoAgenteDto versao, VagasDoPasso vagas, string prompt,
         CancellationToken cancellationToken)
     {
         var configuracao = versao.Configuracao;
@@ -334,6 +355,9 @@ public sealed class ExecutorDeRoteirosDaFila(
             try
             {
                 resultado = await TurnoAsync(alvo, controle, roteiro, pedido, prompt, lembrete: null, limite, cancellationToken);
+                // Sessão encerrada: a vaga da conta e a do projeto voltam antes da validação no host (#498, AD-164). Outro passo
+                // as usa enquanto o host compila e testa; a sessão de correção as ocupa de novo.
+                vagas.Devolver();
                 // Build e testes no host, com a sessão já encerrada. Reprovado, uma sessão nova do mesmo agente recebe a falha e
                 // corrige na mesma worktree. Esgotadas as correções, o passo segue, e o revisor e o gate veem a reprovação.
                 for (var tentativa = 1; resultado.EstadoFinal == EstadoDaEtapa.Concluida &&
@@ -356,26 +380,14 @@ public sealed class ExecutorDeRoteirosDaFila(
                     logger.LogInformation("Validação de {Execucao}: {Situacao}, etapa {Etapa}, tentativa {Tentativa}, {Segundos}s.",
                         roteiro.Codigo, validado.Situacao, validado.Etapa, tentativa, (int)validado.Duracao.TotalSeconds);
                     if (validado.Situacao != SituacaoDaValidacao.Reprovada || tentativa > CorrecoesPelaValidacao) break;
-                    // A vaga cobriu a credencial para uma sessão; a próxima do mesmo passo pode já não caber nela. A causa fica no
-                    // ledger em vez de uma recusa genérica de abertura, e a esteira sabe que o passo pode continuar (AD-142).
-                    if (contas?.CredencialInsuficiente(configuracao.Driver) is { } curta)
+                    if (await OcuparParaCorrecaoAsync(roteiro, vagas, limite, configuracao.Driver, cancellationToken) is { } recusada)
                     {
-                        resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: curta);
-                        break;
-                    }
-                    // O limite do provider, recebido por esta ou por outra execução durante a validação, também fecha a conta para
-                    // a sessão de correção (#403, AD-133): a vaga não é reaberta e a worktree com o trabalho fica para quem
-                    // continua. O desfecho é o de um limite no turno (continuidade, ou falha comum sem ela), sem nova leitura do
-                    // reset: quem recebeu o limite já a fez.
-                    if (contas?.LimiteDoProviderAte(configuracao.Driver) is { } fechadaAte)
-                    {
-                        saturadaNaCorrecao = limite.Erro ?? $"a conta {configuracao.Driver} atingiu o limite de uso do provider " +
-                            $"até {fechadaAte:u}; a sessão de correção não foi aberta.";
-                        resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: saturadaNaCorrecao);
+                        (resultado, saturadaNaCorrecao) = recusada;
                         break;
                     }
                     resultado = await TurnoAsync(alvo, controle, roteiro, pedido, PromptDaValidacao(prompt, validado), lembrete: null,
                         limite, cancellationToken);
+                    vagas.Devolver();
                 }
             }
             finally
@@ -406,6 +418,59 @@ public sealed class ExecutorDeRoteirosDaFila(
             return;
         }
         await ConcluirAsync(alvo, controle, roteiro, passo, new ConclusaoDoPassoDto(resultado));
+    }
+
+    // Vagas da sessão de correção pela validação (#498, AD-164): as mesmas regras da admissão, sob a mesma trava. Enquanto a conta ou o
+    // projeto não têm vaga (ou a cota não deixa), o passo espera aqui, com a worktree e o histórico dele, sem voltar à fila e sem contar
+    // tentativa; o dono recebe o motivo uma vez e o log registra cada mudança dele. Sem capacidade, a espera acorda pela próxima vaga
+    // devolvida por outro passo ou pelo prazo da recusa; recusada por cota ou credencial, só pelo prazo. Nulo quando as vagas foram ocupadas; senão, o desfecho do passo sem a sessão de correção:
+    // * credencial que não cobre outra sessão: a causa fica no ledger em vez de uma recusa genérica de abertura, e a esteira sabe que o
+    //   passo pode continuar (AD-142);
+    // * limite do provider, recebido por esta ou por outra execução durante a validação ou a espera (#403, AD-133): a worktree com o
+    //   trabalho fica para quem continua, e o desfecho é o de um limite no turno (continuidade, ou falha comum sem ela), sem nova
+    //   leitura do reset: quem recebeu o limite já a fez.
+    private async Task<(ResultadoDaEtapaDto Resultado, string? Saturada)?> OcuparParaCorrecaoAsync(RoteiroDaExecucaoDto roteiro,
+        VagasDoPasso vagas, LimiteDaConta limite, AgentKind conta, CancellationToken cancellationToken)
+    {
+        string? motivoAnterior = null;
+        while (true)
+        {
+            if (contas?.CredencialInsuficiente(conta) is { } curta)
+                return (new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: curta), null);
+            if (contas?.LimiteDoProviderAte(conta) is { } fechadaAte)
+            {
+                var saturada = limite.Erro ?? $"a conta {conta} atingiu o limite de uso do provider até {fechadaAte:u}; a sessão de " +
+                    "correção não foi aberta.";
+                return (new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: saturada), saturada);
+            }
+            var devolvida = contas?.ProximaVagaDevolvida() ?? new TaskCompletionSource().Task;
+            try
+            {
+                await vagas.OcuparAsync(cancellationToken);
+                if (motivoAnterior is not null)
+                    logger.LogInformation("Roteiro {Execucao}: vaga ocupada para a sessão de correção.", roteiro.Codigo);
+                return null;
+            }
+            catch (ContaIndisponivelException espera)
+            {
+                if (motivoAnterior is null)
+                    await AvisarAsync(roteiro, $"Roteiro {roteiro.Codigo}: a correção pedida pela validação espera vaga " +
+                        $"({espera.Message}). O passo continua na mesma worktree e não conta tentativa.");
+                if (espera.Message != motivoAnterior)
+                    logger.LogInformation("Roteiro {Execucao}: sessão de correção esperando vaga: {Motivo}", roteiro.Codigo, espera.Message);
+                motivoAnterior = espera.Message;
+                var prazo = espera.DisponivelEm - DateTimeOffset.UtcNow;
+                if (prazo < EsperaMinimaPelaVaga) prazo = EsperaMinimaPelaVaga;
+                // Só a recusa por capacidade acorda pela vaga devolvida; cota e credencial esperam o prazo delas, sem nova leitura antes.
+                if (espera.PorFaltaDeVaga)
+                {
+                    if (prazo > EsperaMaximaPelaVaga) prazo = EsperaMaximaPelaVaga;
+                    await Task.WhenAny(devolvida, Task.Delay(prazo, cancellationToken));
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+                else await Task.Delay(prazo, cancellationToken);
+            }
+        }
     }
 
     private async Task MonitorarAsync(RoteiroDaExecucaoDto roteiro, ExecucaoSobPosse controle, TimeSpan intervalo,
@@ -526,7 +591,7 @@ public sealed class ExecutorDeRoteirosDaFila(
 
     // Revisar: diff e hash da worktree, sessão Codex somente leitura com o dante_coordenacao no escopo, veredito.
     private async Task RevisarAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, RoteiroDaExecucaoDto roteiro,
-        PassoExecutadoDto passo, ParticipanteDaExecucaoDto participante, VersaoDoAgenteDto versao, string objetivo,
+        PassoExecutadoDto passo, ParticipanteDaExecucaoDto participante, VersaoDoAgenteDto versao, VagasDoPasso vagas, string objetivo,
         CancellationToken cancellationToken)
     {
         IReadOnlyList<WorktreeDaExecucaoDto> worktrees;
@@ -582,6 +647,8 @@ public sealed class ExecutorDeRoteirosDaFila(
                   "dante_coordenacao (aprovado, requer_correcoes com os itens, ou bloqueado); texto livre não conta."
                 : null,
             limite, cancellationToken, visto => observado = visto);
+        // Sessão encerrada: a vaga volta à conta antes de gravar o veredito e o desfecho (#498, AD-164).
+        vagas.Devolver();
         // Limite real durante a revisão (#369, AD-96): a revisão só lê, então o passo volta à fila e recomeça, em sessão nova,
         // quando a conta voltar. Um veredito já registrado no turno do limite vale (#403): o passo segue como uma revisão
         // concluída, pela mesma conferência do hash e pelo veredito, e a conta continua fechada pelo limite.

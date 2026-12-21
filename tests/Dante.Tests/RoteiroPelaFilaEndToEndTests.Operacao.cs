@@ -118,6 +118,44 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.AteAsync(() => e.Implementando().Length == 2);
     }
 
+    // #498 (AD-164) com AD-154: a sessão de correção pela validação readmite pelo limite de sessões vigente, não pelo da primeira admissão.
+    // Reduzido de 2 para 1 enquanto o host valida a #7, e com a #8 implementando, a correção da #7 espera em vez de abrir a segunda
+    // sessão do projeto; abre quando a #8 encerra a dela.
+    [PostgreSqlFact]
+    public async Task CorrecaoPelaValidacaoRespeitaOLimiteDoProjetoReduzidoDuranteAValidacao()
+    {
+        await using var banco = await FilaAsync();
+        await using var e = await EsteiraDeTeste.CriarAsync(banco);
+        e.Politica(labelPorIssue: false);
+        Pronta(e, 7);
+        var operacao = await OperarAsync(e, demandas: 2, sessoes: 2);
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        var sete = e.Implementando().Single();
+        var segura = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        e.Validacao.Segurar = segura;
+        e.Validacao.Situacao = SituacaoDaValidacao.Reprovada;
+        await ImplementarAsync(e, sete);
+        await e.AteAsync(() => e.Validacao.Chamadas == 1);
+
+        await e.AutorizacoesAsync(s => s.AlterarCapacidadeAsync(DonoDaEsteira, operacao.Id, 2, 1));
+        Pronta(e, 8);
+        await e.AteAsync(() => e.Implementando().Length == 1);
+        var oito = e.Implementando().Single();
+        e.Validacao.Segurar = null;
+        segura.SetResult();
+
+        // Reprovada a #7, a correção espera a vaga do projeto: a conta Claude tem outra livre, mas o limite vigente é 1.
+        Assert.Contains("o limite do projeto é 1", await e.A.MensagemAsync(m => m.Contains("espera vaga")));
+        await Task.Delay(500);
+        Assert.DoesNotContain(e.A.Drivers.Created, d => d.Calls.Any(c => c.StartsWith("turn:O build e os testes")));
+        Assert.False(oito.Disposed);
+
+        e.Validacao.Situacao = SituacaoDaValidacao.Aprovada;
+        await ImplementarAsync(e, oito);
+        var correcao = await e.A.DriverAsync(c => c.StartsWith("turn:O build e os testes"));
+        Assert.Equal(sete.StartOptions!.WorkingDirectory, correcao.StartOptions!.WorkingDirectory);
+    }
+
     // A transição pedida: a autorização com lista e prazo, com trabalho em curso, vira operação permanente sem perder nada.
     [PostgreSqlFact]
     public async Task AutorizacaoComPrazoViraOperacaoLevandoOQueEstaEmCursoMesmoComOutraPolitica()

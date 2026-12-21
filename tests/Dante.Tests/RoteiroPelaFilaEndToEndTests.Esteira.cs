@@ -445,12 +445,16 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
     {
         public bool Declarada { get; set; } = true;
         public bool Configurada(string alias) => Declarada;
-        public Task<ResultadoDaValidacaoDto> ValidarAsync(WorktreePlanejada worktree, string hashDoArtefato,
+        public async Task<ResultadoDaValidacaoDto> ValidarAsync(WorktreePlanejada worktree, string hashDoArtefato,
             CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref chamadas);
-            return Task.FromResult(new ResultadoDaValidacaoDto(Situacao, hashDoArtefato));
+            // Segura a validação em curso até o teste soltar (o que acontece no host enquanto ela roda).
+            if (Segurar is { } segurar) await segurar.Task.WaitAsync(cancellationToken);
+            return new ResultadoDaValidacaoDto(Situacao, hashDoArtefato);
         }
+
+        public volatile TaskCompletionSource? Segurar;
 
         private int chamadas;
         public int Chamadas => Volatile.Read(ref chamadas);
