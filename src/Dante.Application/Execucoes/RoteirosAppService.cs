@@ -79,17 +79,20 @@ public sealed partial class RoteirosAppService(
         foreach (var participante in snapshot) await participantes.AdicionarAsync(participante, cancellationToken);
         await roteiros.AdicionarAsync(roteiro, cancellationToken);
         await etapas.AdicionarAsync(primeira, cancellationToken);
+        var criada = new Dictionary<string, string?>
+        {
+            ["tipo"] = execucao.Tipo.ToString(),
+            ["grupo"] = roteiro.NomeDoGrupo,
+            ["versao"] = Numero(roteiro.NumeroDaVersaoDoGrupo),
+            ["snapshot"] = roteiro.HashDoSnapshot[..12],
+            ["objetivoRedigido"] = alterado ? "sim" : "nao"
+        };
+        // A prioridade da Issue fica no ledger com a execução (#500, AD-166): a fila a lê da raiz a cada passo, sem o GitHub.
+        if (novo.Origem?.Prioridade is { } prioridade) criada[PrioridadeDaIssue.Chave] = PrioridadeDaIssue.Formatar(prioridade);
         await eventos.AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao, TipoDeEventoDeOrquestracao.ExecucaoCriada,
-            Json(new()
-            {
-                ["tipo"] = execucao.Tipo.ToString(),
-                ["grupo"] = roteiro.NomeDoGrupo,
-                ["versao"] = Numero(roteiro.NumeroDaVersaoDoGrupo),
-                ["snapshot"] = roteiro.HashDoSnapshot[..12],
-                ["objetivoRedigido"] = alterado ? "sim" : "nao"
-            }), agora), cancellationToken);
+            Json(criada), agora), cancellationToken);
         await fila.EnfileirarAsync(TrabalhoDaFila.AvancarExecucao(execucao, primeira, novo.ChaveDeDeduplicacao, agora,
-                disponivelEm: novo.AguardarClaim ? DateTimeOffset.MaxValue : null),
+                prioridade: novo.Origem?.Prioridade ?? 0, disponivelEm: novo.AguardarClaim ? DateTimeOffset.MaxValue : null),
             cancellationToken);
         // Esteira (#369, AD-97): o vínculo com a autorização nasce com a execução ou nada nasce. O banco trava a autorização e
         // confere vigência, limite e paralelismo.

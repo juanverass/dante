@@ -12,8 +12,11 @@ public enum ClasseDoTrabalho
 
 // Trabalho pronto como a reivindicação justa o vê, tudo lido do banco: conta pela versão do agente da etapa (nula quando o trabalho
 // não abre sessão de agente), projeto pelo alias do contexto da execução ("" fora de repositório) e classe pela Issue da esteira.
-// A prioridade legada do trabalho não entra aqui: ela só vale na ordem de sempre, com a distribuição desligada.
-public sealed record CandidatoDaFila(Guid Id, AgentKind? Conta, string Projeto, ClasseDoTrabalho Classe, DateTimeOffset CriadoEm);
+// A prioridade legada do trabalho não entra aqui: ela só vale na ordem de sempre, com a distribuição desligada. PrioridadeDaIssue e
+// RaizCriadaEm (#500, AD-166) vêm da raiz da execução: a posição da Issue na política, gravada pela esteira (nula sem Issue), e a
+// criação da raiz, que nenhum passo, devolução ou retomada muda (nula sem execução).
+public sealed record CandidatoDaFila(Guid Id, AgentKind? Conta, string Projeto, ClasseDoTrabalho Classe, DateTimeOffset CriadoEm,
+    int? PrioridadeDaIssue = null, DateTimeOffset? RaizCriadaEm = null);
 
 // Uma conta no instante da reivindicação. Com vaga para pessoa, a vaga já está reservada para esta reivindicação; Motivo diz por que
 // a classe recusada espera (sem vaga ou saturada vale para as duas; só a reserva recusa apenas o contínuo).
@@ -29,8 +32,11 @@ public sealed record RetratoDasContas(IReadOnlyList<ContaNoRetrato> Contas, IRea
 public sealed record TrabalhoEsperando(Guid Id, string Motivo);
 
 // Escolha justa entre os trabalhos prontos (#490, AD-157). Ordem: classe (pessoa, depois contínuo), projeto com menos vagas em uso
-// naquela conta, projeto atendido há mais tempo naquela conta e, por fim, ordem de chegada (criado_em, que a devolução não muda). A
-// prioridade legada não passa por cima da distribuição entre projetos. Quem não abre sessão não espera vaga; quem abriria sessão numa conta que não admite a sua
+// naquela conta, projeto atendido há mais tempo naquela conta e ordem de chegada (criado_em, que a devolução não muda): essa ordem
+// escolhe a classe e o projeto de cada posição, inclusive no empate entre projetos. Dentro do projeto escolhido (#500,
+// AD-166), entre os trabalhos da mesma classe com vagas em uso e última vez empatadas, mesmo em contas diferentes, o trabalho da posição sai por prioridade da Issue, antiguidade da execução raiz (a execução em curso não perde o lugar a
+// cada passo), criado_em e id; sem prioridade (pedido de pessoa, execução sem Issue), depois dos que têm, só por criado_em e id, como
+// antes. Nenhuma prioridade passa por cima da distribuição entre projetos. Quem não abre sessão não espera vaga; quem abriria sessão numa conta que não admite a sua
 // classe espera, com o motivo. Conta fora do retrato não é barrada aqui: OcuparAsync continua como guarda.
 public static class DistribuicaoDaFila
 {
@@ -50,13 +56,28 @@ public static class DistribuicaoDaFila
                 esperando.Add(new TrabalhoEsperando(candidato.Id, situacao.Motivo ?? $"Aguardando vaga da conta {conta}"));
             else elegiveis.Add(candidato);
         }
+        // A ordem da AD-157 decide de que grupo sai cada posição, também no empate entre projetos; a ordem de dentro do grupo (#500,
+        // AD-166) só decide qual trabalho do grupo ocupa a posição. O grupo é a classe, o projeto e a chave que a AD-157 olha antes da
+        // chegada (vagas em uso e última vez na conta do trabalho), não a conta: trabalhos do mesmo projeto e classe em contas
+        // diferentes, com uso e vez empatados, ocupam posições que a AD-157 não distingue e se desempatam por prioridade e raiz.
+        var dentroDoGrupo = elegiveis
+            .OrderBy(c => c.PrioridadeDaIssue ?? int.MaxValue)
+            .ThenBy(c => c.PrioridadeDaIssue is null ? c.CriadoEm : c.RaizCriadaEm ?? c.CriadoEm)
+            .ThenBy(c => c.CriadoEm)
+            .ThenBy(c => c.Id)
+            .GroupBy(Grupo)
+            .ToDictionary(g => g.Key, g => new Queue<CandidatoDaFila>(g));
         return (elegiveis
             .OrderBy(c => c.Classe)
             .ThenBy(c => Projeto(c)?.EmUso ?? 0)
             .ThenBy(c => Projeto(c)?.UltimaVez ?? 0)
             .ThenBy(c => c.CriadoEm)
             .ThenBy(c => c.Id)
+            .Select(c => dentroDoGrupo[Grupo(c)].Dequeue())
             .ToArray(), esperando);
+
+        (ClasseDoTrabalho, string, int, long) Grupo(CandidatoDaFila candidato) =>
+            (candidato.Classe, candidato.Projeto, Projeto(candidato)?.EmUso ?? 0, Projeto(candidato)?.UltimaVez ?? 0);
 
         ProjetoNaConta? Projeto(CandidatoDaFila candidato) =>
             candidato.Conta is { } conta && projetos.TryGetValue((conta, candidato.Projeto), out var projeto) ? projeto : null;

@@ -177,7 +177,8 @@ public sealed class EsteiraAppService(
                 if (plano.Situacao == SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana && plano.HashDoGrupo == autorizado.HashDaVersao)
                     return new(Motivo(opcao), candidata.Identidade.Numero, grupo, objetivo)
                     {
-                        Tentativa = 1 + assumidas.Where(i => i.Issue == opcao.Issue).Select(i => i.Tentativa).DefaultIfEmpty().Max()
+                        Tentativa = 1 + assumidas.Where(i => i.Issue == opcao.Issue).Select(i => i.Tentativa).DefaultIfEmpty().Max(),
+                        Prioridade = opcao.Prioridade
                     };
                 // Cota e confinamento são do grupo, não da Issue: outra Issue daria no mesmo.
                 recusas.Add($"{autorizado.Nome}: {plano.Bloqueadores.FirstOrDefault()?.Motivo ?? "o plano mudou durante a leitura"}");

@@ -456,6 +456,97 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
         Assert.Equal((true, false), (codex.AdmitePessoa, codex.AdmiteContinuo));
     }
 
+    // #500 (AD-166), o cenário do piloto: a E71 (#494, p0) admitida às 22:00 enfileira o passo seguinte às 23:02; a E76 (#411, p2)
+    // foi admitida às 22:31 e a E77 (#497, p0) às 22:40, ambas com o primeiro passo na fila antes do passo da E71. A reivindicação lê
+    // prioridade e antiguidade do ledger: a vaga vai para a E71, depois a E77 e só então a E76.
+    [PostgreSqlFact]
+    public async Task ReivindicacaoLePrioridadeEAntiguidadeDoLedger()
+    {
+        await using var banco = await FilaAsync();
+        var relogio = new RelogioManual(Inicio);
+        await using var provider = Provider(banco.ConnectionString, relogio);
+        var contas = Contas(relogio, claude: 1);
+        var autorizacao = await AutorizarAsync(provider, paralelismo: 3);
+        var noite = Inicio.AddMinutes(-90);
+        var e76 = await TrabalhoAsync(provider, AgentKind.Claude, "@app", 0, autorizacao, issue: 411,
+            criadoEm: noite.AddMinutes(31), prioridade: 2);
+        var e77 = await TrabalhoAsync(provider, AgentKind.Claude, "@app", 0, autorizacao, issue: 497,
+            criadoEm: noite.AddMinutes(40), prioridade: 0);
+        var e71 = await TrabalhoAsync(provider, AgentKind.Claude, "@app", 0, autorizacao, issue: 494,
+            criadoEm: noite.AddMinutes(62), prioridade: 0, raizCriadaEm: noite);
+        var eu = Processador();
+
+        var ordem = new List<Guid>();
+        while (await ReivindicarJustoAsync(provider, contas, eu) is { Trabalho: { } trabalho, Vaga: { } vaga })
+        {
+            Assert.Equal((ClasseDoTrabalho.Continuo, "@app"), (trabalho.Classe, trabalho.Projeto));
+            ordem.Add(trabalho.Id);
+            await ConcluirAsync(provider, trabalho);
+            vaga.Dispose();
+        }
+        Assert.Equal([e71, e77, e76], ordem);
+        Assert.All(contas.Situacao(), c => Assert.Equal(0, c.SessoesAtivas));
+    }
+
+    // #500 (AD-166): com a distribuição desligada, o trabalho de uma Issue P0 sai antes do de uma P2 que entrou antes, pela prioridade
+    // gravada quando o trabalho é enfileirado: o primeiro passo, com a execução ainda na unidade de trabalho, e o passo seguinte, lido
+    // do ledger já gravado. Pedido de pessoa fica com a prioridade de sempre.
+    [PostgreSqlFact]
+    public async Task ComADistribuicaoDesligadaAIssueP0SaiAntesDaP2()
+    {
+        await using var banco = await FilaAsync();
+        var relogio = new RelogioManual(Inicio);
+        await using var provider = Provider(banco.ConnectionString, relogio);
+        var autorizacao = await AutorizarAsync(provider);
+        var p2 = await TrabalhoAsync(provider, AgentKind.Claude, "@app", 1, autorizacao, issue: 411, prioridade: 2);
+        var pessoa = await TrabalhoAsync(provider, AgentKind.Claude, "@app", 2);
+        var p0 = await TrabalhoAsync(provider, AgentKind.Claude, "@app", 3, autorizacao, issue: 494, prioridade: 0);
+        var seguinteDaP2 = await PassoSeguinteAsync(provider, await IdDaExecucaoAsync(banco, p2), Inicio.AddMinutes(-90));
+        Assert.Equal((2, 0, 0, 2), (await Escalar<int>(banco, $"SELECT prioridade FROM orquestracao.trabalhos_da_fila WHERE id = '{p2}'"),
+            await Escalar<int>(banco, $"SELECT prioridade FROM orquestracao.trabalhos_da_fila WHERE id = '{pessoa}'"),
+            await Escalar<int>(banco, $"SELECT prioridade FROM orquestracao.trabalhos_da_fila WHERE id = '{p0}'"),
+            await Escalar<int>(banco, $"SELECT prioridade FROM orquestracao.trabalhos_da_fila WHERE id = '{seguinteDaP2}'")));
+        var eu = Processador();
+
+        var ordem = new List<Guid>();
+        while (await ReivindicarAsync(provider, eu) is { } trabalho)
+        {
+            ordem.Add(trabalho.Id);
+            await ConcluirAsync(provider, trabalho);
+        }
+        Assert.Equal([pessoa, p0, p2, seguinteDaP2], ordem);
+    }
+
+    // #500 (AD-166), revisão: no empate entre projetos nunca atendidos, a vaga vai para o projeto da AD-157 (o de chegada mais antiga),
+    // não para a P0 nova do outro projeto. Sem prioridade, dois pedidos de pessoa do mesmo projeto saem pela chegada do trabalho, não
+    // pela criação da raiz: o passo das 12h com raiz às 10h fica atrás do enfileirado às 11h com raiz às 11h.
+    [PostgreSqlFact]
+    public async Task PrioridadeNaoDecideOEmpateEntreProjetosNemOrdenaPedidosSemIssue()
+    {
+        await using var banco = await FilaAsync();
+        var relogio = new RelogioManual(Inicio);
+        await using var provider = Provider(banco.ConnectionString, relogio);
+        var contas = Contas(relogio, claude: 1);
+        var autorizacao = await AutorizarAsync(provider, paralelismo: 3);
+        var noite = Inicio.AddHours(-3);
+        var p3DeA = await TrabalhoAsync(provider, AgentKind.Claude, "@a", 0, autorizacao, issue: 1, criadoEm: noite, prioridade: 3);
+        var p0DeB = await TrabalhoAsync(provider, AgentKind.Claude, "@b", 0, autorizacao, issue: 2, criadoEm: noite.AddMinutes(30),
+            prioridade: 0);
+        var raizAntigaPassoNovo = await TrabalhoAsync(provider, AgentKind.Claude, "@p", 0, criadoEm: noite.AddHours(2),
+            raizCriadaEm: noite);
+        var raizNovaPassoAntigo = await TrabalhoAsync(provider, AgentKind.Claude, "@p", 0, criadoEm: noite.AddHours(1));
+        var eu = Processador();
+
+        var ordem = new List<Guid>();
+        while (await ReivindicarJustoAsync(provider, contas, eu) is { Trabalho: { } trabalho, Vaga: { } vaga })
+        {
+            ordem.Add(trabalho.Id);
+            await ConcluirAsync(provider, trabalho);
+            vaga.Dispose();
+        }
+        Assert.Equal([raizNovaPassoAntigo, raizAntigaPassoNovo, p3DeA, p0DeB], ordem);
+    }
+
     // ---- apoio ----
 
     private static ControleDeContas Contas(TimeProvider relogio, int claude = 1, int codex = 1, int reservaCodex = 0) =>
@@ -512,8 +603,11 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
     // autorização, a raiz vira Issue da esteira (contínuo). A conta vem só da versão do agente da etapa, como no roteiro: o agente
     // gravado na etapa fica nulo (ou outro, com agenteDaEtapa), para a consulta não poder ignorar o driver da versão. criado_em
     // explícito e já disponível: o minuto conta a partir de 100 minutos antes do relógio do teste, ou o instante dado.
+    // Com prioridade, o evento de criação da execução a guarda como a esteira grava (#500, AD-166); raizCriadaEm: a execução foi
+    // admitida antes do trabalho (passo seguinte).
     private static async Task<Guid> TrabalhoAsync(IServiceProvider provider, AgentKind? conta, string alias, int minuto,
-        Guid? autorizacao = null, int issue = 0, DateTimeOffset? criadoEm = null, AgentKind? agenteDaEtapa = null)
+        Guid? autorizacao = null, int issue = 0, DateTimeOffset? criadoEm = null, AgentKind? agenteDaEtapa = null, int? prioridade = null,
+        DateTimeOffset? raizCriadaEm = null)
     {
         await using var escopo = provider.CreateAsyncScope();
         var s = escopo.ServiceProvider;
@@ -521,13 +615,19 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
         var quando = criadoEm ?? Inicio.AddMinutes(minuto - 100);
         var numero = await s.GetRequiredService<IExecucaoRepository>().ReservarNumeroAsync();
         var execucao = new Execucao(numero, TipoDeExecucao.Avulsa, AprovacaoDeAcaoDominioTests.Canal, AprovacaoDeAcaoDominioTests.Dono,
-            $$"""{"modo":"Repository","alias":"{{alias}}"}""", null, quando);
+            $$"""{"modo":"Repository","alias":"{{alias}}"}""", null, raizCriadaEm ?? quando);
         var etapa = conta is null
             ? new EtapaDaExecucao(execucao, 1, TipoDeEtapa.AprovacaoHumana, false, PoliticaDeRetomada.Automatica, quando)
             : new EtapaDaExecucao(execucao, 1, TipoDeEtapa.TurnoDeAgente, false, PoliticaDeRetomada.Automatica, quando, agenteDaEtapa);
         var trabalho = TrabalhoDaFila.AvancarExecucao(execucao, etapa, $"justa:{Guid.NewGuid()}", quando);
         await s.GetRequiredService<IExecucaoRepository>().AdicionarAsync(execucao);
         await s.GetRequiredService<IEtapaDaExecucaoRepository>().AdicionarAsync(etapa);
+        if (prioridade is { } p)
+            await s.GetRequiredService<IEventoDeOrquestracaoRepository>().AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao,
+                TipoDeEventoDeOrquestracao.ExecucaoCriada, System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string?>
+                {
+                    ["tipo"] = execucao.Tipo.ToString(), [PrioridadeDaIssue.Chave] = PrioridadeDaIssue.Formatar(p)
+                }), raizCriadaEm ?? quando));
         await fila.EnfileirarAsync(trabalho);
         await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
         if (conta is { } driver)
@@ -543,6 +643,21 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
                 (await s.GetRequiredService<IAutorizacaoPreviaRepository>().ObterPorIdAsync(id))!, execucao, issue, quando));
             await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
         }
+        return trabalho.Id;
+    }
+
+    // Passo seguinte de uma execução já gravada: um trabalho novo, enfileirado noutra unidade de trabalho, como o processador faz.
+    private static async Task<Guid> PassoSeguinteAsync(IServiceProvider provider, Guid idExecucao, DateTimeOffset quando)
+    {
+        await using var escopo = provider.CreateAsyncScope();
+        var s = escopo.ServiceProvider;
+        var execucao = (await s.GetRequiredService<IExecucaoRepository>().ObterPorIdAsync(idExecucao))!;
+        var etapa = new EtapaDaExecucao(execucao, 2, TipoDeEtapa.TurnoDeAgente, false, PoliticaDeRetomada.Automatica, quando,
+            AgentKind.Claude);
+        var trabalho = TrabalhoDaFila.AvancarExecucao(execucao, etapa, $"seguinte:{Guid.NewGuid()}", quando);
+        await s.GetRequiredService<IEtapaDaExecucaoRepository>().AdicionarAsync(etapa);
+        await s.GetRequiredService<IFilaDeTrabalho>().EnfileirarAsync(trabalho);
+        await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
         return trabalho.Id;
     }
 
@@ -581,13 +696,13 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
         return versao;
     }
 
-    private static async Task<Guid> AutorizarAsync(IServiceProvider provider)
+    private static async Task<Guid> AutorizarAsync(IServiceProvider provider, int paralelismo = 2)
     {
         await using var escopo = provider.CreateAsyncScope();
         var s = escopo.ServiceProvider;
         var quando = Inicio.AddHours(-3);
         var nova = AutorizacaoPreviaDominioTests.Nova(canal: AprovacaoDeAcaoDominioTests.Canal, dono: AprovacaoDeAcaoDominioTests.Dono,
-            quando: quando);
+            quando: quando, paralelismo: paralelismo);
         await s.GetRequiredService<IAutorizacaoPreviaRepository>().AdicionarAsync(nova);
         await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
         nova.Confirmar(AprovacaoDeAcaoDominioTests.Canal, AprovacaoDeAcaoDominioTests.Dono, nova.Hash, quando);

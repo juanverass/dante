@@ -34,7 +34,28 @@ public sealed class FilaDeTrabalhoPostgreSql(OrquestracaoDbContext context, Time
     {
         ArgumentNullException.ThrowIfNull(trabalho);
         if (trabalho.Estado != EstadoDoTrabalho.Pendente) throw new InvalidOperationException("Só trabalho pendente entra na fila.");
+        // Prioridade da Issue (#500, AD-166): cada passo de uma execução da esteira é um trabalho novo e herda a da raiz, que está no
+        // ledger. Sem ela (pedido de pessoa, execução sem Issue), fica a que veio.
+        if (trabalho is { Tipo: TipoDeTrabalho.AvancarExecucao, Prioridade: 0, IdExecucao: { } idExecucao } &&
+            await PrioridadeDaIssueAsync(idExecucao, cancellationToken) is { } prioridade)
+            trabalho.AdotarPrioridadeDaIssue(prioridade);
         await context.Set<TrabalhoDaFila>().AddAsync(trabalho, cancellationToken);
+    }
+
+    // Lê da raiz da execução, primeiro o que já está na unidade de trabalho (a execução e o evento que nascem com o trabalho), depois
+    // o banco.
+    private async Task<int?> PrioridadeDaIssueAsync(Guid idExecucao, CancellationToken cancellationToken)
+    {
+        var raiz = context.Set<Execucao>().Local.FirstOrDefault(x => x.Id == idExecucao)?.IdExecucaoRaiz ??
+            await context.Set<Execucao>().AsNoTracking().Where(x => x.Id == idExecucao).Select(x => (Guid?)x.IdExecucaoRaiz)
+                .SingleOrDefaultAsync(cancellationToken);
+        if (raiz is not { } id) return null;
+        var dados = context.Set<EventoDeOrquestracao>().Local
+                .Where(e => e.IdExecucao == id && e.Tipo == TipoDeEventoDeOrquestracao.ExecucaoCriada).Select(e => e.Dados).FirstOrDefault() ??
+            await context.Set<EventoDeOrquestracao>().AsNoTracking()
+                .Where(e => e.IdExecucao == id && e.Tipo == TipoDeEventoDeOrquestracao.ExecucaoCriada)
+                .OrderBy(e => e.Sequencia).Select(e => e.Dados).FirstOrDefaultAsync(cancellationToken);
+        return PrioridadeDaIssue.Ler(dados);
     }
 
     public Task<TrabalhoDaFila?> ObterPorChaveAsync(string chaveDeDeduplicacao, CancellationToken cancellationToken = default) =>
@@ -86,7 +107,8 @@ public sealed class FilaDeTrabalhoPostgreSql(OrquestracaoDbContext context, Time
     // Reivindicação justa (#490, AD-157). Lê os prontos com conta, projeto e classe (sem migration: conta pelo driver da versão do
     // agente da etapa (roteiro, coordenação), senão da versão da execução (tarefa avulsa e delegação, cuja etapa não guarda versão),
     // senão pelo agente gravado na etapa, só quando o trabalho abre sessão (AbreSessao); projeto pelo alias do contexto da execução;
-    // contínuo quando a raiz tem Issue da esteira), escolhe pela DistribuicaoDaFila e reivindica o primeiro que ainda estiver pronto
+    // contínuo quando a raiz tem Issue da esteira; prioridade da Issue pelo evento de criação da raiz e, só com ela, antiguidade pela
+    // criação da raiz, #500, AD-166), escolhe pela DistribuicaoDaFila e reivindica o primeiro que ainda estiver pronto
     // e livre: o UPDATE confere de novo e SKIP LOCKED pula a linha travada por outra transação, como na reivindicação de sempre. Quem
     // espera vaga recebe o motivo sem ser reivindicado (RegistrarEsperaAsync).
     public async Task<TrabalhoReivindicado?> ReivindicarAsync(IdentidadeDoProcessador processador, TimeSpan lease,
@@ -161,9 +183,20 @@ public sealed class FilaDeTrabalhoPostgreSql(OrquestracaoDbContext context, Time
                    CASE WHEN {AbreSessao} THEN COALESCE(v.driver, vx.driver, e.agente) END,
                    COALESCE(x.contexto ->> 'alias', ''),
                    EXISTS (SELECT 1 FROM {OrquestracaoDbContext.Schema}.issues_da_esteira i WHERE i.id_execucao = x.id_execucao_raiz),
-                   t.criado_em
+                   t.criado_em,
+                   p.prioridade,
+                   CASE WHEN p.prioridade IS NOT NULL THEN r.criada_em END
             FROM {Tabela} t
             LEFT JOIN {OrquestracaoDbContext.Schema}.execucoes x ON x.id = t.id_execucao
+            LEFT JOIN {OrquestracaoDbContext.Schema}.execucoes r ON r.id = x.id_execucao_raiz
+            LEFT JOIN LATERAL (
+              SELECT CASE WHEN ev.dados ->> '{PrioridadeDaIssue.Chave}' ~ '^[0-9]+$'
+                               AND length(ev.dados ->> '{PrioridadeDaIssue.Chave}') <= 6
+                          THEN (ev.dados ->> '{PrioridadeDaIssue.Chave}')::int END AS prioridade
+              FROM {OrquestracaoDbContext.Schema}.eventos ev
+              WHERE ev.id_execucao = r.id AND ev.tipo = {(int)TipoDeEventoDeOrquestracao.ExecucaoCriada}
+              ORDER BY ev.sequencia
+              LIMIT 1) p ON true
             LEFT JOIN LATERAL (
               SELECT e0.* FROM {OrquestracaoDbContext.Schema}.etapas_da_execucao e0
               WHERE e0.id_execucao = t.id_execucao
@@ -180,7 +213,8 @@ public sealed class FilaDeTrabalhoPostgreSql(OrquestracaoDbContext context, Time
             while (await leitor.ReadAsync(cancellationToken))
                 candidatos.Add(new CandidatoDaFila(leitor.GetGuid(0), leitor.IsDBNull(1) ? null : (AgentKind)leitor.GetInt32(1),
                     leitor.GetString(2), leitor.GetBoolean(3) ? ClasseDoTrabalho.Continuo : ClasseDoTrabalho.PedidoDePessoa,
-                    leitor.GetFieldValue<DateTimeOffset>(4)));
+                    leitor.GetFieldValue<DateTimeOffset>(4), leitor.IsDBNull(5) ? null : leitor.GetInt32(5),
+                    leitor.IsDBNull(6) ? null : leitor.GetFieldValue<DateTimeOffset>(6)));
         }
         var (elegiveis, esperando) = DistribuicaoDaFila.Ordenar(candidatos, retrato);
         if (esperando.Count > 0)
