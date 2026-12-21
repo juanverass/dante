@@ -17,7 +17,8 @@ public sealed class AutorizacoesPreviasAppService(
     IEventoDaAutorizacaoRepository eventos,
     IFilaDeTrabalho fila,
     IUnitOfWorkDaOrquestracao unidade,
-    TimeProvider? relogio = null) : IAutorizacoesPreviasAppService
+    TimeProvider? relogio = null,
+    Dante.Application.Esteira.SinaisDoCiDasPrs? sinais = null) : IAutorizacoesPreviasAppService
 {
     private const int LimiteDaLista = 20;
     // Uma operação permanente acumula Issues sem fim; a consulta mostra as em curso e estas últimas encerradas.
@@ -143,7 +144,12 @@ public sealed class AutorizacoesPreviasAppService(
     {
         ArgumentNullException.ThrowIfNull(dono);
         var dtos = new List<AutorizacaoPreviaDto>();
-        foreach (var autorizacao in await autorizacoes.ListarDoDonoAsync(dono.Identidades, LimiteDaLista, cancellationToken))
+        // O corte vale para o histórico, não para o que está em vigor (#497, AD-163): a ativa ou pausada do dono (no máximo uma por
+        // projeto) entra mesmo com propostas, recusas e encerradas mais novas além do limite, com as Issues e os sinais do CI dela.
+        var recentes = await autorizacoes.ListarDoDonoAsync(dono.Identidades, LimiteDaLista, cancellationToken);
+        var emVigor = (await autorizacoes.ListarEmVigorAsync(cancellationToken))
+            .Where(a => dono.EDono(a.CanalDoDono, a.IdDoDono) && recentes.All(r => r.Id != a.Id));
+        foreach (var autorizacao in recentes.Concat(emVigor).OrderByDescending(a => a.CriadaEm))
             dtos.Add(await DtoAsync(autorizacao, cancellationToken));
         return dtos;
     }
@@ -302,6 +308,9 @@ public sealed class AutorizacoesPreviasAppService(
         return pendentes.ToArray();
     }
 
+    private bool EmRevisao(IssueDaEsteira issue) => issue is { Estado: EstadoDaIssueDaEsteira.Entregue, PullRequest: { } pr } &&
+        sinais?.Obter(issue.Alias, pr) is not null;
+
     private static bool EmCurso(IssueDaEsteira issue) => issue.Estado is EstadoDaIssueDaEsteira.EmAndamento or EstadoDaIssueDaEsteira.AguardandoPessoa;
 
     private async Task<AutorizacaoPreviaDto> DtoAsync(AutorizacaoPrevia a, CancellationToken cancellationToken)
@@ -311,9 +320,18 @@ public sealed class AutorizacoesPreviasAppService(
         if (a.EhPermanente)
         {
             var encerradas = todas.Where(i => !EmCurso(i)).OrderByDescending(i => i.AtualizadaEm).Take(EncerradasNaConsulta).ToHashSet();
-            todas = todas.Where(i => EmCurso(i) || encerradas.Contains(i)).ToArray();
+            // A entregue cuja PR o host ainda acompanha (aberta, com sinal do CI) fica fora do corte do histórico até o merge ou o
+            // fechamento (#497, AD-163): é a revisão humana em curso, não história.
+            todas = todas.Where(i => EmCurso(i) || encerradas.Contains(i) || EmRevisao(i)).ToArray();
         }
         foreach (var issue in todas) assumidas.Add(await ResumoAsync(issue));
+        // A entregue em revisão que uma troca deixou na autorização encerrada do mesmo dono continua à vista na que está em vigor, até o
+        // merge ou o fechamento (#497, AD-163), numa lista própria: ela não muda de autorização nem conta como assumida pela em vigor
+        // (a vez gasta continua valendo para a cadeia de trocas). Sem leitura do CI no host, nada a acompanhar.
+        var herdadas = new List<IssueDaEsteiraDto>();
+        if (sinais is not null)
+            foreach (var issue in (await Dante.Application.Esteira.EntregasHerdadas.ListarAsync(issues, autorizacoes, a, cancellationToken)).Where(EmRevisao))
+                herdadas.Add(await ResumoAsync(issue));
         var recebe = new List<IssueDaEsteiraDto>();
         if (a is { EhPermanente: true, Estado: EstadoDaAutorizacaoPrevia.Proposta })
         {
@@ -325,13 +343,16 @@ public sealed class AutorizacoesPreviasAppService(
         return new AutorizacaoPreviaDto(a.Id, a.Alias, a.Estado, a.Vigente(relogio.GetUtcNow()), a.Grupos, a.Acoes, a.Issues,
             a.Paralelismo, a.MaximoDeIssues, a.HashDaPolitica, a.CriadaEm, a.ValidaAte, a.Hash, a.Motivo, assumidas)
         {
-            Sessoes = a.Sessoes, Substitui = a.Substitui, Refazer = a.Refazer, Recebe = recebe
+            Sessoes = a.Sessoes, Substitui = a.Substitui, Refazer = a.Refazer, Recebe = recebe, EmRevisaoHerdadas = herdadas
         };
 
         async Task<IssueDaEsteiraDto> ResumoAsync(IssueDaEsteira issue)
         {
             var execucao = await execucoes.ObterPorIdAsync(issue.IdExecucao, cancellationToken);
-            return new(issue.Issue, execucao?.Codigo, execucao?.Estado, issue.Estado, issue.Motivo, issue.PullRequest, issue.AtualizadaEm);
+            return new(issue.Issue, execucao?.Codigo, execucao?.Estado, issue.Estado, issue.Motivo, issue.PullRequest, issue.AtualizadaEm)
+            {
+                Ci = issue.PullRequest is { } pr ? sinais?.Obter(issue.Alias, pr) : null
+            };
         }
     }
 }

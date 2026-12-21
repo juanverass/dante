@@ -22,13 +22,13 @@ public sealed class DecisaoDaEsteiraTests
         Assert.Equal((TipoDePassoDaEsteira.Aguardar, null), Passo(Fatos(EstadoDaExecucao.EmExecucao, acoes: Feitas(Claim))));
         for (var i = 0; i < Ordem.Length; i++)
             Assert.Equal((TipoDePassoDaEsteira.Agir, Ordem[i]), Passo(Fatos(EstadoDaExecucao.Concluida, acoes: Feitas([Claim, .. Ordem[..i]]))));
+        // #497 (AD-163): aberta a PR, a Issue vai à revisão e é entregue sem nenhum passo do CI.
         var aberta = Feitas([Claim, .. Ordem]);
-        Assert.Equal((TipoDePassoDaEsteira.ConferirCi, null), Passo(Fatos(EstadoDaExecucao.Concluida, acoes: aberta)));
-        Assert.Equal((TipoDePassoDaEsteira.ChamarPessoa, null), Passo(Fatos(EstadoDaExecucao.Concluida, acoes: aberta, ci: false)));
         Assert.Equal((TipoDePassoDaEsteira.Agir, CatalogoDeAcoes.EncaminharParaRevisao.Nome),
-            Passo(Fatos(EstadoDaExecucao.Concluida, acoes: aberta, ci: true)));
-        Assert.Equal((TipoDePassoDaEsteira.Entregar, null), Passo(Fatos(EstadoDaExecucao.Concluida,
-            acoes: Feitas([Claim, .. Ordem, CatalogoDeAcoes.EncaminharParaRevisao.Nome]), ci: true)));
+            Passo(Fatos(EstadoDaExecucao.Concluida, acoes: aberta)));
+        var entrega = DecisaoDaEsteira.Decidir(Fatos(EstadoDaExecucao.Concluida,
+            acoes: Feitas([Claim, .. Ordem, CatalogoDeAcoes.EncaminharParaRevisao.Nome])));
+        Assert.Equal((TipoDePassoDaEsteira.Entregar, "PR pronta para o seu merge"), (entrega.Tipo, entrega.Motivo));
     }
 
     [Fact]
@@ -97,23 +97,23 @@ public sealed class DecisaoDaEsteiraTests
         Assert.Equal((esperado, esperado == TipoDePassoDaEsteira.Agir ? Ordem[2] : null), (passo.Tipo, passo.Acao?.Nome));
     }
 
-    // #417 (AD-132): sem CI no head publicado, a esteira dispara o CI manual só sob a autorização que inclui a ação, uma vez.
+    // #417 (AD-132) com a #497 (AD-163): com a PR aberta e o disparo declarado, o CI manual é disparado só sob a autorização que inclui
+    // a ação, uma vez por head, e a esteira segue para o encaminhamento sem esperar o resultado nem repetir o disparo.
     [Fact]
-    public void CiManualSoEhDisparadoComAConcessaoEUmaVez()
+    public void CiManualEhDisparadoUmaVezESemEsperar()
     {
         var disparo = CatalogoDeAcoes.DispararCi.Nome;
+        var encaminhar = CatalogoDeAcoes.EncaminharParaRevisao.Nome;
         var aberta = Feitas([Claim, .. Ordem]);
-        var semCi = Fatos(EstadoDaExecucao.Concluida, acoes: aberta) with { CiADisparar = true };
-        Assert.Equal((TipoDePassoDaEsteira.Agir, disparo), Passo(semCi));
-        Assert.Null(DecisaoDaEsteira.Decidir(semCi).Aprovacao);
-        // Sem a concessão, ou sem a falta de CI (projeto com CI automático, ou nada declarado no host): a conferência de antes.
-        Assert.Equal((TipoDePassoDaEsteira.ConferirCi, null), Passo(semCi with
+        var comDisparo = Fatos(EstadoDaExecucao.Concluida, acoes: aberta) with { CiADisparar = true };
+        Assert.Equal((TipoDePassoDaEsteira.Agir, disparo), Passo(comDisparo));
+        Assert.Null(DecisaoDaEsteira.Decidir(comDisparo).Aprovacao);
+        // Sem a concessão, ou sem o disparo declarado no host: direto ao encaminhamento.
+        Assert.Equal((TipoDePassoDaEsteira.Agir, encaminhar), Passo(comDisparo with
         {
             Concedidas = AutorizacaoPrevia.AcoesAutorizaveis.Except([disparo]).ToHashSet()
         }));
-        Assert.Equal((TipoDePassoDaEsteira.ConferirCi, null), Passo(semCi with { CiADisparar = false }));
-        // O CI conferido decide, com ou sem disparo.
-        Assert.Equal((TipoDePassoDaEsteira.ChamarPessoa, null), Passo(semCi with { CiAprovado = false }));
+        Assert.Equal((TipoDePassoDaEsteira.Agir, encaminhar), Passo(comDisparo with { CiADisparar = false }));
 
         PassoDaEsteira Com(EstadoDaAprovacaoDeAcao estado, int semEfeito = 0, ConferenciaDoEfeito? conferencia = null)
         {
@@ -121,68 +121,110 @@ public sealed class DecisaoDaEsteiraTests
             {
                 [disparo] = new SituacaoDaAcao(Guid.NewGuid(), estado, "motivo", semEfeito) { Conferencia = conferencia }
             };
-            return DecisaoDaEsteira.Decidir(semCi with { Acoes = acoes });
+            return DecisaoDaEsteira.Decidir(comDisparo with { Acoes = acoes });
         }
-        // Pedido: a autorização aprova e executa o mesmo pedido.
+        // Pedido: a autorização aprova e executa o mesmo pedido. Em execução, só a chamada em curso é esperada.
         Assert.NotNull(Com(EstadoDaAprovacaoDeAcao.Pendente).Aprovacao);
-        Assert.Equal(TipoDePassoDaEsteira.Agir, Com(EstadoDaAprovacaoDeAcao.Aprovada).Tipo);
-        // Disparado (ou com o efeito confirmado), espera a execução aparecer: nunca dispara de novo.
-        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.Executada).Tipo);
+        Assert.Equal((TipoDePassoDaEsteira.Agir, disparo), (Com(EstadoDaAprovacaoDeAcao.Aprovada).Tipo, Com(EstadoDaAprovacaoDeAcao.Aprovada).Acao?.Nome));
         Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.EmExecucao).Tipo);
-        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia: ConferenciaDoEfeito.Confirmado).Tipo);
-        // Resposta perdida: espera a janela; sem execução nela, uma pessoa decide. Nada é repetido.
-        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia: ConferenciaDoEfeito.Pendente).Tipo);
-        Assert.Equal(TipoDePassoDaEsteira.ChamarPessoa,
-            Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia: ConferenciaDoEfeito.NaoConfirmado).Tipo);
-        // Sem permissão no host o pedido não tem efeito: refeito até o limite, depois para com o motivo.
-        Assert.Equal((TipoDePassoDaEsteira.Agir, disparo), Passo(semCi with
+        // Qualquer outro desfecho do disparo segue para a revisão: nunca dispara de novo, nunca espera o CI aparecer, nunca chama o dono.
+        foreach (var (estado, conferencia, semEfeito) in new (EstadoDaAprovacaoDeAcao, ConferenciaDoEfeito?, int)[]
+                 {
+                     (EstadoDaAprovacaoDeAcao.Executada, null, 0),
+                     (EstadoDaAprovacaoDeAcao.Incerto, null, 0),
+                     (EstadoDaAprovacaoDeAcao.Incerto, ConferenciaDoEfeito.Pendente, 0),
+                     (EstadoDaAprovacaoDeAcao.Incerto, ConferenciaDoEfeito.NaoConfirmado, 0),
+                     (EstadoDaAprovacaoDeAcao.Falhou, null, 1),
+                     (EstadoDaAprovacaoDeAcao.Falhou, null, DecisaoDaEsteira.MaximoSemEfeito),
+                     (EstadoDaAprovacaoDeAcao.Cancelada, null, 1),
+                     (EstadoDaAprovacaoDeAcao.Expirada, null, 1),
+                     (EstadoDaAprovacaoDeAcao.Recusada, null, 0)
+                 })
         {
-            Acoes = new Dictionary<string, SituacaoDaAcao>(aberta)
-            {
-                [disparo] = new SituacaoDaAcao(Guid.NewGuid(), EstadoDaAprovacaoDeAcao.Falhou, "sem permissão", 1)
-            }
-        }));
-        var parada = Com(EstadoDaAprovacaoDeAcao.Falhou, DecisaoDaEsteira.MaximoSemEfeito);
-        Assert.Equal(TipoDePassoDaEsteira.ChamarPessoa, parada.Tipo);
-        Assert.Contains("motivo", parada.Motivo);
-        Assert.Equal(TipoDePassoDaEsteira.ChamarPessoa, Com(EstadoDaAprovacaoDeAcao.Recusada).Tipo);
+            var passo = Com(estado, semEfeito, conferencia);
+            Assert.Equal((TipoDePassoDaEsteira.Agir, encaminhar), (passo.Tipo, passo.Acao?.Nome));
+        }
+        Assert.Equal(TipoDePassoDaEsteira.Entregar, DecisaoDaEsteira.Decidir(comDisparo with
+        {
+            Acoes = new Dictionary<string, SituacaoDaAcao>(Feitas([Claim, .. Ordem, disparo, encaminhar]))
+        }).Tipo);
     }
 
-    // #417: só a ausência afirmada de execução no head lido, depois da vez de um CI automático e antes do fim da espera.
+    // #417 com a #497 (AD-163): os casos da regra antiga (só disparava sem execução no head lido, depois da vez de um CI automático e
+    // antes do fim da espera) agora dão no mesmo. O estado e o tempo do CI não são fatos da decisão: com a PR aberta e o disparo
+    // declarado, ele é pedido uma vez; qualquer desfecho dele segue para o encaminhamento e a entrega, sem esperar nem chamar o dono.
     [Theory]
-    [InlineData(EstadoDoCheckDeCi.SemExecucao, true, 5, true)]
-    [InlineData(EstadoDoCheckDeCi.SemExecucao, true, 1, false)]
-    [InlineData(EstadoDoCheckDeCi.SemExecucao, true, 240, false)]
-    [InlineData(EstadoDoCheckDeCi.SemExecucao, false, 5, false)]
-    [InlineData(EstadoDoCheckDeCi.NaFila, true, 5, false)]
-    [InlineData(EstadoDoCheckDeCi.EmAndamento, true, 5, false)]
-    [InlineData(EstadoDoCheckDeCi.Indisponivel, true, 5, false)]
-    [InlineData(EstadoDoCheckDeCi.SemPermissao, true, 5, false)]
-    [InlineData(EstadoDoCheckDeCi.SemWorkflowConfigurado, true, 5, false)]
-    [InlineData(null, true, 5, false)]
-    public void SoDisparaQuandoNenhumCiExisteNoHead(EstadoDoCheckDeCi? estado, bool headLido, int minutos, bool esperado) =>
-        Assert.Equal(esperado, EsteiraAppService.SemCi(estado, headLido, TimeSpan.FromMinutes(minutos)));
+    [InlineData(EstadoDoCheckDeCi.SemExecucao, true, 5)]
+    [InlineData(EstadoDoCheckDeCi.SemExecucao, true, 1)]
+    [InlineData(EstadoDoCheckDeCi.SemExecucao, true, 240)]
+    [InlineData(EstadoDoCheckDeCi.SemExecucao, false, 5)]
+    [InlineData(EstadoDoCheckDeCi.NaFila, true, 5)]
+    [InlineData(EstadoDoCheckDeCi.EmAndamento, true, 5)]
+    [InlineData(EstadoDoCheckDeCi.Indisponivel, true, 5)]
+    [InlineData(EstadoDoCheckDeCi.SemPermissao, true, 5)]
+    [InlineData(EstadoDoCheckDeCi.SemWorkflowConfigurado, true, 5)]
+    [InlineData(null, true, 5)]
+    public void SoDisparaQuandoNenhumCiExisteNoHead(EstadoDoCheckDeCi? estado, bool prAberta, int minutos)
+    {
+        // Nada do CI entra nos fatos: nem o estado, nem o tempo desde a abertura, nem o resultado de uma conferência.
+        Assert.DoesNotContain(typeof(FatosDaEsteira).GetProperties(), p =>
+            p.PropertyType == typeof(EstadoDoCheckDeCi) || p.PropertyType == typeof(EstadoDoCheckDeCi?) ||
+            p.PropertyType == typeof(TimeSpan) || p.PropertyType == typeof(TimeSpan?) || p.PropertyType == typeof(DateTimeOffset) ||
+            p.PropertyType == typeof(DateTimeOffset?) || p.Name.Contains("Ci", StringComparison.Ordinal) && p.Name != nameof(FatosDaEsteira.CiADisparar));
+        Assert.True(Enum.IsDefined(ClassificacaoDoCi.De(estado, false)));
+        Assert.InRange(minutos, 1, 240);
 
-    // #416 (AD-131): com a PR aberta, o avanço da branch incerto segura o CI e o encaminhamento até ser conferido. Executado ou
-    // ausente, não muda a ordem, e a esteira nunca o pede.
+        var disparo = CatalogoDeAcoes.DispararCi.Nome;
+        var encaminhar = CatalogoDeAcoes.EncaminharParaRevisao.Nome;
+        var fatos = Fatos(EstadoDaExecucao.Concluida, acoes: Feitas([Claim, .. Ordem])) with { CiADisparar = prAberta };
+        Assert.Equal((TipoDePassoDaEsteira.Agir, prAberta ? disparo : encaminhar), Passo(fatos));
+        // Sem a concessão do disparo, direto ao encaminhamento.
+        Assert.Equal((TipoDePassoDaEsteira.Agir, encaminhar),
+            Passo(fatos with { Concedidas = AutorizacaoPrevia.AcoesAutorizaveis.Except([disparo]).ToHashSet() }));
+        foreach (var desfecho in new[] { EstadoDaAprovacaoDeAcao.Executada, EstadoDaAprovacaoDeAcao.Incerto, EstadoDaAprovacaoDeAcao.Falhou,
+                     EstadoDaAprovacaoDeAcao.Cancelada, EstadoDaAprovacaoDeAcao.Expirada, EstadoDaAprovacaoDeAcao.Recusada })
+        {
+            var acoes = Feitas([Claim, .. Ordem]);
+            acoes[disparo] = new SituacaoDaAcao(Guid.NewGuid(), desfecho, "motivo", 0);
+            Assert.Equal((TipoDePassoDaEsteira.Agir, encaminhar), Passo(fatos with { Acoes = acoes }));
+            acoes[encaminhar] = new SituacaoDaAcao(Guid.NewGuid(), EstadoDaAprovacaoDeAcao.Executada, null, 0);
+            Assert.Equal(TipoDePassoDaEsteira.Entregar, DecisaoDaEsteira.Decidir(fatos with { Acoes = acoes }).Tipo);
+        }
+        // Pedido o encaminhamento, o disparo que não deixou registro (recusado ao pedir) não volta.
+        var semDisparo = Feitas([Claim, .. Ordem]);
+        semDisparo[encaminhar] = new SituacaoDaAcao(Guid.NewGuid(), EstadoDaAprovacaoDeAcao.Pendente, null, 0);
+        var passo = DecisaoDaEsteira.Decidir(fatos with { Acoes = semDisparo });
+        Assert.Equal((TipoDePassoDaEsteira.Agir, encaminhar, semDisparo[encaminhar].Id), (passo.Tipo, passo.Acao?.Nome, passo.Aprovacao));
+    }
+
+    // #416 (AD-131): com a PR aberta, o avanço da branch incerto segura o disparo do CI e o encaminhamento até ser conferido. Executado
+    // ou ausente, não muda a ordem, e a esteira nunca o pede.
     [Theory]
-    [InlineData(ConferenciaDoEfeito.Confirmado, TipoDePassoDaEsteira.ConferirCi)]
+    [InlineData(ConferenciaDoEfeito.Confirmado, TipoDePassoDaEsteira.Agir)]
     [InlineData(ConferenciaDoEfeito.Pendente, TipoDePassoDaEsteira.Aguardar)]
     [InlineData(ConferenciaDoEfeito.NaoConfirmado, TipoDePassoDaEsteira.ChamarPessoa)]
     public void AvancoIncertoDaPrEhConferidoAntesDoCi(ConferenciaDoEfeito conferencia, TipoDePassoDaEsteira esperado)
     {
         var avanco = CatalogoDeAcoes.AtualizarBranch.Nome;
-        PassoDaEsteira Com(EstadoDaAprovacaoDeAcao estado, ConferenciaDoEfeito? lida = null, bool? ci = null)
+        PassoDaEsteira Com(EstadoDaAprovacaoDeAcao estado, ConferenciaDoEfeito? lida = null, bool disparo = false)
         {
             var acoes = Feitas([Claim, .. Ordem]);
             acoes[avanco] = new SituacaoDaAcao(Guid.NewGuid(), estado, "motivo", 0) { Conferencia = lida };
-            return DecisaoDaEsteira.Decidir(Fatos(EstadoDaExecucao.Concluida, acoes: acoes, ci: ci));
+            return DecisaoDaEsteira.Decidir(Fatos(EstadoDaExecucao.Concluida, acoes: acoes) with { CiADisparar = disparo });
         }
 
         Assert.Equal(esperado, Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia).Tipo);
-        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.EmExecucao, ci: true).Tipo);
+        Assert.Equal(esperado, Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia, disparo: true).Tipo);
+        // Conferido, segue: o disparo (se declarado) e o encaminhamento leem o head dele.
+        if (esperado == TipoDePassoDaEsteira.Agir)
+        {
+            Assert.Equal(CatalogoDeAcoes.EncaminharParaRevisao.Nome, Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia).Acao?.Nome);
+            Assert.Equal(CatalogoDeAcoes.DispararCi.Nome, Com(EstadoDaAprovacaoDeAcao.Incerto, conferencia, disparo: true).Acao?.Nome);
+        }
+        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.EmExecucao).Tipo);
+        Assert.Equal(TipoDePassoDaEsteira.Aguardar, Com(EstadoDaAprovacaoDeAcao.EmExecucao, disparo: true).Tipo);
         foreach (var estado in new[] { EstadoDaAprovacaoDeAcao.Executada, EstadoDaAprovacaoDeAcao.Falhou, EstadoDaAprovacaoDeAcao.Cancelada })
-            Assert.Equal(CatalogoDeAcoes.EncaminharParaRevisao.Nome, Com(estado, ci: true).Acao?.Nome);
+            Assert.Equal(CatalogoDeAcoes.EncaminharParaRevisao.Nome, Com(estado).Acao?.Nome);
     }
 
     [Theory]
@@ -234,9 +276,9 @@ public sealed class DecisaoDaEsteiraTests
         acoes.ToDictionary(a => a, _ => new SituacaoDaAcao(Guid.NewGuid(), EstadoDaAprovacaoDeAcao.Executada, null, 0));
 
     private static FatosDaEsteira Fatos(EstadoDaExecucao execucao, bool aguardandoClaim = false,
-        Dictionary<string, SituacaoDaAcao>? acoes = null, bool? ci = null) => new()
+        Dictionary<string, SituacaoDaAcao>? acoes = null) => new()
     {
         Execucao = execucao, AguardandoClaim = aguardandoClaim, Acoes = acoes ?? [],
-        Concedidas = AutorizacaoPrevia.AcoesAutorizaveis.ToHashSet(), CiAprovado = ci
+        Concedidas = AutorizacaoPrevia.AcoesAutorizaveis.ToHashSet()
     };
 }

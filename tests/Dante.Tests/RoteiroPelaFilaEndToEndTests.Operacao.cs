@@ -36,8 +36,20 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await EntregarNoBancoAsync(e, banco, operacao.Id, 101);
         Pronta(e, 4321);
         await e.AteAsync(async () => (await e.IssuesAsync(operacao.Id)).Any(i => i.Issue == 4321));
-        // A consulta não cresce com a operação: as em curso e as 50 últimas.
-        Assert.Equal((51, 103L), ((await e.IssuesAsync(operacao.Id)).Count, await Escalar(banco, "SELECT count(*) FROM orquestracao.issues_da_esteira")));
+        // A consulta não cresce com a operação: as em curso, as 50 últimas e a entregue cuja PR segue aberta em revisão humana,
+        // com o sinal do CI (#497, AD-163), que fica fora do corte do histórico até o merge.
+        await e.LerCiAsync();
+        var listadas = await e.IssuesAsync(operacao.Id);
+        Assert.Equal((52, 103L), (listadas.Count, await Escalar(banco, "SELECT count(*) FROM orquestracao.issues_da_esteira")));
+        var emRevisao = Assert.Single(listadas, i => i.Issue == 7);
+        Assert.Equal((EstadoDaIssueDaEsteira.Entregue, Dante.Application.Esteira.SinalDoCi.Verde), (emRevisao.Estado, emRevisao.Ci?.Sinal));
+        // Mesclada a PR, a #7 é história e o corte volta a valer: as em curso e as 50 últimas.
+        var pr = Assert.Single(e.GitHub.Prs);
+        e.GitHub.Prs[0] = pr with { Estado = "merged" };
+        await e.LerCiAsync();
+        listadas = await e.IssuesAsync(operacao.Id);
+        Assert.Equal(51, listadas.Count);
+        Assert.DoesNotContain(listadas, i => i.Issue == 7);
 
         // status:ready de outra pessoa não põe ninguém na fila.
         Pronta(e, 5).Eventos = new(GitHubSimulado.Evento(3, "labeled", "status:ready", 4242));
@@ -112,7 +124,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
     {
         await using var banco = await FilaAsync();
         await using var e = await EsteiraDeTeste.CriarAsync(banco);
-        e.Ci.Estado = EstadoDoCheckDeCi.Falha;
+        e.SegurarEncaminhamento(7);
         e.Issue(7, "Espera o dono");
         var antiga = await e.AutorizarAsync(paralelismo: 2, maximo: 3);
         await EntregarUmaAsync(e);
@@ -130,7 +142,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Equal(antes, operacao.IssuesAssumidas.OrderBy(i => i.Issue).Select(i => (i.Issue, i.Execucao, i.Estado, i.PullRequest)));
         Assert.All(sessoes, d => Assert.False(d.Disposed));
 
-        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        e.LiberarEncaminhamento(7);
         await e.ServicoAsync(s => s.RetomarAsync(DonoDaEsteira, antes[0].Execucao!));
         foreach (var sessao in sessoes) await ImplementarAsync(e, sessao);
         foreach (var _ in sessoes) await e.RevisarAsync("aprovado", "ok");
@@ -299,13 +311,16 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Equal((long)EstadoDaAprovacaoDeAcao.Cancelada, await Escalar(banco, $"SELECT estado::bigint FROM orquestracao.aprovacoes_de_acao WHERE id = '{aprovada}'"));
         Assert.Contains("#7 de " + antiga.HashCurto, await TextoDoBancoAsync(banco, $"SELECT detalhe FROM orquestracao.eventos_da_autorizacao WHERE tipo = 1 AND id_autorizacao = '{nova.Id}'"));
 
-        // Segunda revogação, agora com a execução concluída e a PR aberta à espera do CI.
+        // Segunda revogação, agora com a execução concluída e a PR aberta, ainda não encaminhada (o provedor não responde a leitura
+        // dela). O CI não conta (#497, AD-163).
+        e.SegurarLeituraDaPr();
         await e.RevisarAsync("aprovado", "ok");
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
+        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, (await e.IssuesAsync(nova.Id)).Single().Estado);
         await e.AutorizacoesAsync(s => s.RevogarAsync(DonoDaEsteira, nova.Id, null));
         await e.AteAsync(async () => (await e.IssuesAsync(nova.Id)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
+        e.GitHub.Normalizar();
         var terceira = await OperarAsync(e);
-        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
         await e.AteAsync(async () => (await e.IssuesAsync(terceira.Id)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
         Assert.Single(e.GitHub.Prs);
         Assert.Equal((1L, 1L), (await Escalar(banco, Publicacoes()), await Escalar(banco, "SELECT count(*) FROM orquestracao.execucoes")));
@@ -319,7 +334,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await using var banco = await FilaAsync();
         await using var e = await EsteiraDeTeste.CriarAsync(banco);
         e.Politica(labelPorIssue: false);
-        e.Ci.Estado = EstadoDoCheckDeCi.Falha;
+        e.SegurarEncaminhamento(7);
         Pronta(e, 7);
         var antiga = await OperarAsync(e);
         await EntregarUmaAsync(e);
@@ -329,7 +344,7 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         for (var i = 0; i < 3; i++) await e.VoltaAsync();
         var parada = Assert.Single(await e.IssuesAsync(nova.Id));
         Assert.Equal(EstadoDaIssueDaEsteira.AguardandoPessoa, parada.Estado);
-        Assert.Contains("CI", parada.Motivo);
+        Assert.Contains("status:in-progress", parada.Motivo);
 
         Reaplicar(e.GitHub.Issues[7]);
         for (var i = 0; i < 3; i++) await e.VoltaAsync();

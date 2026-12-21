@@ -30,6 +30,11 @@ public interface IEsteiraAppService
     // Na operação permanente, encerra as Issues paradas cuja execução o dono cancelou: sem isso, elas não voltariam à fila nunca.
     Task EncerrarCanceladasAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
 
+    // Encerra a espera das Issues paradas à espera de uma pessoa que já não precisam dela (#497, AD-163), lendo só o provedor de código:
+    // PR mesclada ou Issue fechada como concluída viram entregues; a parada só por causa do CI, com a execução concluída e a PR aberta,
+    // volta ao andamento para ser encaminhada à revisão sem esperar o CI. Idempotente: o que já mudou não é lido de novo.
+    Task EncerrarEsperasAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
+
     // Um passo da Issue assumida: decide pelo ledger e executa no máximo um efeito.
     Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default);
 

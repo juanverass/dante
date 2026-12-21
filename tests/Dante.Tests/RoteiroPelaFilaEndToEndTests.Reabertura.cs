@@ -83,7 +83,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await e.VoltaAsync();
         e.GitHub.Normalizar();
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
-        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, (await e.IssuesAsync(autorizacao)).Single().Estado);
+        // Sem chamar o dono: a PR vai à revisão sem esperar o CI (#497, AD-163).
+        await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
         await ConferirUmaPublicacaoIncertaAsync(banco);
     }
 
@@ -322,8 +323,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.DoesNotContain(await e.IssuesAsync(autorizacao), i => i.Issue == 8);
     }
 
-    // #416 (AD-131): o avanço da branch da PR que ficou incerto segura o CI até o commit aprovado aparecer no GitHub, sem outro push. Se não
-    // aparece no prazo, a Issue chama o dono. A PR aberta prova a publicação, não o avanço.
+    // #416 (AD-131): o avanço da branch da PR que ficou incerto segura o encaminhamento até o commit aprovado aparecer no GitHub, sem outro
+    // push. Se não aparece no prazo, a Issue chama o dono. A PR aberta prova a publicação, não o avanço. Como o CI não segura mais a Issue
+    // (#497, AD-163), ela fica parada antes do encaminhamento enquanto o avanço é gravado, e o dono a retoma.
     [PostgreSqlTheory]
     [InlineData(true)]
     [InlineData(false)]
@@ -334,14 +336,17 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         e.Issue(7, "Única");
         var autorizacao = await e.AutorizarAsync();
         await e.EscreverAsync("turn:Tarefa do grupo", "a\n");
+        e.SegurarEncaminhamento(7);
         await e.RevisarAsync("aprovado", "ok");
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
+        await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
         var pr = e.GitHub.Prs[0];
         var remoto = e.GitHub.RemotoGit!;
         var c2 = RepositorioGitDeTeste.Git(remoto, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-p", pr.Head, "-m", "revisão",
             pr.Head + "^{tree}");
         var incertoEm = await GravarAvancoIncertoAsync(e, pr, c2);
-        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        e.LiberarEncaminhamento(7);
+        await e.ServicoAsync(s => s.RetomarAsync(DonoDaEsteira, e.Implementados.Single()));
 
         e.Ledger.Fixar(incertoEm + PrazoDaConferencia - TimeSpan.FromMilliseconds(1));
         for (var i = 0; i < 3; i++) await e.VoltaAsync();
@@ -355,6 +360,18 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             e.GitHub.Prs[0] = pr with { Head = c2 };
             e.Ledger.Soltar();
             await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
+            // O avanço segue Incerto no ledger, mas a leitura do CI confere a mesma cadeia com a prova do efeito: o sinal é o de c2.
+            e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+            await e.LerCiAsync();
+            var entregue = (await e.IssuesAsync(autorizacao)).Single();
+            Assert.Equal((Dante.Application.Esteira.SinalDoCi.Verde, c2), (entregue.Ci!.Sinal, entregue.Ci.Head));
+            // Um commit de outro autor na PR não é mostrado como o CI desta entrega.
+            var alheio = RepositorioGitDeTeste.Git(remoto, "-c", "user.name=o", "-c", "user.email=o@o", "commit-tree", "-p", c2, "-m", "outro",
+                c2 + "^{tree}");
+            RepositorioGitDeTeste.Git(remoto, "update-ref", $"refs/heads/{pr.Branch}", alheio);
+            e.GitHub.Prs[0] = pr with { Head = alheio };
+            await e.LerCiAsync();
+            Assert.Equal(Dante.Application.Esteira.SinalDoCi.Indisponivel, (await e.IssuesAsync(autorizacao)).Single().Ci!.Sinal);
         }
         else
         {

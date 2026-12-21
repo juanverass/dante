@@ -5,7 +5,7 @@ namespace Dante.Application.Esteira;
 
 public enum TipoDePassoDaEsteira
 {
-    // Nada a fazer agora: agentes trabalhando, conta em espera, CI rodando ou decisão do dono pendente.
+    // Nada a fazer agora: agentes trabalhando, conta em espera ou decisão do dono pendente. O CI nunca é esperado (#497, AD-163).
     Aguardar,
     // Conduzir a ação do catálogo até Executada: pedir, aprovar pela autorização prévia (se concedida) e executar.
     Agir,
@@ -14,7 +14,6 @@ public enum TipoDePassoDaEsteira
     CorrigirArtefato,
     // Artefato revisado cuja validação o host não conseguiu rodar: ela roda de novo, no mesmo hash (#469, AD-148).
     Revalidar,
-    ConferirCi,
     // Causa que a esteira resolve sozinha, dentro do limite do host (#450, AD-142): a mesma execução continua.
     Recuperar,
     Entregar,
@@ -56,10 +55,8 @@ public sealed record FatosDaEsteira
     // Validação do artefato pendente; nula quando ele não foi validado.
     public SituacaoDaValidacao? Validacao { get; init; }
     public bool PodeCorrigir { get; init; }
-    // Nulo: ainda não conferido para o head da PR.
-    public bool? CiAprovado { get; init; }
-    // Nenhum CI começou no head publicado da PR, e o host declara o disparo do CI manual do projeto (#417, AD-132). Em Acoes, o
-    // disparo que conta é só o deste head.
+    // A PR está aberta no head publicado e o host declara o disparo do CI manual do projeto (#417, AD-132). O CI não é consultado
+    // (#497, AD-163): o disparo é feito uma vez por head e a esteira segue. Em Acoes, o disparo que conta é só o deste head.
     public bool CiADisparar { get; init; }
     // O passo voltou à fila esperando a renovação da credencial do provider no host (AD-141): nenhum agente trabalha.
     public bool AguardandoCredencial { get; init; }
@@ -70,7 +67,8 @@ public sealed record FatosDaEsteira
 }
 
 // O próximo passo de uma Issue sob a autorização prévia (#369, AD-99). Função pura sobre o ledger, sem estado próprio: a ordem é a
-// do plano Sombra (AD-85), e cada passo só existe depois de o anterior estar gravado. Nunca há passo de merge.
+// do plano Sombra (AD-85), e cada passo só existe depois de o anterior estar gravado. Nunca há passo de merge. Depois da PR aberta, a
+// Issue vai à revisão humana sem esperar o CI (#497, AD-163): o estado dele é só um sinal na interface.
 public static class DecisaoDaEsteira
 {
     // Pedido que terminou comprovadamente sem efeito (fato mudou, provedor indisponível) é refeito; depois disso, uma pessoa olha.
@@ -103,23 +101,34 @@ public static class DecisaoDaEsteira
                     : fatos.EsperaNaFila is { } espera ? $"na fila: {espera}" : "agentes trabalhando");
         foreach (var acao in AposAprovacao)
             if (Pendencia(fatos, acao) is { } pendencia) return pendencia;
-        // O avanço da branch da PR (#416) não é uma etapa da ordem, mas o CI e o encaminhamento leem o head dela: em execução ou
+        // O avanço da branch da PR (#416) não é uma etapa da ordem, mas o disparo e o encaminhamento leem o head dela: em execução ou
         // incerto, nada segue antes de ele ser conferido. Nunca é pedido nem repetido aqui.
         if (fatos.Acoes.TryGetValue(CatalogoDeAcoes.AtualizarBranch.Nome, out var avanco) &&
             avanco.Estado is EstadoDaAprovacaoDeAcao.EmExecucao or EstadoDaAprovacaoDeAcao.Incerto &&
             Pendencia(fatos, CatalogoDeAcoes.AtualizarBranch) is { } conferencia) return conferencia;
-        if (fatos.CiAprovado is null) return CiNaoConferido(fatos);
-        if (fatos.CiAprovado == false) return Pessoa("o CI da PR falhou");
+        if (Disparo(fatos) is { } disparo) return disparo;
         return Pendencia(fatos, CatalogoDeAcoes.EncaminharParaRevisao) ??
             new(TipoDePassoDaEsteira.Entregar, "PR pronta para o seu merge");
     }
 
-    // O CI manual só é disparado sob a autorização que inclui a ação, uma vez por head; sem ela, a conferência segue como antes e, sem
-    // CI, uma pessoa o dispara. Disparado, espera a execução aparecer.
-    private static PassoDaEsteira CiNaoConferido(FatosDaEsteira fatos) =>
-        fatos.CiADisparar && fatos.Concedidas.Contains(CatalogoDeAcoes.DispararCi.Nome)
-            ? Pendencia(fatos, CatalogoDeAcoes.DispararCi) ?? Aguardar("CI disparado; aguardando a execução aparecer")
-            : new(TipoDePassoDaEsteira.ConferirCi, "PR aberta");
+    // O CI manual só é disparado sob a autorização que inclui a ação, uma vez por head, e nunca segura a entrega (#497, AD-163):
+    // pedido ou aprovado, é executado; em execução, espera o fim da chamada; qualquer outro desfecho (executado, incerto, sem efeito,
+    // recusado) segue para o encaminhamento, sem repetir nem esperar o CI aparecer. Pedido o encaminhamento, a vez do disparo passou: a
+    // recusa que não deixa registro no ledger também não volta a ser tentada.
+    private static PassoDaEsteira? Disparo(FatosDaEsteira fatos)
+    {
+        var acao = CatalogoDeAcoes.DispararCi;
+        if (!fatos.CiADisparar || !fatos.Concedidas.Contains(acao.Nome) ||
+            fatos.Acoes.ContainsKey(CatalogoDeAcoes.EncaminharParaRevisao.Nome)) return null;
+        if (!fatos.Acoes.TryGetValue(acao.Nome, out var situacao)) return new(TipoDePassoDaEsteira.Agir, acao.Descricao, acao);
+        return situacao.Estado switch
+        {
+            EstadoDaAprovacaoDeAcao.Pendente or EstadoDaAprovacaoDeAcao.Aprovada =>
+                new(TipoDePassoDaEsteira.Agir, acao.Descricao, acao, situacao.Id),
+            EstadoDaAprovacaoDeAcao.EmExecucao => Aguardar($"{acao.Nome} em execução"),
+            _ => null
+        };
+    }
 
     // Aprovar sozinho exige a concessão, o veredito do revisor (o gate só abre com ele) e build e testes aprovados no mesmo hash.
     private static PassoDaEsteira Artefato(FatosDaEsteira fatos)

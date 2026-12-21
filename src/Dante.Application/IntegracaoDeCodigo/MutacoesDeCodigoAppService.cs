@@ -89,7 +89,7 @@ public sealed class MutacoesDeCodigoAppService(
         string alias, int issue, int pullRequest, CancellationToken cancellationToken = default)
     {
         var execucao = await ExecucaoDoDonoAsync(dono, idExecucao, cancellationToken);
-        var (repositorio, parametros) = await FatosDoEncaminhamentoAsync(alias, issue, pullRequest, execucao,
+        var (repositorio, parametros) = await FatosDoEncaminhamentoAsync(alias, issue, pullRequest, execucao, null,
             cancellationToken);
         return await PedirAsync(dono, execucao, CatalogoDeAcoes.EncaminharParaRevisao, repositorio, parametros,
             cancellationToken);
@@ -186,6 +186,48 @@ public sealed class MutacoesDeCodigoAppService(
             // acesso, limite ou repositório continua escapando e interrompe a volta.
             return new($"A Issue #{issue} não existe mais neste repositório (apagada ou transferida).", [], NaoEncontrada: true);
         }
+    }
+
+    public async Task<SituacaoDaEntregaDto> LerEntregaAsync(string alias, int issue, int? pullRequest,
+        CancellationToken cancellationToken = default)
+    {
+        RepositorioDeCodigo repositorio;
+        try
+        {
+            (repositorio, _) = await RepositorioAsync(alias, cancellationToken);
+        }
+        catch (Exception falha) when (Inconclusiva(falha))
+        {
+            return new(null, null);
+        }
+        // Cada leitura vale sozinha: a PR mesclada encerra a espera mesmo sem a Issue lida, e a Issue concluída mesmo sem PR.
+        PullRequestDaEntregaDto? lidaPr = null;
+        if (pullRequest is { } numero)
+            try
+            {
+                var pr = await provedor.ObterPullRequestAsync(repositorio, CodigoValidator.ExigirNumero(numero, nameof(pullRequest)),
+                    cancellationToken);
+                if (repositorio.Corresponde(pr.Repositorio) && pr.Repositorio.IdNoProvedor == repositorio.IdNoProvedor && pr.Numero == numero)
+                    lidaPr = new(pr.Estado, pr.ShaDoHead, pr.DeFork);
+            }
+            catch (Exception falha) when (Inconclusiva(falha))
+            {
+            }
+        EstadoDoItemDeCodigo? estadoDaIssue = null;
+        try
+        {
+            var lida = await provedor.ObterIssueAsync(repositorio, CodigoValidator.ExigirNumero(issue, nameof(issue)), cancellationToken);
+            if (repositorio.Corresponde(lida.Repositorio) && lida.Repositorio.IdNoProvedor == repositorio.IdNoProvedor &&
+                lida.Numero == issue && !lida.EhPullRequest)
+                estadoDaIssue = lida.Estado;
+        }
+        catch (Exception falha) when (Inconclusiva(falha))
+        {
+        }
+        return new(lidaPr, estadoDaIssue);
+
+        static bool Inconclusiva(Exception falha) =>
+            falha is FalhaNoProvedorDeCodigoException or InvalidOperationException or ArgumentException;
     }
 
     // ---- fatos de cada ação ----
@@ -293,8 +335,9 @@ public sealed class MutacoesDeCodigoAppService(
     // A Issue aberta e em andamento, e a PR que o D.A.N.T.E. abriu para ela nesta execução (#352): uma abertura de PR
     // executada no ledger, do mesmo repositório e da mesma Issue, cuja branch de origem é a da PR lida agora. O texto da
     // PR no GitHub não é prova (qualquer pessoa escreve "Closes #n"); o ledger é. O head lido agora prende o pedido.
+    // headDoPedido: na remontagem, o head gravado no pedido; nulo ao pedir.
     private async Task<(RepositorioDeCodigo, string)> FatosDoEncaminhamentoAsync(string alias, int issue, int pullRequest,
-        Execucao execucao, CancellationToken cancellationToken)
+        Execucao execucao, string? headDoPedido, CancellationToken cancellationToken)
     {
         var (repositorio, _) = await RepositorioAsync(alias, cancellationToken);
         var lida = await IssueReivindicadaAsync(repositorio, issue, cancellationToken);
@@ -307,13 +350,29 @@ public sealed class MutacoesDeCodigoAppService(
             throw new InvalidOperationException($"A PR #{pullRequest} não está aberta neste repositório; nada foi pedido.");
         var idDoRepositorio = Numero(repositorio.IdNoProvedor!.Value);
         // A abertura que criou esta PR (#416): "já aplicada" ou outra PR da mesma branch não contam.
-        var abertura = (await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken)).Any(a =>
+        var ledger = await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
+        var abertura = ledger.Any(a =>
             a.Alvo == repositorio.Alias && PayloadDaAcao.Parametro(a.Payload, "repositorio_id") == idDoRepositorio &&
             PayloadDaAcao.Parametro(a.Payload, "issue") == Numero(issue) &&
             ProvaDaAbertura.ComprovaParaEncaminhar(a, pr.Numero, pr.BranchDoHead));
         if (!abertura)
             throw new InvalidOperationException($"A PR #{pullRequest} não foi aberta pelo D.A.N.T.E. para a Issue #{issue} " +
                 $"na execução {execucao.Codigo}; nada foi pedido.");
+        // O head lido agora tem de ser o último que esta execução publicou (#497, AD-163): commit de outro autor não vai à revisão em nome
+        // da execução. Vale ao pedir e na remontagem antes de executar. Na remontagem, o head que mudou desde o pedido já muda o payload
+        // (e nada roda); o que recusa aqui é o pedido preso a um head que esta execução não publicou.
+        var doRepositorio = ledger.Where(a => a.Alvo == repositorio.Alias).ToArray();
+        var confirmadas = new HashSet<Guid>();
+        foreach (var incerta in CadeiaDePublicacao.Incertas(doRepositorio, pr.BranchDoHead)
+                     .Where(a => PayloadDaAcao.Parametro(a.Payload, "commit") == pr.ShaDoHead))
+            if (await EfeitoConfirmadoAsync(incerta, cancellationToken) == true) confirmadas.Add(incerta.Id);
+        var publicado = CadeiaDePublicacao.HeadDaPr(doRepositorio, confirmadas);
+        if (publicado is null)
+            throw new InvalidOperationException($"A execução {execucao.Codigo} não registra o commit que levou à PR #{pullRequest}; " +
+                "nada foi pedido.");
+        if (!string.Equals(publicado, pr.ShaDoHead, StringComparison.OrdinalIgnoreCase) &&
+            (headDoPedido is null || string.Equals(headDoPedido, pr.ShaDoHead, StringComparison.OrdinalIgnoreCase)))
+            throw new RemontagemRecusadaComAvisoException(IntervencaoNaPr(pullRequest, pr.BranchDoHead, pr.ShaDoHead, publicado));
         var comentario = $"Issue encaminhada para revisão pelo D.A.N.T.E. a partir da execução {execucao.Codigo}: " +
                          $"PR #{pr.Numero} em `{pr.ShaDoHead[..12]}`. Revisão e merge são humanos.";
         return (repositorio, Json(new Dictionary<string, string>
@@ -506,7 +565,7 @@ public sealed class MutacoesDeCodigoAppService(
             fatos = await FatosDoComentarioAsync(alias, Inteiro("pull_request"), Parametro("corpo"), cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.EncaminharParaRevisao))
             fatos = await FatosDoEncaminhamentoAsync(alias, Inteiro("issue"), Inteiro("pull_request"), execucao,
-                cancellationToken);
+                PayloadDaAcao.Parametro(aprovacao.Payload, "head"), cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.DispararCi))
             fatos = await FatosDoDisparoAsync(alias, Inteiro("pull_request"), execucao, aprovacao.Id, cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.AtualizarBranch))

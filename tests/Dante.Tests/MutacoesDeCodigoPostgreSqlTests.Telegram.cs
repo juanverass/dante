@@ -373,6 +373,36 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests
         Assert.DoesNotContain("status:review", github.Issues[7].Labels);
     }
 
+    // #497 (AD-163): o encaminhamento só é pedido no head que a execução publicou. Um commit de outro autor na PR depois da abertura recusa
+    // o pedido, sem nada no ledger nem no GitHub; de volta ao head publicado, o pedido sai.
+    [PostgreSqlFact]
+    public async Task EncaminhamentoSoEhPedidoNoHeadPublicadoPelaExecucao()
+    {
+        github.Issues[7] = new GitHubSimulado.IssueSimulada(7);
+        github.Issues[7].Labels.Remove("status:ready");
+        github.Issues[7].Labels.Add("status:in-progress");
+        github.Refs["dante/codex/e1"] = Head;
+        await using var banco = await FilaAsync();
+        await using var provider = Provider(banco);
+        var raiz = (await CriarAsync(provider, "raiz:" + Guid.NewGuid())).Execucao;
+        var (pedidos, acoes, bot) = Telegram(provider);
+        await pedidos.AtenderAsync(Dono, $"pr {raiz.Codigo} @app 7 dante/codex/e1", CancellationToken.None);
+        await acoes.AtenderAsync(ChatDoDono, Dono, "", CancellationToken.None);
+        await acoes.DecidirAsync(Dono, Botao(bot), CancellationToken.None);
+        var pr = Assert.Single(github.Prs);
+
+        github.Prs[0] = pr with { Head = "4444444444444444444444444444444444444444" };
+        var escritas = github.Escritas.Count();
+        Assert.Contains("não publicou",
+            await pedidos.AtenderAsync(Dono, $"concluir {raiz.Codigo} @app 7 {pr.Numero}", CancellationToken.None));
+        Assert.Empty(await Gateway(provider, g => g.ListarEmAbertoAsync(DonoDaRaiz)));
+        Assert.Equal(escritas, github.Escritas.Count());
+
+        github.Prs[0] = pr;
+        Assert.Contains($"• head: {Head}",
+            await pedidos.AtenderAsync(Dono, $"concluir {raiz.Codigo} @app 7 {pr.Numero}", CancellationToken.None));
+    }
+
     [Fact]
     public async Task GramaticaFechadaDoGitHubRecusaSemConsultar()
     {

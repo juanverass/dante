@@ -46,6 +46,27 @@ public sealed record CadeiaDePublicacao(string Base, string Head, IReadOnlyList<
         throw new InvalidOperationException("O ledger tem um ciclo de avanços; nada foi pedido.");
     }
 
+    // O último commit que a execução levou à PR que ela abriu (#497, AD-163): o da abertura executada mais recente, seguido pelos avanços
+    // da cadeia publicada na branch dela. ledger: aprovações da execução, já filtradas pelo repositório. Nulo sem abertura executada;
+    // ledger que não sustenta a cadeia fica no commit da abertura. Nenhum head lido no provedor (nem o gravado num encaminhamento)
+    // entra aqui: só o que esta execução publicou.
+    public static string? HeadDaPr(IReadOnlyList<AprovacaoDeAcao> ledger, IReadOnlySet<Guid>? confirmadas = null)
+    {
+        ArgumentNullException.ThrowIfNull(ledger);
+        if (ledger.LastOrDefault(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada)
+            is not { } aberta) return null;
+        var daAbertura = PayloadDaAcao.Parametro(aberta.Payload, "commit");
+        if (daAbertura is null || PayloadDaAcao.Parametro(aberta.Payload, "branch") is not { } branch) return daAbertura;
+        try
+        {
+            return De(ledger, branch, confirmadas) is { } cadeia && cadeia.Commits.Contains(daAbertura) ? cadeia.Head : daAbertura;
+        }
+        catch (InvalidOperationException)
+        {
+            return daAbertura;
+        }
+    }
+
     // Publicações e avanços da branch que ficaram Incertos: o que pode precisar da leitura do provedor.
     public static IReadOnlyList<AprovacaoDeAcao> Incertas(IEnumerable<AprovacaoDeAcao> ledger, string branch) =>
         ledger.Where(a => Incerta(a) && PayloadDaAcao.Parametro(a.Payload, "branch") == branch).ToArray();
