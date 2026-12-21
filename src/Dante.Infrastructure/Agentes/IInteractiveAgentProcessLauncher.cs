@@ -13,4 +13,8 @@ public interface IInteractiveAgentProcessLauncher
     // Atende pedidos com sandbox de SO para o provider (#341): há SandboxDeSo com perfil dele e contenção estrita.
     // Os drivers usam isto para recusar antes de qualquer processo uma sessão confinada que o lançador não atende.
     bool SuportaSandboxDeSo(Dante.Domain.Agentes.AgentKind agente) => false;
+
+    // Trecho do prompt do implementador com as ferramentas de build do projeto no sandbox (#463, AD-146): nulo quando o
+    // lançador não atende sandbox para o provider ou o projeto não tem seção.
+    string? InstrucoesDoProjetoNoSandbox(Dante.Domain.Agentes.AgentKind agente, string projeto) => null;
 }

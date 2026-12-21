@@ -31,6 +31,9 @@ public sealed record AgentSessionStartOptions(
     // each one interpreted by its own confined process (AgentToolServer.Confinado). A driver that cannot enforce it refuses
     // before starting a process, never opening the session unconfined.
     bool LeituraIsolada = false,
+    // Alias of the main repository of a confined write step (#463, AD-146): the OS sandbox mounts only the build tools the
+    // host declared for this project, read-only under /base, and the driver tells the agent how to validate with them.
+    string? Projeto = null,
     // Receives each refusal of the provider (a refused request, an error notification, a failed result) once, the moment it
     // arrives, before the driver queues the event or cleans anything up (#403, AD-133). Must not block nor throw.
     Action<string>? ProviderError = null);
