@@ -251,7 +251,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         await using var conexao = new Npgsql.NpgsqlConnection(banco.ConnectionString);
         await conexao.OpenAsync();
         await using var comando = new Npgsql.NpgsqlCommand(
-            $"SELECT ultimo_erro FROM orquestracao.trabalhos_da_fila WHERE estado = {(int)EstadoDoTrabalho.Pendente} " +
+            // Também reivindicado: a volta do teste adianta o trabalho, que passa boa parte do tempo sendo reivindicado e devolvido; o
+            // motivo da última devolução continua na linha.
+            $"SELECT ultimo_erro FROM orquestracao.trabalhos_da_fila WHERE estado IN ({(int)EstadoDoTrabalho.Pendente}, {(int)EstadoDoTrabalho.Reivindicado}) " +
             "ORDER BY criado_em DESC LIMIT 1", conexao);
         return await comando.ExecuteScalarAsync() as string;
     }
