@@ -163,8 +163,15 @@ internal static class WorkerComposition
         // Contas dos providers (#369, AD-96): vagas, cota e credencial compartilhadas por todas as execuções deste Worker.
         services.CompartilharLeituraDeCota();
         var contas = OpcoesDasContas(configuration);
+        // A reserva para pedidos de pessoas só existe na distribuição justa da fila (#490, AD-157): sem ela, seria ignorada em silêncio.
+        if (!opcoes.DistribuicaoJusta && contas.Values.Any(conta => conta.ReservaParaPessoas > 0))
+            throw new ArgumentException("ReservaParaPessoas em Orquestracao:Contas exige Orquestracao:Fila:DistribuicaoJusta.");
+        // Vaga liberada acorda a fila (#490, AD-157).
         services.AddSingleton(provider => new ControleDeContas(contas, provider.GetRequiredService<IUsageQuotaReader>(),
-            provider.GetRequiredService<Dante.Application.Agentes.ICredencialDoAgente>(), provider.GetService<TimeProvider>()));
+            provider.GetRequiredService<Dante.Application.Agentes.ICredencialDoAgente>(), provider.GetService<TimeProvider>())
+        {
+            AoLiberarVaga = provider.GetRequiredService<SinalDaFila>().Sinalizar
+        });
         services.AddSingleton(provider => new SessoesPorProjeto(provider.GetService<TimeProvider>()));
         services.AddSingleton(IdentidadeDoProcessador.DoProcessoAtual());
         services.AddSingleton<SinalDaFila>();
@@ -213,7 +220,8 @@ internal static class WorkerComposition
             provider.GetService<TimeProvider>())));
     }
 
-    // Orquestracao:Contas:<Claude|Codex>:{SessoesSimultaneas, LimiarPercentual}; ausentes ficam no padrão (1 sessão e 95%).
+    // Orquestracao:Contas:<Claude|Codex>:{SessoesSimultaneas, LimiarPercentual, ReservaParaPessoas}; ausentes ficam no padrão (1 sessão,
+    // 95% e nenhuma vaga reservada).
     internal static IReadOnlyDictionary<Dante.Domain.Agentes.AgentKind, OpcoesDaConta> OpcoesDasContas(IConfiguration configuration)
     {
         var contas = Enum.GetValues<Dante.Domain.Agentes.AgentKind>().ToDictionary(agente => agente, _ => new OpcoesDaConta());
@@ -223,7 +231,7 @@ internal static class WorkerComposition
                 !Enum.IsDefined(agente) || agente.ToString() != secao.Key)
                 throw new ArgumentException($"Conta desconhecida em Orquestracao:Contas: {secao.Key}.");
             var opcoes = new OpcoesDaConta(Inteiro(secao["SessoesSimultaneas"]) ?? 1,
-                Inteiro(secao["LimiarPercentual"]) ?? OpcoesDaConta.LimiarPadrao);
+                Inteiro(secao["LimiarPercentual"]) ?? OpcoesDaConta.LimiarPadrao, Inteiro(secao["ReservaParaPessoas"]) ?? 0);
             opcoes.Validar();
             contas[agente] = opcoes;
         }
@@ -289,8 +297,8 @@ internal static class WorkerComposition
     private static int? Inteiro(string? valor) => string.IsNullOrWhiteSpace(valor) ? null
         : int.Parse(valor, System.Globalization.CultureInfo.InvariantCulture);
 
-    // Orquestracao:Fila:{LeaseSegundos, HeartbeatSegundos, PollingSegundos, Slots}; ausentes ficam no padrão
-    // (60/20/5 e 1 slot). Valores inválidos impedem a inicialização em vez de virar padrão silencioso.
+    // Orquestracao:Fila:{LeaseSegundos, HeartbeatSegundos, PollingSegundos, Slots, DistribuicaoJusta}; ausentes ficam no padrão
+    // (60/20/5, 1 slot e a ordem de sempre). Valores inválidos impedem a inicialização em vez de virar padrão silencioso.
     internal static OpcoesDaFila OpcoesDaFila(IConfiguration configuration)
     {
         var secao = configuration.GetSection("Orquestracao:Fila");
@@ -300,7 +308,8 @@ internal static class WorkerComposition
             Lease = Segundos(secao["LeaseSegundos"]) ?? padrao.Lease,
             Heartbeat = Segundos(secao["HeartbeatSegundos"]) ?? padrao.Heartbeat,
             Polling = Segundos(secao["PollingSegundos"]) ?? padrao.Polling,
-            Slots = secao["Slots"] is { Length: > 0 } slots ? int.Parse(slots, System.Globalization.CultureInfo.InvariantCulture) : padrao.Slots
+            Slots = secao["Slots"] is { Length: > 0 } slots ? int.Parse(slots, System.Globalization.CultureInfo.InvariantCulture) : padrao.Slots,
+            DistribuicaoJusta = secao.GetValue<bool>("DistribuicaoJusta")
         };
         opcoes.Validar();
         return opcoes;

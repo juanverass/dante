@@ -7,7 +7,10 @@ namespace Dante.Application.Execucoes;
 
 // Limites de uma conta de provider (Orquestracao:Contas:<Claude|Codex>). O padrão é uma sessão por conta: paralelismo é sempre
 // escolha explícita do host.
-public sealed record OpcoesDaConta(int SessoesSimultaneas = 1, int LimiarPercentual = OpcoesDaConta.LimiarPadrao)
+// ReservaParaPessoas (#490, AD-157): vagas que a distribuição justa da fila mantém livres para pedidos de pessoas; o contínuo só usa as
+// demais. Nunca todas: com a conta livre e sem pedido de pessoa, o contínuo sempre tem vaga.
+public sealed record OpcoesDaConta(int SessoesSimultaneas = 1, int LimiarPercentual = OpcoesDaConta.LimiarPadrao,
+    int ReservaParaPessoas = 0)
 {
     // Abaixo do limiar da continuidade (98%): várias sessões gastam a mesma conta ao mesmo tempo.
     public const int LimiarPadrao = 95;
@@ -18,6 +21,8 @@ public sealed record OpcoesDaConta(int SessoesSimultaneas = 1, int LimiarPercent
         if (SessoesSimultaneas is < 1 or > MaximoDeSessoes)
             throw new ArgumentException($"SessoesSimultaneas da conta precisa ser de 1 a {MaximoDeSessoes}.");
         if (LimiarPercentual is < 50 or > 100) throw new ArgumentException("LimiarPercentual da conta precisa ser de 50 a 100.");
+        if (ReservaParaPessoas < 0 || ReservaParaPessoas >= SessoesSimultaneas)
+            throw new ArgumentException("ReservaParaPessoas da conta precisa ser de 0 a SessoesSimultaneas - 1.");
     }
 }
 
@@ -34,7 +39,7 @@ public sealed record SituacaoDaContaDto(AgentKind Conta, int SessoesAtivas, int 
 //   de cada vez e só sem escrita ativa da conta (a troca revoga o access token que as sessões em andamento usam); enquanto
 //   não renova, o passo espera em vez de falhar a execução.
 // Nada aqui inicia sessão nem decide troca de agente (isso é da continuidade, AD-84).
-public sealed class ControleDeContas(
+public sealed partial class ControleDeContas(
     IReadOnlyDictionary<AgentKind, OpcoesDaConta> opcoes,
     IUsageQuotaReader cotas,
     ICredencialDoAgente? credencial = null,
@@ -73,15 +78,28 @@ public sealed class ControleDeContas(
         CancellationToken cancellationToken)
     {
         var limites = opcoes[conta];
-        lock (gate)
+        // A vaga reservada pela reivindicação deste trabalho (#490, AD-157) já está contada: a guarda só confere o resto.
+        var vaga = AdotarReservada(conta);
+        if (vaga is null)
         {
-            var atual = ativas.GetValueOrDefault(conta);
-            if (atual >= limites.SessoesSimultaneas)
-                throw new ContaIndisponivelException($"as {limites.SessoesSimultaneas} vaga(s) da conta {conta} estão ocupadas",
-                    relogio.GetUtcNow() + EsperaPorVaga);
-            ativas[conta] = atual + 1;
+            var projeto = ProjetoEmCurso;
+            var classe = ClasseEmCurso;
+            lock (gate)
+            {
+                var atual = ativas.GetValueOrDefault(conta);
+                if (atual >= limites.SessoesSimultaneas)
+                    throw new ContaIndisponivelException($"as {limites.SessoesSimultaneas} vaga(s) da conta {conta} estão ocupadas",
+                        relogio.GetUtcNow() + EsperaPorVaga);
+                // Na distribuição justa (#490, AD-157), o contínuo não toma vaga reservada para pessoas também fora da reivindicação: na
+                // troca de agente e em cada sessão seguinte do mesmo trabalho.
+                if (classe == ClasseDoTrabalho.Continuo && limites.SessoesSimultaneas - atual <= limites.ReservaParaPessoas)
+                    throw new ContaIndisponivelException(MotivoDaReserva(conta, limites), relogio.GetUtcNow() + EsperaPorVaga);
+                ativas[conta] = atual + 1;
+                vaga = new Vaga(this, conta);
+                // Troca de agente ou segunda sessão de um trabalho com projeto (#490, AD-157): a vaga conta para o projeto nesta conta.
+                if (projeto is not null) ContarNoProjeto(vaga, projeto);
+            }
         }
-        var vaga = new Vaga(this, conta);
         try
         {
             ConferirSaturacao(conta);
@@ -290,10 +308,20 @@ public sealed class ControleDeContas(
         return ate - agora > EsperaMaxima ? agora + EsperaMaxima : ate - agora < EsperaPorVaga ? agora + EsperaPorVaga : ate;
     }
 
-    private sealed class Vaga(ControleDeContas controle, AgentKind conta) : IDisposable
+    // Tentativa: vaga provisória de uma reivindicação em curso (#490, AD-157); devolvê-la não acorda a fila. Projeto: de quem a
+    // reivindicação a manteve, para o retrato contar as vagas do projeto na conta.
+    private sealed class Vaga(ControleDeContas controle, AgentKind conta, bool tentativa = false) : IDisposable
     {
         private int liberada;
+        private int adotada;
         private bool escrita;
+
+        public AgentKind Conta => conta;
+        public string? Projeto { get; set; }
+        public bool Tentativa { get; set; } = tentativa;
+
+        // Só uma vez: a primeira OcuparAsync do trabalho na mesma conta a usa; as seguintes ocupam vaga própria.
+        public bool Adotar() => Interlocked.Exchange(ref adotada, 1) == 0;
 
         public void ComEscrita()
         {
@@ -307,11 +335,16 @@ public sealed class ControleDeContas(
         public void Dispose()
         {
             if (Interlocked.Exchange(ref liberada, 1) == 1) return;
+            bool avisar;
             lock (controle.gate)
             {
                 controle.ativas[conta]--;
                 if (escrita) controle.escritas[conta]--;
+                if (Projeto is { } projeto) controle.MenosUmDoProjeto(conta, projeto);
+                avisar = !Tentativa;
             }
+            // Vaga liberada acorda a fila: o trabalho que esperava por ela não precisa do polling.
+            if (avisar) controle.AoLiberarVaga?.Invoke();
         }
     }
 }

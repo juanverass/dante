@@ -10,6 +10,8 @@ public sealed record OpcoesDaFila
     public int Slots { get; init; } = 1;
     public TimeSpan BackoffInicial { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan BackoffMaximo { get; init; } = TimeSpan.FromMinutes(10);
+    // Distribuição justa dos trabalhos prontos na reivindicação (#490, AD-157). Desligada, a ordem da fila é a de sempre.
+    public bool DistribuicaoJusta { get; init; }
 
     public void Validar()
     {

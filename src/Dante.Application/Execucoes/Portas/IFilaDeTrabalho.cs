@@ -31,6 +31,15 @@ public interface IFilaDeTrabalho
     Task<TrabalhoReivindicado?> ReivindicarAsync(IdentidadeDoProcessador processador, TimeSpan lease,
         CancellationToken cancellationToken = default);
 
+    // Reivindicação justa (#490, AD-157): entre os prontos, só os que cabem no retrato das contas, na ordem de DistribuicaoDaFila;
+    // os que esperam vaga ficam pendentes (o lease vencido volta a pendente), com o motivo em ultimo_erro. O resultado traz conta, projeto e classe do escolhido.
+    Task<TrabalhoReivindicado?> ReivindicarAsync(IdentidadeDoProcessador processador, TimeSpan lease, RetratoDasContas retrato,
+        CancellationToken cancellationToken = default);
+
+    // Só o motivo de quem espera vaga, sem reivindicar nada (#490, AD-157): o processador chama quando todos os slots estão ocupados,
+    // para o trabalho que chega enquanto a conta não tem vaga não ficar sem motivo. Lease vencido de quem espera volta a pendente.
+    Task RegistrarEsperaAsync(RetratoDasContas retrato, CancellationToken cancellationToken = default);
+
     // Heartbeat: estende o lease só se a posse ainda vale. Falso: posse perdida.
     Task<bool> RenovarAsync(PosseDoTrabalho posse, TimeSpan lease, CancellationToken cancellationToken = default);
 
@@ -51,6 +60,10 @@ public interface IFilaDeTrabalho
     // Instante em que o próximo trabalho fica reivindicável (timer, backoff ou lease a vencer); nulo sem trabalho.
     // O processador dorme até ele, sem busy loop.
     Task<DateTimeOffset?> ProximaDisponibilidadeAsync(CancellationToken cancellationToken = default);
+
+    // Só instantes futuros (#490, AD-157): com a reivindicação justa, um trabalho pronto que espera vaga não vira busy loop; quem o
+    // acorda é a vaga liberada, o limite vencido ou o polling.
+    Task<DateTimeOffset?> ProximaDisponibilidadeFuturaAsync(CancellationToken cancellationToken = default);
 
     // Recuperação na inicialização: devolve à fila, disponíveis já, os trabalhos reivindicados por outro boot deste host
     // (morto: o Worker é instância única no host). A geração não muda; a próxima reivindicação a incrementa, e o boot
