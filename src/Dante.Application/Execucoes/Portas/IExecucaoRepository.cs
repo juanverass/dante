@@ -25,4 +25,8 @@ public interface IExecucaoRepository : IRepository<Execucao>
     // limiteDeEncerradas das terminais. Com identidades ligadas (#402), as de qualquer uma delas.
     Task<IReadOnlyList<Execucao>> ListarDoProprietarioAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
         int limiteDeEncerradas, CancellationToken cancellationToken = default);
+
+    // Tentativas de uma demanda (#406, AD-108): as execuções raiz ligadas a ela, sem rastreamento, da mais antiga para a
+    // mais recente.
+    Task<IReadOnlyList<Execucao>> ListarDaDemandaAsync(Guid idDemanda, CancellationToken cancellationToken = default);
 }

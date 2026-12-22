@@ -8,7 +8,9 @@ namespace Dante.Infrastructure.Modulos.Demandas;
 
 public sealed class DemandaRepository(OrquestracaoDbContext context) : Repository<Demanda>(context), IDemandaRepository
 {
-    // Toda leitura deste repositório traz a linha atual (Repository.Atuais): o mesmo escopo pode atender várias operações.
+    // Toda leitura deste repositório traz a linha atual: o mesmo escopo pode atender várias operações. A leitura de uma
+    // entidade (Repository.Atuais) é a que se altera; as listas (Repository.Listagem) são retratos sem rastreamento e não
+    // desanexam a entidade que o chamador já leu para alterar.
     public override Task<Demanda?> ObterPorIdAsync(Guid id, CancellationToken cancellationToken = default) =>
         Atuais().SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
 
@@ -25,11 +27,11 @@ public sealed class DemandaRepository(OrquestracaoDbContext context) : Repositor
 
     public async Task<IReadOnlyList<Demanda>> ListarDoDonoAsync(string canal, long idDoDono, Guid? idProjeto,
         EstadoDaDemanda? estado, CancellationToken cancellationToken = default) =>
-        await Atuais().Where(x => x.CanalDoDono == canal && x.IdDoDono == idDoDono &&
+        await Listagem().Where(x => x.CanalDoDono == canal && x.IdDoDono == idDoDono &&
                 (idProjeto == null || x.IdProjeto == idProjeto) && (estado == null || x.Estado == estado))
             .OrderBy(x => x.Prioridade).ThenBy(x => x.Numero).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<Demanda>> ListarPorIdsAsync(IReadOnlyCollection<Guid> ids,
         CancellationToken cancellationToken = default) =>
-        await Atuais().Where(x => ids.Contains(x.Id)).ToListAsync(cancellationToken);
+        await Listagem().Where(x => ids.Contains(x.Id)).ToListAsync(cancellationToken);
 }

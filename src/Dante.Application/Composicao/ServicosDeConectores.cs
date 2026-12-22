@@ -11,5 +11,10 @@ internal static class ServicosDeConectores
     {
         services.TryAddScoped<Dante.Application.Conectores.IConectoresAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Conectores.ConectoresAppService>(provider));
+        // Ferramentas de leitura dos conectores numa sessão (#420, AD-124): sem estado. O único ponto de entrada é o
+        // provedor dante_conectores do Worker, que o host só compõe com banco e Orquestracao:Habilitada; sem ele, a sessão
+        // de leitura isolada com conector concedido é recusada e nada é contatado.
+        services.TryAddScoped<Dante.Application.Conectores.IFerramentasDeConectoresAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Conectores.FerramentasDeConectoresAppService>(provider));
     }
 }

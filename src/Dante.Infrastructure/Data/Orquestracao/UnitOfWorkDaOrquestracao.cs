@@ -25,6 +25,17 @@ public sealed class UnitOfWorkDaOrquestracao(OrquestracaoDbContext context) : Un
         }
     }
 
+    public void DescartarAlteracoesPendentes()
+    {
+        // Uma entidade alterada só em memória (sem Atualizar) ainda aparece Unchanged: a detecção a torna Modified e ela sai
+        // junto, para que a próxima gravação do escopo não a leve.
+        context.ChangeTracker.DetectChanges();
+        foreach (var entrada in context.ChangeTracker.Entries()
+                     .Where(entrada => entrada.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+                     .ToArray())
+            entrada.State = EntityState.Detached;
+    }
+
     private static string? RecusaDasDemandas(DbUpdateException exception)
     {
         if (exception.InnerException is not PostgresException { SqlState: PostgresErrorCodes.RestrictViolation } banco

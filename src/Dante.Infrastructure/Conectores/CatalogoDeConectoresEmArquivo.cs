@@ -216,10 +216,14 @@ internal sealed class CatalogoDeConectoresEmArquivo(string diretorio, Repository
             "efeito_externo" => ClasseDeRisco.EfeitoExterno,
             _ => throw new ArquivoInvalido("O risco de uma ferramenta é leitura ou efeito_externo.")
         };
-        string hash;
-        try { hash = SchemaCanonico.Hash(Exigir(elemento, "schema")); }
+        string hash, forma;
+        try
+        {
+            var schema = Exigir(elemento, "schema");
+            (hash, forma) = (SchemaCanonico.Hash(schema), SchemaCanonico.Forma(schema));
+        }
         catch (FormatException) { throw new ArquivoInvalido("O schema de uma ferramenta precisa ser um objeto JSON sem chave repetida."); }
-        return new FerramentaDeclarada(Texto(elemento, "nome"), risco, hash);
+        return new FerramentaDeclarada(Texto(elemento, "nome"), risco, hash, forma);
     }
 
     private static JsonElement Objeto(JsonElement elemento, string[] campos, string nome)

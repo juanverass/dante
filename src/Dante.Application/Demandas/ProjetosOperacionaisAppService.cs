@@ -57,8 +57,11 @@ public sealed class ProjetosOperacionaisAppService(
             if (agente is null) throw new InvalidOperationException($"O agente {handle} não existe.");
             if (agente.Estado == EstadoDoAgente.Arquivado) throw new InvalidOperationException($"O agente {handle} está arquivado.");
         }
-        await projetos.AdicionarAsync(projeto, cancellationToken);
-        await SalvarOuDescartarAsync(unidade, () => projetos.Descartar(projeto), cancellationToken);
+        await AlterarEGravarAsync(unidade, async () =>
+        {
+            await projetos.AdicionarAsync(projeto, cancellationToken);
+            return projeto;
+        }, cancellationToken);
         return Dto(projeto);
     }
 
@@ -93,9 +96,11 @@ public sealed class ProjetosOperacionaisAppService(
         if (abertas > 0)
             throw new InvalidOperationException(
                 $"O projeto {projeto.Chave} tem {abertas} demanda(s) em aberto; conclua ou cancele antes de arquivar.");
-        projeto.Arquivar(relogio.GetUtcNow());
-        projetos.Atualizar(projeto);
-        await SalvarOuDescartarAsync(unidade, () => projetos.Descartar(projeto), cancellationToken);
+        await AlterarEGravarAsync(unidade, () =>
+        {
+            projeto.Arquivar(relogio.GetUtcNow());
+            projetos.Atualizar(projeto);
+        }, cancellationToken);
         return Dto(projeto);
     }
 

@@ -107,6 +107,16 @@ public static class CatalogoDeAcoes
     public static readonly DefinicaoDeAcao EntregarSintese = Coordenacao("entregar_sintese", ClasseDeRisco.EscritaInterna,
         "Síntese validada do coordenador.");
 
+    // Ferramentas de leitura dos conectores externos (#420, AD-124), pelo dante_conectores. Os nomes são dinâmicos (os que a
+    // versão concede e o host declara como leitura), então o catálogo tem uma ação só, de leitura e política Nunca, que vale
+    // para toda ferramenta do servidor: a concessão de cada uma é conferida pelo gateway contra o escopo da sessão, e o
+    // caso de uso confere de novo o catálogo do host a cada chamada. Ferramenta de conector com efeito nunca passa por aqui.
+    public const string ServidorDosConectores = "dante_conectores";
+
+    public static readonly DefinicaoDeAcao LerConector = new(ServidorDosConectores + ".ler", ClasseDeRisco.Leitura,
+        PoliticaDeAprovacao.Nunca, exigeRepositorio: false,
+        "Chamada de uma ferramenta de leitura concedida de um conector externo.", []);
+
     // Primeiro consumidor do gateway (#311, PR 3): commit do artefato aprovado no gate do Roteiro, pelo D.A.N.T.E., na
     // branch da worktree, sem push. O artefato é o hash do diff aprovado no gate; a identidade do autor é explícita.
     public static readonly DefinicaoDeAcao EntregarArtefatoDoRoteiro = new("dante.entregar_artefato_do_roteiro",
@@ -283,7 +293,7 @@ public static class CatalogoDeAcoes
     [
         EstadoDaExecucao, EntregarResultado, ConsultarAgente, ProporPlano, EntregarSintese, EntregarArtefatoDoRoteiro,
         ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch,
-        EnviarMensagem, ExecutarConector, EscreverPlanilha
+        EnviarMensagem, ExecutarConector, EscreverPlanilha, LerConector
     ];
 
     // As ações de mutação no provedor de código (#350; o encaminhamento para revisão, #352; o disparo do CI manual, #417; o avanço da
@@ -308,6 +318,11 @@ public static class CatalogoDeAcoes
             if (string.Equals(acao.Nome, nome, StringComparison.Ordinal)) return acao;
         return null;
     }
+
+    // A ação de uma ferramenta de sessão: as do dante_conectores são todas a LerConector (nomes dinâmicos); as demais, o
+    // nome completo servidor.ferramenta no catálogo.
+    public static DefinicaoDeAcao? DaSessao(string? servidor, string? ferramenta) =>
+        string.Equals(servidor, ServidorDosConectores, StringComparison.Ordinal) ? LerConector : Obter(servidor + "." + ferramenta);
 
     internal static bool NomeValido(string nome) => nome.Length <= TamanhoMaximoDoNome && FormatoDoNome.IsMatch(nome);
 

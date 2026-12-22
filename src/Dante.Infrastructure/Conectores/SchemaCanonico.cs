@@ -9,13 +9,18 @@ namespace Dante.Infrastructure.Conectores;
 // hash; qualquer mudança de conteúdo dá outro. Objeto com chave repetida não tem forma canônica.
 internal static class SchemaCanonico
 {
-    internal static string Hash(JsonElement schema)
+    internal static string Hash(JsonElement schema) => Convert.ToHexStringLower(SHA256.HashData(Bytes(schema)));
+
+    // A forma canônica em texto (#420): o hash dela é Hash(schema).
+    internal static string Forma(JsonElement schema) => System.Text.Encoding.UTF8.GetString(Bytes(schema));
+
+    private static byte[] Bytes(JsonElement schema)
     {
         if (schema.ValueKind != JsonValueKind.Object) throw new FormatException("O schema de uma ferramenta precisa ser um objeto JSON.");
         using var memoria = new MemoryStream();
         using (var escritor = new Utf8JsonWriter(memoria, new JsonWriterOptions { Indented = false, SkipValidation = false }))
             Escrever(escritor, schema);
-        return Convert.ToHexStringLower(SHA256.HashData(memoria.ToArray()));
+        return memoria.ToArray();
     }
 
     private static void Escrever(Utf8JsonWriter escritor, JsonElement valor)

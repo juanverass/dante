@@ -4,7 +4,7 @@ using Dante.Infrastructure.Agentes.Sandbox;
 namespace Dante.Worker.Sessions;
 
 // O processo servidor de uma ferramenta na leitura isolada (#401, AD-105): este mesmo executável no modo stdio do
-// servidor (--mcp-brain, --mcp-coordenacao ou --mcp-planilhas com --pipe), que só encaminha tools/call ao Worker pelo
+// servidor (--mcp-brain, --mcp-coordenacao, --mcp-planilhas ou --mcp-conectores com --pipe), que só encaminha tools/call ao Worker pelo
 // pipe exclusivo da sessão (AD-56). O sandbox de SO o roda num bubblewrap próprio; aqui só se diz o que ele precisa ver:
 // - o executável e os diretórios do runtime e da aplicação, só leitura, com a configuração do host (appsettings) oculta;
 // - o socket do pipe da sessão, no /tmp privado dele, onde o NamedPipeClientStream o procura;

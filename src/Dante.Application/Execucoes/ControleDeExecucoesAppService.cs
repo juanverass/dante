@@ -14,7 +14,8 @@ public sealed class ControleDeExecucoesAppService(
     IReservaDeWorktreeRepository reservas,
     IPedidoDeAprovacaoRepository pedidos,
     IDelegacaoRepository delegacoes,
-    IPlanoDaCoordenacaoRepository planos) : IControleDeExecucoesAppService
+    IPlanoDaCoordenacaoRepository planos,
+    Dante.Application.Demandas.IDemandaRepository? demandas = null) : IControleDeExecucoesAppService
 {
     public const string MotivoDoDescarte = "cancelada pelo dono";
 
@@ -90,6 +91,9 @@ public sealed class ControleDeExecucoesAppService(
             // Delegações (#309): a da subordinada termina Cancelada e a origem pode ser retomada; uma origem cancelada pede o
             // cancelamento das subordinadas abertas.
             await CicloDaDelegacao.AoEncerrarAsync(new(delegacoes, execucoes, etapas, eventos, fila), execucao, agora, token);
+            // Demanda (#406, AD-108): a tentativa cancelada antes de alguém ter a posse leva a demanda junto.
+            await Dante.Application.Demandas.EncerramentoDaDemanda.AoEncerrarAsync(demandas, eventos, execucao, null, agora,
+                token);
             await unidade.SalvarAlteracoesAsync(token);
             resultado = new(ResultadoDoCancelamento.Cancelada, execucao.Codigo, execucao.Estado);
         }, cancellationToken);

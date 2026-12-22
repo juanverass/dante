@@ -1,3 +1,4 @@
+using Dante.Worker.Conectores;
 using Dante.Worker.Coordenacao;
 using Dante.Application.Agentes;
 using Dante.Application.Anexos;
@@ -1312,13 +1313,15 @@ public sealed class SessionRegistry(
             // provedor conferiu (a origem com a concessão coordenacao; a subordinada para entregar o resultado).
             ServidorMcpDeCoordenacao.Nome => registered.Coordenacao is not null &&
                                              FerramentasDeCoordenacao.Perfil(request) == registered.Coordenacao.Perfil,
+            // Conectores externos (#420, AD-124): só na leitura isolada, com conector concedido pela versão congelada.
+            ServidorMcpDeConectores.Nome => FerramentasDeConectores.Recebe(request),
             _ => false
         }).ToArray();
     }
 
     // The first D.A.N.T.E. tool the isolated read session requests and did not receive. Requested: Brain and Planilhas when
     // the frozen version grants them; dante_coordenacao when the orchestrator opened the session with a coordination
-    // scope. Not granted is not requested: it simply does not exist in the session.
+    // scope; dante_conectores when the version grants a connector (#420). Not granted is not requested: it simply does not exist in the session.
     internal static string? IndisponivelNaLeituraIsolada(SessionStartRequest request, AgenteDaSessao registered,
         IReadOnlyList<AgentToolServer>? granted)
     {
@@ -1329,6 +1332,8 @@ public sealed class SessionRegistry(
             return ServidorMcpDePlanilhas.Nome;
         if (registered.Coordenacao is not null && !received.Contains(ServidorMcpDeCoordenacao.Nome))
             return ServidorMcpDeCoordenacao.Nome;
+        if (registered.Configuracao.Conectores.Count > 0 && !received.Contains(ServidorMcpDeConectores.Nome))
+            return ServidorMcpDeConectores.Nome;
         return null;
     }
 

@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using Dante.Application.Agentes;
 using Dante.Application.Comum;
+using Dante.Application.Contextos;
+using Dante.Application.Demandas;
 using Dante.Application.Execucoes;
 using Dante.Domain.Execucoes;
 using Dante.Worker.Jobs;
@@ -22,6 +24,10 @@ namespace Dante.Worker.Execucoes;
 // que tem alterações) é do processador, depois de qualquer desfecho da etapa de escrita.
 // Conta do provider (#403, AD-133): antes das worktrees e de qualquer sessão, a etapa ocupa uma vaga da conta do agente e confere
 // a cota, como o passo de roteiro (AD-96). Sem vaga, cota ou credencial, o processador devolve o trabalho sem contar tentativa.
+// Demanda (#406, AD-108): a Tarefa ligada a uma demanda não tem pedido em memória. Cada tentativa monta o pedido do banco
+// (demanda, versão congelada, contexto congelado), confere agente e acesso ao projeto antes de qualquer processo e roda um
+// turno numa sessão reservada nova em plan: sem repositório, a de leitura isolada (AD-105). A entrega e a conclusão por
+// critério são gravadas com a etapa, sob posse; depois de um reinício, a leitura interrompida recomeça do zero.
 public sealed class ExecutorDeTarefasDaFila(
     IServiceScopeFactory escopos,
     JobRegistry jobs,
@@ -50,9 +56,57 @@ public sealed class ExecutorDeTarefasDaFila(
 
     public TipoDeExecucao Tipo => TipoDeExecucao.Tarefa;
 
-    // A primeira etapa depende do pedido em memória; a retomada depois das delegações (#309) vem toda do ledger.
+    // A primeira etapa depende do pedido em memória; a retomada depois das delegações (#309) e a demanda (#406) vêm todas do
+    // ledger.
     public bool PodeExecutar(AlvoDoTrabalhoDto alvo) =>
-        entradas.ContainsKey(alvo.NumeroDaExecucao) || alvo.NumeroDaEtapa > 1;
+        entradas.ContainsKey(alvo.NumeroDaExecucao) || alvo.NumeroDaEtapa > 1 || alvo.IdDemanda is not null;
+
+    // Início de uma demanda (#406, AD-108): confere a demanda e o agente, resolve o contexto do repositório do projeto (ou o
+    // workspace geral, sem repositório), reserva o número e grava execução, etapa, evento, trabalho e a transição da demanda
+    // numa transação. Qualquer recusa volta como texto exibível, sem nada gravado nem processo aberto.
+    public async Task<CriacaoDaTarefa> IniciarDemandaAsync(ProprietarioDaExecucao dono, string codigo,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dono);
+        PreparoDaDemandaDto preparo;
+        JobExecutionContext contexto;
+        try
+        {
+            await using var escopo = escopos.CreateAsyncScope();
+            var servicos = escopo.ServiceProvider;
+            preparo = await servicos.GetRequiredService<IExecucaoDeDemandasAppService>()
+                .PrepararAsync(dono, codigo, cancellationToken);
+            var resolucao = new AgentContextResolver(servicos.GetRequiredService<IWorkspaceGeral>(),
+                servicos.GetService<ICatalogoDeRepositorios>()).ResolveContext(dono.IdDoUsuario, preparo.Driver,
+                preparo.AliasDoRepositorio);
+            if (!resolucao.Succeeded || resolucao.Context is not { } resolvido)
+                return new CriacaoDaTarefa(null, null, resolucao.Error ?? "O contexto da demanda não pôde ser resolvido.");
+            contexto = resolvido;
+        }
+        catch (InvalidOperationException exception)
+        {
+            return new CriacaoDaTarefa(null, null, exception.Message);
+        }
+        if (await espelho.ReservarNumeroDeExecucaoAsync(jobs.LastNumber, cancellationToken) is not { } numero)
+            return new CriacaoDaTarefa(null, null, FilaIndisponivel);
+        try
+        {
+            await using var escopo = escopos.CreateAsyncScope();
+            var iniciada = await escopo.ServiceProvider.GetRequiredService<IExecucaoDeDemandasAppService>()
+                .IniciarAsync(dono, codigo, preparo.Versao.Id, numero, contexto, identidade, cancellationToken);
+            logger.LogInformation("Demanda {Demanda} iniciada como {Execucao} com o agente {Agente} v{Versao}.",
+                iniciada.CodigoDaDemanda, iniciada.CodigoDaExecucao, preparo.Handle, preparo.Versao.Numero);
+            sinal.Sinalizar();
+            return new CriacaoDaTarefa(iniciada.NumeroDaExecucao, iniciada.CodigoDaExecucao, null);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException
+                                              or ConflitoDeConcorrenciaException)
+        {
+            // Corrida com outro início ou mudança da demanda: nada foi gravado (a transação é uma só).
+            return new CriacaoDaTarefa(null, null, exception is ConflitoDeConcorrenciaException
+                ? "A demanda mudou durante o início; nada foi criado. Tente de novo." : exception.Message);
+        }
+    }
 
     // Reserva o número e grava execução + trabalho numa transação. Recusa quando a chave já foi enfileirada (mesma
     // mensagem do Telegram) ou o banco não responde: nada é executado sem registro durável.
@@ -119,6 +173,19 @@ public sealed class ExecutorDeTarefasDaFila(
 
     public async Task ExecutarAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, CancellationToken cancellationToken)
     {
+        if (alvo.IdDemanda is not null && alvo.NumeroDaEtapa == 1)
+        {
+            try
+            {
+                await ExecutarDemandaAsync(alvo, controle, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Posse perdida, encerramento do Worker ou cancelamento do dono: a sessão já foi encerrada e nada foi
+                // gravado. O processador decide pelo estado da posse, como na /tarefa.
+            }
+            return;
+        }
         if (alvo.NumeroDaEtapa > 1)
         {
             await RetomarAsync(alvo, controle, cancellationToken);
@@ -344,6 +411,129 @@ public sealed class ExecutorDeTarefasDaFila(
             _ => $"Tarefa {alvo.Codigo}: a retomada depois das delegações falhou ({resultado.Erro})."
         };
         await AvisarAsync(alvo, texto, CancellationToken.None);
+    }
+
+    // Uma tentativa da demanda (#406, AD-108), montada só do banco. Recusa (agente desativado, sem acesso ao projeto, versão
+    // fora do catálogo, contexto indisponível) falha a etapa antes de qualquer processo, e a demanda vai a AguardandoPessoa
+    // com o motivo. Posse perdida ou encerramento cancelam o token: a sessão é encerrada e nada é gravado; a retomada
+    // automática roda de novo numa sessão nova. O cancelamento pelo dono chega pelo mesmo token.
+    private async Task ExecutarDemandaAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle,
+        CancellationToken cancellationToken)
+    {
+        PedidoDaDemandaDto pedido;
+        string? recusa;
+        await using (var escopo = escopos.CreateAsyncScope())
+        {
+            pedido = await escopo.ServiceProvider.GetRequiredService<IExecucaoDeDemandasAppService>()
+                .ObterPedidoAsync(alvo.IdExecucao, cancellationToken);
+            recusa = pedido.Recusa;
+            if (recusa is null)
+            {
+                try
+                {
+                    await escopo.ServiceProvider.GetRequiredService<ICadastroDeAgentesAppService>()
+                        .ConferirVersaoNoCatalogoAsync(pedido.Versao!, cancellationToken);
+                }
+                catch (ArgumentException exception)
+                {
+                    recusa = exception.Message;
+                }
+            }
+        }
+        var contexto = recusa is null ? ExecutorDeDelegacoesDaFila.Contexto(pedido.Contexto) : null;
+        if (recusa is null && contexto is null) recusa = "o contexto congelado da execução não está mais disponível.";
+        if (recusa is null && pedido.SemRepositorio != (contexto!.Mode == JobExecutionMode.General))
+            recusa = "o contexto congelado da execução não é o do projeto da demanda.";
+        if (recusa is null && registroDeSessoes is null) recusa = "sessões indisponíveis neste Worker.";
+        if (recusa is not null)
+        {
+            await RecusarAsync(alvo, controle, recusa);
+            return;
+        }
+        var sessoes = registroDeSessoes!();
+        var versao = pedido.Versao!;
+        var configuracao = versao.Configuracao;
+        using var vaga = contas is null ? null
+            : await contas.OcuparAsync(configuracao.Driver, escrita: false, conferirCota: true, cancellationToken);
+        var limite = new LimiteDaConta(contas, configuracao.Driver);
+        contas?.ExigirContaAberta(configuracao.Driver);
+        await controle.IniciarAsync(cancellationToken);
+        var dono = pedido.IdDoUsuarioNoCanal;
+        var observador = new ObservadorDoRoteiro(sessoes, dono, limite);
+        // Só leitura em plan, sem ambiente do Worker. Sem repositório: a sessão confinada de leitura isolada, com as
+        // ferramentas que a versão concede pela ponte da sessão; sem sandbox ou com ferramenta indisponível, recusada.
+        var iniciada = await sessoes.StartAsync(new SessionStartRequest(dono, configuracao.Driver, contexto!,
+            new Dictionary<string, string>(), MontagemDaTarefa.PerfilEfetivo,
+            new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
+            RegisteredAgent: new AgenteDaSessao(pedido.Handle, versao, ConclusaoDaDemanda.AvisoDaExecucao)
+            {
+                TetoDaExecucao = MontagemDaTarefa.PerfilEfetivo,
+                LeituraIsolada = pedido.SemRepositorio
+            },
+            Observer: observador, Canal: alvo.Canal), cancellationToken);
+        if (!iniciada.Accepted || iniciada.Session is not { } sessao)
+        {
+            limite.Receber(iniciada.Error);
+            var motivo = MotivoDaFalhaDaDemanda(FaseDaDemanda.Abertura, iniciada.Error, configuracao.Driver);
+            await controle.ConcluirAsync(new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: motivo), CancellationToken.None);
+            await AvisarAsync(alvo, controle.EstadoFinal == EstadoDaEtapa.Cancelada ? Cancelada(alvo.Codigo, null)
+                : $"Demanda {pedido.CodigoDaDemanda} ({alvo.Codigo}) não foi executada: {motivo}", CancellationToken.None);
+            return;
+        }
+        ResultadoDaEtapaDto resultado;
+        try
+        {
+            if (await sessoes.LedgerNumberWrittenAsync(dono, sessao.Id, cancellationToken) is { } numero)
+                await controle.VincularSessaoAsync(numero, cancellationToken);
+            observador.ProximoTurno();
+            var envio = await sessoes.SubmitReservedAsync(dono, sessao.Id,
+                new AgentInput(ConclusaoDaDemanda.Prompt(pedido), []), cancellationToken);
+            if (envio.Outcome == SubmitOutcome.Rejected)
+            {
+                limite.Receber(envio.Error);
+                resultado = new(EstadoDaEtapa.Falhou,
+                    Erro: MotivoDaFalhaDaDemanda(FaseDaDemanda.Envio, envio.Error, configuracao.Driver));
+            }
+            else
+            {
+                var (desfecho, erro) = await observador.Turno.WaitAsync(cancellationToken);
+                resultado = desfecho == AgentTurnOutcome.Completed
+                    ? new(EstadoDaEtapa.Concluida, Demanda: ConclusaoDaDemanda.Interpretar(observador.UltimaMensagem,
+                        pedido.CriteriosDeAceite.Count))
+                    : new(EstadoDaEtapa.Falhou, Erro: MotivoDaFalhaDaDemanda(FaseDaDemanda.Turno, erro, configuracao.Driver));
+            }
+        }
+        finally
+        {
+            await sessoes.CloseReservedAsync(dono, sessao.Id, CancellationToken.None);
+        }
+        await controle.ConcluirAsync(resultado, CancellationToken.None);
+        var texto = controle.EstadoFinal switch
+        {
+            EstadoDaEtapa.Concluida => $"Demanda {pedido.CodigoDaDemanda} executada em {alvo.Codigo} pelo agente " +
+                $"{pedido.Handle} v{versao.Numero}; o resultado foi gravado com a conclusão por critério de aceite.",
+            EstadoDaEtapa.Cancelada => Cancelada(alvo.Codigo, null),
+            _ => $"Demanda {pedido.CodigoDaDemanda} ({alvo.Codigo}) falhou: {resultado.Erro}"
+        };
+        await AvisarAsync(alvo, texto, CancellationToken.None);
+    }
+
+    internal enum FaseDaDemanda { Abertura, Envio, Turno }
+
+    // Motivo de falha da sessão da demanda que pode ir ao ledger, ao motivo da demanda e ao Telegram (contrato de
+    // ResultadoDaEtapaDto): texto fixo pela fase, nunca a saída do driver ou da CLI (que pode trazer credencial, caminho ou
+    // conteúdo do agente). Do erro bruto só se aproveita se ele é de limite do provider, reconhecido pelo padrão.
+    internal static string MotivoDaFalhaDaDemanda(FaseDaDemanda fase, string? erroBruto, AgentKind conta)
+    {
+        var texto = fase switch
+        {
+            FaseDaDemanda.Abertura => "a sessão do agente não foi aberta",
+            FaseDaDemanda.Envio => "a sessão do agente não aceitou o pedido",
+            _ => "o turno do agente não terminou"
+        };
+        return ErroDeLimiteDoProvedor.Parece(erroBruto)
+            ? $"{texto}: a conta {conta} atingiu o limite de uso do provider."
+            : $"{texto}; o detalhe do driver não é gravado.";
     }
 
     internal static string PromptDaRetomada(RetomadaDaOrigemDto retomada)

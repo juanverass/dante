@@ -98,7 +98,8 @@ public sealed class ConfiguracaoDoAgente
     public IReadOnlyList<string> PodeConsultar { get; }
     // Nulo = sem limites próprios: vale o teto global (LimitesDeDelegacao.Teto).
     public LimitesDeDelegacao? LimitesDeDelegacao { get; }
-    // Concessões da AD-116: só guardadas e exibidas; nenhuma é aplicada a sessões nesta entrega.
+    // Concessões da AD-116. Os conectores valem na sessão de leitura isolada pelo dante_conectores (#420, AD-124); skills e
+    // memória continuam só guardadas e exibidas.
     public IReadOnlyList<SkillConcedida> Skills { get; }
     public IReadOnlyList<ConectorConcedido> Conectores { get; }
     public EscopoDeMemoria Memoria { get; }

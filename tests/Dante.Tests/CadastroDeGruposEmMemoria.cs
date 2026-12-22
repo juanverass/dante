@@ -102,6 +102,12 @@ internal sealed class CadastroDeGruposEmMemoria(CadastroDeAgentesEmMemoria agent
                 .Where(ativacao => ativacao.IdGrupo == idGrupo).OrderBy(ativacao => ativacao.Em).ToArray());
     }
 
+    public void DescartarAlteracoesPendentes()
+    {
+        agentes.DescartarAlteracoesPendentes();
+        lock (gate) pendentes.Clear();
+    }
+
     public async Task SalvarAlteracoesAsync(CancellationToken cancellationToken = default)
     {
         await agentes.SalvarAlteracoesAsync(cancellationToken);

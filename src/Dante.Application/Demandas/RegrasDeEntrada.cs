@@ -18,21 +18,29 @@ internal static class RegrasDeEntrada
     // IList<string> e alterar não muda a entidade nem a próxima gravação do mesmo escopo.
     internal static IReadOnlyList<string> Copia(IEnumerable<string> itens) => Array.AsReadOnly(itens.ToArray());
 
-    // Gravação recusada (conflito, trigger, cancelamento) não deixa resto no escopo: o que esta operação incluiu ou alterou é
-    // descartado antes de a falha subir, então a próxima gravação no mesmo escopo não tenta inserir a perdedora de novo.
-    internal static async Task SalvarOuDescartarAsync(IUnitOfWorkDaOrquestracao unidade, Action descartar,
+    // Da primeira mutação à gravação, numa unidade só: a recusa do domínio, de um construtor, de uma inclusão, do
+    // enfileiramento ou da própria gravação descarta tudo que a operação já tinha preparado no escopo (inclusive a entidade
+    // lida e alterada em memória, ainda sem Atualizar), antes de a falha subir. Outra gravação no mesmo escopo nunca leva
+    // uma transição sem o resto nem uma inclusão parcial.
+    internal static async Task<T> AlterarEGravarAsync<T>(IUnitOfWorkDaOrquestracao unidade, Func<Task<T>> alteracoes,
         CancellationToken cancellationToken)
     {
         try
         {
+            var resultado = await alteracoes();
             await unidade.SalvarAlteracoesAsync(cancellationToken);
+            return resultado;
         }
         catch
         {
-            descartar();
+            unidade.DescartarAlteracoesPendentes();
             throw;
         }
     }
+
+    internal static Task AlterarEGravarAsync(IUnitOfWorkDaOrquestracao unidade, Action alteracoes,
+        CancellationToken cancellationToken) =>
+        AlterarEGravarAsync(unidade, () => { alteracoes(); return Task.FromResult(0); }, cancellationToken);
 
     internal static T Dominio<T>(Func<T> criar)
     {

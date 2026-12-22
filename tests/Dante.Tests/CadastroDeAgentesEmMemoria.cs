@@ -80,6 +80,11 @@ internal sealed class CadastroDeAgentesEmMemoria : IAgenteRepository, IVersaoDoA
                 .OrderBy(versao => versao.Numero).ToArray());
     }
 
+    public void DescartarAlteracoesPendentes()
+    {
+        lock (gate) pendentes.Clear();
+    }
+
     public Task SalvarAlteracoesAsync(CancellationToken cancellationToken = default)
     {
         lock (gate)
