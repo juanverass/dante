@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Dante.Application.Agentes;
 using Dante.Application.Contextos;
 using Dante.Application.Execucoes;
@@ -28,9 +27,14 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
     // Implementação concluída e revisor que só responde em texto, duas vezes: a execução falha sem veredito.
     private static async Task<Falha> FalharSemVereditoAsync(Ambiente a, int mensagem = 10)
     {
-        var codigo = Regex.Match(await a.Send("/grupo eng @first crie o arquivo", mensagem), @"E\d+").Value;
-        var implementador = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo"), a.Drivers.Created.LastOrDefault());
-        var worktree = Path.Combine(a.RaizDasWorktrees, "first", codigo);
+        var anterior = a.Drivers.Created.LastOrDefault();
+        await a.Send("/grupo eng @first crie o arquivo", mensagem);
+        var implementador = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo"), anterior);
+        // O código vem da worktree do implementador, não da próxima mensagem: depois de uma falha anterior, o aviso dela ainda pode
+        // estar à frente da resposta ao comando, e a escrita iria para a worktree de outra execução.
+        var worktree = implementador.StartOptions!.WorkingDirectory;
+        var codigo = Path.GetFileName(worktree);
+        Assert.Equal(Path.Combine(a.RaizDasWorktrees, "first", codigo), worktree);
         File.WriteAllText(Path.Combine(worktree, "a.txt"), "a\n");
         Concluir(implementador, "Feito.");
         var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão da rodada 0"), implementador);

@@ -177,12 +177,18 @@ public sealed class ReservasDeWorktreeAppService(
         foreach (var reserva in await reservas.ListarDoHostAsync(maquina, [EstadoDaReservaDeWorktree.Liberada],
                      cancellationToken))
         {
+            var execucao = await ExecucaoAsync(reserva.IdExecucao, cancellationToken);
             DesfechoDaLimpeza desfecho;
             try
             {
                 desfecho = await CommitEntregueAsync(reserva, cancellationToken) is { } commit
                     ? await gerenciador.RemoverEntregueAsync(Planejada(reserva), commit, cancellationToken)
-                    : await gerenciador.RemoverSePossivelAsync(Planejada(reserva), cancellationToken);
+                    // A escrita que terminou duas vezes sem alterar nada (#496, AD-162) deixa a worktree vazia para a retomada da
+                    // escrita: removida, a mesma execução não teria onde continuar.
+                    : reserva.Principal && execucao.Estado == EstadoDaExecucao.Falhou &&
+                      RoteirosAppService.EscritaSemAlteracao(execucao.Erro)
+                        ? new DesfechoDaLimpeza(false, PreservadaSemAlteracao)
+                        : await gerenciador.RemoverSePossivelAsync(Planejada(reserva), cancellationToken);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -190,7 +196,6 @@ public sealed class ReservasDeWorktreeAppService(
                 falhas++;
                 continue;
             }
-            var execucao = await ExecucaoAsync(reserva.IdExecucao, cancellationToken);
             var gravada = await GravarAsync(() =>
             {
                 var agora = fila.Agora;
@@ -227,6 +232,9 @@ public sealed class ReservasDeWorktreeAppService(
             await reservas.ListarCaminhosDoHostAsync(maquina, cancellationToken));
         return new RelatorioDeWorktreesDto(liberadas, removidas, preservadas, falhas, desconhecidos);
     }
+
+    internal const string PreservadaSemAlteracao =
+        "Worktree preservada sem alterações: o implementador terminou duas vezes sem alterar nada, e a escrita pode ser retomada.";
 
     private static WorktreePlanejada Planejada(ReservaDeWorktree r) => new(r.Alias, r.CaminhoDoRepositorio, r.Caminho, r.Branch, r.ShaBase);
 
