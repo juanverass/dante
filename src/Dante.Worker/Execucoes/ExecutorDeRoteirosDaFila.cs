@@ -253,7 +253,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                 var revisoes = await VereditosAsync(roteiro, cancellationToken);
                 await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
                     PromptDeCorrecao(roteiro, participante, objetivo, passo.Rodada, revisoes, roteiro.UltimaInstrucaoDeCorrecao) +
-                    continuacao, cancellationToken);
+                    continuacao, cancellationToken, revisoes.Count > 0 ? revisoes[^1].HashDoArtefato : null);
                 break;
             default:
                 await RevisarAsync(alvo, controle, roteiro, passo, participante, versao, objetivo, cancellationToken);
@@ -297,7 +297,7 @@ public sealed class ExecutorDeRoteirosDaFila(
     // Implementar ou corrigir: sessão de escrita confinada só nas worktrees prontas da execução.
     private async Task EscreverAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, RoteiroDaExecucaoDto roteiro,
         PassoExecutadoDto passo, ParticipanteDaExecucaoDto participante, VersaoDoAgenteDto versao, string prompt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? hashRevisado = null)
     {
         var configuracao = versao.Configuracao;
         var perfil = configuracao.PerfilPadrao;
@@ -325,6 +325,20 @@ public sealed class ExecutorDeRoteirosDaFila(
         ResultadoDaEtapaDto resultado;
         var limite = new LimiteDaConta(contas, configuracao.Driver);
         string? saturadaNaCorrecao = null;
+        // A vaga cobriu a credencial para uma sessão; a próxima do mesmo passo pode já não caber nela. A causa fica no ledger em vez de
+        // uma recusa genérica de abertura, e a esteira sabe que o passo pode continuar (AD-142). O limite do provider, recebido por esta
+        // ou por outra execução durante o passo, também fecha a conta para a sessão seguinte (#403, AD-133): a vaga não é reaberta e a
+        // worktree fica para quem continua. O desfecho é o de um limite no turno (continuidade, ou falha comum sem ela), sem nova
+        // leitura do reset: quem recebeu o limite já a fez. Vale para toda sessão seguinte do passo (AD-98, AD-162).
+        ResultadoDaEtapaDto? ContaFechada(string naoAberta)
+        {
+            if (contas?.CredencialInsuficiente(configuracao.Driver) is { } curta)
+                return new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: curta);
+            if (contas?.LimiteDoProviderAte(configuracao.Driver) is not { } fechadaAte) return null;
+            saturadaNaCorrecao = limite.Erro ??
+                $"a conta {configuracao.Driver} atingiu o limite de uso do provider até {fechadaAte:u}; {naoAberta}";
+            return new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: saturadaNaCorrecao);
+        }
         // Continuidade (#344): a cota do ativo é lida durante o turno; no limiar, a troca fica pendente para a próxima
         // fronteira. A leitura roda em processo efêmero e nunca interrompe a sessão.
         using (var fimDoTurno = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -334,10 +348,16 @@ public sealed class ExecutorDeRoteirosDaFila(
             try
             {
                 resultado = await TurnoAsync(alvo, controle, roteiro, pedido, prompt, lembrete: null, limite, cancellationToken);
-                // Build e testes no host, com a sessão já encerrada. Reprovado, uma sessão nova do mesmo agente recebe a falha e
-                // corrige na mesma worktree. Esgotadas as correções, o passo segue, e o revisor e o gate veem a reprovação.
-                for (var tentativa = 1; resultado.EstadoFinal == EstadoDaEtapa.Concluida &&
-                     validacao?.Configurada(principal.Alias) == true; tentativa++)
+                // Depois de cada turno concluído do passo (o primeiro, o que pede o trabalho não alterado e os da correção pela
+                // validação), a worktree é conferida antes de validar ou seguir para a revisão.
+                // Sem alteração (#496, AD-162): uma sessão nova do mesmo agente, na mesma worktree e vaga, ouve que nada mudou, uma vez
+                // por passo e com as mesmas regras de conta da correção pela validação. De novo sem alteração, o passo falha com o
+                // motivo, sem chegar ao revisor nem gastar rodada de revisão.
+                // Validação (AD-98): build e testes no host, com a sessão já encerrada. Reprovado, uma sessão nova do mesmo agente
+                // recebe a falha e corrige na mesma worktree. Esgotadas as correções, o passo segue, e o revisor e o gate veem a
+                // reprovação.
+                var pediuOTrabalho = false;
+                for (var tentativa = 1; resultado.EstadoFinal == EstadoDaEtapa.Concluida;)
                 {
                     AlteracoesDaWorktreeDto artefato;
                     try
@@ -346,36 +366,44 @@ public sealed class ExecutorDeRoteirosDaFila(
                     }
                     catch (WorktreeInvalidaException)
                     {
-                        // A revisão recusa a worktree com o motivo; não há artefato a validar.
+                        // A revisão recusa a worktree com o motivo; não há artefato a conferir nem a validar.
                         break;
                     }
-                    if (artefato.Vazias) break;
+                    if (SemAlteracao(artefato, passo.Passo, hashRevisado))
+                    {
+                        if (pediuOTrabalho)
+                        {
+                            resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou,
+                                Erro: ErroSemAlteracao(passo.Passo, artefato.Vazias));
+                            break;
+                        }
+                        if (ContaFechada("a sessão que pediria o trabalho não alterado não foi aberta.") is { } fechada)
+                        {
+                            resultado = fechada;
+                            break;
+                        }
+                        pediuOTrabalho = true;
+                        logger.LogInformation("Roteiro {Execucao}: {Passo} terminou sem alterar a worktree; nova sessão do mesmo agente.",
+                            roteiro.Codigo, Nome(passo.Passo));
+                        resultado = await TurnoAsync(alvo, controle, roteiro, pedido,
+                            PromptSemAlteracao(prompt, passo.Passo, artefato.Vazias), lembrete: null, limite, cancellationToken);
+                        continue;
+                    }
+                    if (validacao?.Configurada(principal.Alias) != true) break;
                     var validado = await validacao.ValidarAsync(principal.Planejada, artefato.Hash, cancellationToken);
                     if (validado.Situacao == SituacaoDaValidacao.NaoConfigurada) break;
                     await controle.RegistrarValidacaoAsync(validado, tentativa, cancellationToken);
                     logger.LogInformation("Validação de {Execucao}: {Situacao}, etapa {Etapa}, tentativa {Tentativa}, {Segundos}s.",
                         roteiro.Codigo, validado.Situacao, validado.Etapa, tentativa, (int)validado.Duracao.TotalSeconds);
                     if (validado.Situacao != SituacaoDaValidacao.Reprovada || tentativa > CorrecoesPelaValidacao) break;
-                    // A vaga cobriu a credencial para uma sessão; a próxima do mesmo passo pode já não caber nela. A causa fica no
-                    // ledger em vez de uma recusa genérica de abertura, e a esteira sabe que o passo pode continuar (AD-142).
-                    if (contas?.CredencialInsuficiente(configuracao.Driver) is { } curta)
+                    if (ContaFechada("a sessão de correção não foi aberta.") is { } semCorrecao)
                     {
-                        resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: curta);
-                        break;
-                    }
-                    // O limite do provider, recebido por esta ou por outra execução durante a validação, também fecha a conta para
-                    // a sessão de correção (#403, AD-133): a vaga não é reaberta e a worktree com o trabalho fica para quem
-                    // continua. O desfecho é o de um limite no turno (continuidade, ou falha comum sem ela), sem nova leitura do
-                    // reset: quem recebeu o limite já a fez.
-                    if (contas?.LimiteDoProviderAte(configuracao.Driver) is { } fechadaAte)
-                    {
-                        saturadaNaCorrecao = limite.Erro ?? $"a conta {configuracao.Driver} atingiu o limite de uso do provider " +
-                            $"até {fechadaAte:u}; a sessão de correção não foi aberta.";
-                        resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: saturadaNaCorrecao);
+                        resultado = semCorrecao;
                         break;
                     }
                     resultado = await TurnoAsync(alvo, controle, roteiro, pedido, PromptDaValidacao(prompt, validado), lembrete: null,
                         limite, cancellationToken);
+                    tentativa++;
                 }
             }
             finally
@@ -457,6 +485,26 @@ public sealed class ExecutorDeRoteirosDaFila(
         };
         return texto is null ? Task.CompletedTask : AvisarAsync(roteiro, texto);
     }
+
+    // Sem alteração (#496, AD-162): a worktree sem nenhuma alteração em relação à base, em qualquer passo de escrita (a correção que
+    // apaga todo o diff também não entregou nada a revisar); e, na correção, o conteúdo idêntico ao que o revisor leu.
+    internal static bool SemAlteracao(AlteracoesDaWorktreeDto alteracoes, TipoDePassoDoRoteiro passo, string? hashRevisado) =>
+        alteracoes.Vazias || passo == TipoDePassoDoRoteiro.Corrigir && hashRevisado is not null && alteracoes.Hash == hashRevisado;
+
+    internal static string ErroSemAlteracao(TipoDePassoDoRoteiro passo, bool vazia) =>
+        $"O passo {Nome(passo)} não foi à revisão: {RoteirosAppService.ErroSemAlteracao}" +
+        (vazia ? " (nenhuma alteração em relação à base)" : " desde a revisão") +
+        ". Nenhuma rodada de revisão foi gasta; a retomada da escrita continua o passo na mesma worktree.";
+
+    // A sessão nova não viu a anterior: o pedido original vai junto, depois do aviso de que nada mudou.
+    internal static string PromptSemAlteracao(string prompt, TipoDePassoDoRoteiro passo, bool vazia) =>
+        (vazia
+            ? "A sessão anterior deste passo terminou sem nenhuma alteração na worktree em relação à base. " +
+              (passo == TipoDePassoDoRoteiro.Corrigir ? "Faça agora a correção pedida abaixo." : "Implemente agora a tarefa abaixo.")
+            : "A sessão anterior deste passo terminou sem alterar a worktree desde a revisão: o conteúdo continua exatamente o que o " +
+              "revisor leu. Faça agora a correção pedida abaixo.") +
+        " Se nada precisa mudar, explique por escrito, no resultado, por quê; sem alteração, o passo não segue para a revisão.\n\n" +
+        prompt;
 
     // Escrita retomada (#450, AD-142): a sessão nova não viu a anterior, então o ponto de partida precisa ser dito.
     internal const string Retomada = "\n\nRetomada: a sessão anterior deste passo terminou antes do fim, e as alterações dela estão na " +

@@ -154,15 +154,25 @@ public sealed partial class RoteirosAppService
         }
         if (artefato.Head != reserva.ShaBase) return "a branch da worktree tem commits além da base";
         if (veredito is not null && artefato.Hash != veredito.HashDoArtefato) return "o conteúdo da worktree mudou depois da revisão";
-        // Sem alterações, a limpeza remove o diretório: não há o que continuar.
-        return execucao.Estado == EstadoDaExecucao.Falhou && artefato.Vazio ? "a worktree não tem alterações a continuar" : null;
+        // Sem alterações, a limpeza remove o diretório: não há o que continuar. A exceção é a escrita que terminou duas vezes sem alterar
+        // nada (#496, AD-162): a limpeza preserva a worktree vazia dela, e a retomada pede de novo o trabalho que não veio.
+        return execucao.Estado == EstadoDaExecucao.Falhou && artefato.Vazio && !EscritaSemAlteracao(execucao.Erro)
+            ? "a worktree não tem alterações a continuar" : null;
     }
 
     // Fim de sessão conhecido, ou limite real do provider (#494, AD-158): o trabalho na worktree segue válido e a escrita continua
     // depois do reset. A retomada não abre sessão antes dele: a admissão por cota da conta segura o passo na fila. Inclui as
     // execuções que falharam assim antes do reconhecimento, pelo texto gravado na etapa. Texto desconhecido segue sem recuperação.
+    // Também a escrita que terminou duas vezes sem alterar a worktree (#496, AD-162): o passo não foi ao revisor, e a retomada pede o
+    // trabalho de novo, na mesma worktree e rodada.
     internal static bool FalhaDeEscritaRecuperavel(string? erro) =>
-        FimDeSessaoRecuperavel.Parece(erro) || ErroDeLimiteDoProvedor.Parece(erro);
+        FimDeSessaoRecuperavel.Parece(erro) || ErroDeLimiteDoProvedor.Parece(erro) || EscritaSemAlteracao(erro);
+
+    // Passo de escrita que terminou duas vezes sem alterar a worktree (#496, AD-162). O texto gravado no erro do passo é a marca: o
+    // executor o compõe, e a retomada e a limpeza o reconhecem.
+    public const string ErroSemAlteracao = "o implementador terminou duas vezes sem alterar a worktree";
+
+    public static bool EscritaSemAlteracao(string? erro) => erro?.Contains(ErroSemAlteracao, StringComparison.Ordinal) == true;
 
     private static TipoDeEventoDeOrquestracao TipoDoEvento(TipoDeRecuperacao tipo) => tipo == TipoDeRecuperacao.RodadaAdicional
         ? TipoDeEventoDeOrquestracao.RodadaAdicionalConcedida : TipoDeEventoDeOrquestracao.EscritaRetomada;

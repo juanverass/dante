@@ -2,6 +2,7 @@ using Dante.Application.Esteira;
 using Dante.Application.Execucoes;
 using EstadoDoCheckDeCi = Dante.Application.IntegracaoDeCi.EstadoDoCheckDeCi;
 using Dante.Domain.Execucoes;
+using Dante.Domain.Grupos;
 
 namespace Dante.Tests;
 
@@ -283,6 +284,49 @@ public sealed class DecisaoDaEsteiraTests
     [InlineData(null, false)]
     public void EscritaQueFalhouPeloLimiteDoProviderEhRecuperavel(string? erro, bool esperado) =>
         Assert.Equal(esperado, RoteirosAppService.FalhaDeEscritaRecuperavel(erro));
+
+    // #496 (AD-162): a escrita que terminou duas vezes sem alterar a worktree é recuperável como retomada da escrita, pelo texto que o
+    // executor grava; não é fim de sessão nem limite.
+    [Theory]
+    [InlineData("O passo implementar não foi à revisão: o implementador terminou duas vezes sem alterar a worktree. Nenhuma rodada.", true)]
+    [InlineData("O passo corrigir não foi à revisão: o implementador terminou duas vezes sem alterar a worktree desde a revisão.", true)]
+    [InlineData("o implementador terminou sem alterar a worktree", false)]
+    [InlineData(null, false)]
+    public void EscritaSemAlteracaoEhRecuperavel(string? erro, bool esperado)
+    {
+        Assert.Equal(esperado, RoteirosAppService.FalhaDeEscritaRecuperavel(erro));
+        Assert.False(FimDeSessaoRecuperavel.Parece(erro));
+        Assert.False(ErroDeLimiteDoProvedor.Parece(erro));
+    }
+
+    [Fact]
+    public void ErroSemAlteracaoDoExecutorEhOQueARetomadaReconhece()
+    {
+        foreach (var passo in new[] { TipoDePassoDoRoteiro.Implementar, TipoDePassoDoRoteiro.Corrigir })
+        foreach (var vazia in new[] { true, false })
+        {
+            var erro = Dante.Worker.Execucoes.ExecutorDeRoteirosDaFila.ErroSemAlteracao(passo, vazia);
+            Assert.True(RoteirosAppService.EscritaSemAlteracao(erro));
+            Assert.True(RoteirosAppService.FalhaDeEscritaRecuperavel(erro));
+            Assert.True(erro.Length <= Execucao.TamanhoMaximoDoTexto);
+        }
+    }
+
+    // #496 (AD-162): sem alteração é a worktree vazia em qualquer passo de escrita (a correção que apaga todo o diff também), e, só na
+    // correção, o conteúdo idêntico ao que o revisor leu.
+    [Theory]
+    [InlineData(TipoDePassoDoRoteiro.Implementar, true, "h", null, true)]
+    [InlineData(TipoDePassoDoRoteiro.Implementar, false, "h", "h", false)]
+    [InlineData(TipoDePassoDoRoteiro.Implementar, false, "h", null, false)]
+    [InlineData(TipoDePassoDoRoteiro.Corrigir, true, "vazio", "revisado", true)]
+    [InlineData(TipoDePassoDoRoteiro.Corrigir, true, "vazio", null, true)]
+    [InlineData(TipoDePassoDoRoteiro.Corrigir, false, "revisado", "revisado", true)]
+    [InlineData(TipoDePassoDoRoteiro.Corrigir, false, "novo", "revisado", false)]
+    [InlineData(TipoDePassoDoRoteiro.Corrigir, false, "novo", null, false)]
+    public void SemAlteracaoEhWorktreeVaziaOuCorrecaoIgualAoRevisado(TipoDePassoDoRoteiro passo, bool vazias, string hash,
+        string? revisado, bool esperado) =>
+        Assert.Equal(esperado, Dante.Worker.Execucoes.ExecutorDeRoteirosDaFila.SemAlteracao(
+            new AlteracoesDaWorktreeDto(vazias ? "" : "diff", false, [], hash), passo, revisado));
 
     private static (TipoDePassoDaEsteira, string?) Passo(FatosDaEsteira fatos) =>
         DecisaoDaEsteira.Decidir(fatos) is var passo ? (passo.Tipo, passo.Acao?.Nome) : default;
