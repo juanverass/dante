@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Dante.Application.Execucoes;
 using Dante.Domain.Agentes;
@@ -48,6 +49,43 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Contains("ambiente isolado: aprovado", revisor.Calls.Single(c => c.StartsWith("turn:")));
         Assert.Single(validacao.Hashes);
         Assert.Equal(3, a.Drivers.Created.Count);
+    }
+
+    // #496 com #498 (AD-162, AD-164): a sessão que pede o trabalho não alterado ocupa a vaga como a de correção e a devolve ao terminar.
+    // Com uma vaga Codex, outro passo da mesma conta a ocupa durante a validação no host que vem depois dela.
+    [PostgreSqlFact]
+    public async Task SessaoQuePedeOTrabalhoDevolveAVagaAntesDaValidacao()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco);
+        var contas = new ControleDeContas(new Dictionary<AgentKind, OpcoesDaConta>
+        {
+            [AgentKind.Claude] = new(), [AgentKind.Codex] = new()
+        }, new CotasFalsas());
+        a.Contas = contas;
+        var durante = new ConcurrentQueue<(int Ativas, bool Ocupou)>();
+        var validacao = new ValidacaoFalsa(_ => null);
+        validacao.AoValidar = () =>
+        {
+            var ativas = contas.Situacao().Single(c => c.Conta == AgentKind.Codex).SessoesAtivas;
+            var outro = OcuparDeOutroPasso(contas, AgentKind.Codex);
+            outro?.Dispose();
+            durante.Enqueue((ativas, outro is not null));
+        };
+        a.Validacao = validacao;
+        await a.IniciarAsync();
+        await a.GrupoAtivoAsync(rodadas: 0);
+        await a.Send("/grupo eng @first crie o arquivo", 10);
+
+        var primeiro = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        Concluir(primeiro, "Nada a fazer.");
+        var segundo = await a.DriverAsync(c => c.StartsWith(SemAlteracaoNaImplementacao), primeiro);
+        File.WriteAllText(Path.Combine(segundo.StartOptions!.WorkingDirectory, "a.txt"), "feito\n");
+        Concluir(segundo, "Feito.");
+
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão da rodada 0"), segundo);
+        Assert.Equal([(0, true)], durante);
+        Assert.Contains("ambiente isolado: aprovado", revisor.Calls.Single(c => c.StartsWith("turn:")));
     }
 
     [PostgreSqlFact]
