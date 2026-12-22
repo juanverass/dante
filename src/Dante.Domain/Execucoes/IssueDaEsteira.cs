@@ -41,7 +41,8 @@ public sealed class IssueDaEsteira : EntidadeBase
         Tentativa = tentativa;
         IdAutorizacao = autorizacao.Id;
         IdExecucao = execucao.Id;
-        Alias = autorizacao.Alias;
+        // A autorização por projeto (#419, AD-112) não tem repositório e não conduz Issues.
+        Alias = autorizacao.Alias ?? throw new InvalidOperationException("A autorização por projeto não assume Issues da esteira.");
         Issue = issue;
         CriadaEm = AtualizadaEm = quando;
     }

@@ -27,5 +27,24 @@ public interface IAutorizacoesPreviasAppService
     Task<AutorizacaoPreviaDto?> RevogarAsync(ProprietarioDaExecucao dono, Guid id, string? motivo,
         CancellationToken cancellationToken = default);
 
+    // Autorização por projeto operacional (#419, AD-112): equipes e agentes participantes do projeto, na versão ativa agora. Vale depois de
+    // ConfirmarAsync; pausar ou revogar uma delas cancela o que ela aprovou e ainda não começou.
+    Task<AutorizacaoPreviaDto> ProporNoProjetoAsync(ProprietarioDaExecucao dono, NovaAutorizacaoDoProjetoDto nova,
+        CancellationToken cancellationToken = default);
+
+    // Pausa ou revoga, numa transação, a autorização em vigor do projeto operacional (pela chave) ou todas as do dono, de qualquer
+    // formato. Nas por projeto, o que foi aprovado e ainda não começou é cancelado; nas da esteira, deixa de executar como sempre.
+    Task<IReadOnlyList<AutorizacaoPreviaDto>> PausarDoProjetoAsync(ProprietarioDaExecucao dono, string projeto, string? motivo,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<AutorizacaoPreviaDto>> RevogarDoProjetoAsync(ProprietarioDaExecucao dono, string projeto, string? motivo,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<AutorizacaoPreviaDto>> PausarTodasAsync(ProprietarioDaExecucao dono, string? motivo,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<AutorizacaoPreviaDto>> RevogarTodasAsync(ProprietarioDaExecucao dono, string? motivo,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<AutorizacaoPreviaDto>> ListarAsync(ProprietarioDaExecucao dono, CancellationToken cancellationToken = default);
 }

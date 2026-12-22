@@ -27,6 +27,8 @@ public interface IAprovacoesDeAcaoAppService
 
     // Aprova o pedido em nome do dono pela autorização prévia que iniciou a execução (#369, AD-97). Só a esteira chama. Fora do
     // que a autorização cobre, ou sem vínculo: InvalidOperationException, e o pedido continua pendente para o dono.
+    // Execução de uma demanda (#419, AD-112): responde a autorização por projeto em vigor do projeto. Fora do que ela cobre (ação,
+    // equipe, agente, versão, projeto, modelo, prazo ou limite de uso): ForaDaAutorizacao, com o motivo, e o pedido continua pendente.
     Task<DecisaoDeAcaoDto> AprovarPorAutorizacaoPreviaAsync(Guid id, CancellationToken cancellationToken = default);
 
     Task<DecisaoDeAcaoDto> RecusarAsync(ProprietarioDaExecucao decisor, Guid id, string? motivo,
