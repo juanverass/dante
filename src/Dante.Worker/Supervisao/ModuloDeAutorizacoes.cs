@@ -45,12 +45,12 @@ internal sealed class ModuloDeAutorizacoes : IModuloDaSupervisao
     {
         const string Refazer = ":refazer";
         var atual = Id(c.Argumentos[0]);
-        if ((await Autorizacoes(c.Servicos).ListarAsync(c.Dono, t)).FirstOrDefault(a => a.Id == atual) is not { } emVigor)
+        if ((await Autorizacoes(c.Servicos).ListarAsync(c.Dono, t)).FirstOrDefault(a => a.Id == atual && a.Alias is not null) is not { } emVigor)
             return Recusar("Autorização não encontrada.");
         var itens = Lista(c.Argumentos[6]);
         var issues = itens.Select(i => Numero(i.EndsWith(Refazer, StringComparison.Ordinal) ? i[..^Refazer.Length] : i)).ToArray();
         var refazer = itens.Where(i => i.EndsWith(Refazer, StringComparison.Ordinal)).Select(i => Numero(i[..^Refazer.Length])).ToArray();
-        return Ok(await Autorizacoes(c.Servicos).ProporAsync(c.Dono, Nova(emVigor.Alias, c.Argumentos[1], c.Argumentos[2], c.Argumentos[3],
+        return Ok(await Autorizacoes(c.Servicos).ProporAsync(c.Dono, Nova(emVigor.Alias!, c.Argumentos[1], c.Argumentos[2], c.Argumentos[3],
             c.Argumentos[4], c.Argumentos[5], issues) with { Substitui = atual, Refazer = refazer }, t));
     }
 

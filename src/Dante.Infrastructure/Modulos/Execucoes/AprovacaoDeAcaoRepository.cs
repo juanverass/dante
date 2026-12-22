@@ -13,6 +13,11 @@ public sealed class AprovacaoDeAcaoRepository(OrquestracaoDbContext context)
         CancellationToken cancellationToken = default) =>
         await DbSet.Where(x => x.IdExecucao == idExecucao).OrderBy(x => x.CriadaEm).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<AprovacaoDeAcao>> ListarAprovadasPelaAutorizacaoAsync(Guid idAutorizacao,
+        CancellationToken cancellationToken = default) =>
+        await DbSet.Where(x => x.IdAutorizacaoPrevia == idAutorizacao && x.Estado == EstadoDaAprovacaoDeAcao.Aprovada)
+            .OrderBy(x => x.CriadaEm).ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyList<AprovacaoDeAcao>> ListarEmAbertoDoDonoAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
         CancellationToken cancellationToken = default) =>
         await DbSet.Where(DoDono(identidades))

@@ -234,7 +234,7 @@ public static class EntregasHerdadas
         if (!EmVigor(emVigor)) return [];
         var doDono = new Dictionary<Guid, bool> { [emVigor.Id] = true };
         var acompanhadas = new List<IssueDaEsteira>();
-        foreach (var issue in await issues.ListarDoProjetoAsync(emVigor.Alias, cancellationToken))
+        foreach (var issue in await issues.ListarDoProjetoAsync(emVigor.Alias ?? "", cancellationToken))
         {
             if (issue.IdAutorizacao != emVigor.Id && !emVigor.EhPermanente && !Entregue(issue)) continue;
             if (!doDono.TryGetValue(issue.IdAutorizacao, out var acompanha))

@@ -183,7 +183,7 @@ public sealed class ExecutorDeRoteirosDaFila(
         // primeira sessão (TurnoAsync), porque a leitura da continuidade pode demorar.
         // O limite do projeto vem antes (#480, AD-154): quem espera por ele não segura a vaga de outro projeto.
         // Sob autorização com prazo não há limite, mas a sessão conta: se a operação a substituir no meio, o limite já a enxerga.
-        using var doProjeto = daEsteira is null ? null : sessoesPorProjeto.Ocupar(daEsteira.Alias, daEsteira.Sessoes ?? int.MaxValue);
+        using var doProjeto = daEsteira is null ? null : sessoesPorProjeto.Ocupar(daEsteira.Alias!, daEsteira.Sessoes ?? int.MaxValue);
         using var vaga = contas is null ? null : await contas.OcuparAsync(versao.Configuracao.Driver,
             passo.Passo != TipoDePassoDoRoteiro.Revisar,
             conferirCota: roteiro.Continuidade is null || passo.Passo == TipoDePassoDoRoteiro.Revisar, cancellationToken);

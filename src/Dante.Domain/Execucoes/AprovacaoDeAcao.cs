@@ -170,6 +170,7 @@ public sealed class AprovacaoDeAcao : EntidadeBase
         Exigir(EstadoDaAprovacaoDeAcao.Pendente, EstadoDaAprovacaoDeAcao.Aprovada);
         if (quando >= ExpiraEm) throw new InvalidOperationException("O pedido expirou; peça a ação de novo.");
         ConferirDono(autorizacao.CanalDoDono, autorizacao.IdDoDono);
+        if (autorizacao.PorProjeto) throw new InvalidOperationException("A autorização por projeto não aprova pedidos da esteira.");
         if (IdVersaoDoSolicitante is not null)
             throw new InvalidOperationException("Pedido de agente não é aprovado por autorização prévia.");
         if (!autorizacao.Cobre(Acao, Alvo, quando))
@@ -179,6 +180,21 @@ public sealed class AprovacaoDeAcao : EntidadeBase
         if (PayloadDaAcao.Parametro(Payload, "issue") is { } issue &&
             issue != vinculo.Issue.ToString(System.Globalization.CultureInfo.InvariantCulture))
             throw new InvalidOperationException("O pedido é de outra Issue.");
+        IdAutorizacaoPrevia = autorizacao.Id;
+        Decidir(EstadoDaAprovacaoDeAcao.Aprovada, CanalDoDono, IdDoDono, null, quando);
+    }
+
+    // Aprovação pela autorização por projeto do dono (#419, AD-112): o mesmo pedido, com o mesmo hash, e só se ela o cobre por inteiro com
+    // os fatos lidos do ledger e os usos contados com a autorização travada. Só vale antes de expirar; o banco confere de novo.
+    public void AprovarPorAutorizacaoDoProjeto(AutorizacaoPrevia autorizacao, FatosDoPedido fatos, int usos, int usosNaJanela,
+        DateTimeOffset quando)
+    {
+        ArgumentNullException.ThrowIfNull(autorizacao);
+        Exigir(EstadoDaAprovacaoDeAcao.Pendente, EstadoDaAprovacaoDeAcao.Aprovada);
+        if (quando >= ExpiraEm) throw new InvalidOperationException("O pedido expirou; peça a ação de novo.");
+        ConferirDono(autorizacao.CanalDoDono, autorizacao.IdDoDono);
+        if (autorizacao.FaltaParaAprovar(this, fatos, usos, usosNaJanela, quando) is { } falta)
+            throw new InvalidOperationException($"A autorização do projeto não cobre este pedido: {falta}.");
         IdAutorizacaoPrevia = autorizacao.Id;
         Decidir(EstadoDaAprovacaoDeAcao.Aprovada, CanalDoDono, IdDoDono, null, quando);
     }

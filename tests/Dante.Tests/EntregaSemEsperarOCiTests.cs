@@ -768,7 +768,7 @@ public sealed class EntregaSemEsperarOCiTests
         var sinais = new SinaisDoCiDasPrs();
         var servico = new AutorizacoesPreviasAppService(
             Falso<IAutorizacaoPreviaRepository>.Criar((m, _) => m.Name is nameof(IAutorizacaoPreviaRepository.ListarDoDonoAsync)
-                or nameof(IAutorizacaoPreviaRepository.ListarEmVigorAsync)
+                or nameof(IAutorizacaoPreviaRepository.ListarEmVigorAsync) or nameof(IAutorizacaoPreviaRepository.ListarEmVigorDoDonoAsync)
                 ? Task.FromResult<IReadOnlyList<AutorizacaoPrevia>>([c.Operacao]) : throw new NotSupportedException(m.Name)).Servico,
             Falso<IIssueDaEsteiraRepository>.Criar((m, _) => m.Name is nameof(IIssueDaEsteiraRepository.ListarDaAutorizacaoAsync)
                 or nameof(IIssueDaEsteiraRepository.ListarDoProjetoAsync)
@@ -921,7 +921,8 @@ public sealed class EntregaSemEsperarOCiTests
         IReadOnlyList<IssueDaEsteira> doProjeto = [issue, deOutro];
         var autorizacoes = Falso<IAutorizacaoPreviaRepository>.Criar((m, argumentos) => m.Name switch
         {
-            nameof(IAutorizacaoPreviaRepository.ListarEmVigorAsync) => Task.FromResult<IReadOnlyList<AutorizacaoPrevia>>([nova]),
+            nameof(IAutorizacaoPreviaRepository.ListarEmVigorAsync) or nameof(IAutorizacaoPreviaRepository.ListarEmVigorDoDonoAsync) =>
+                Task.FromResult<IReadOnlyList<AutorizacaoPrevia>>([nova]),
             nameof(IAutorizacaoPreviaRepository.ListarDoDonoAsync) => Task.FromResult<IReadOnlyList<AutorizacaoPrevia>>([nova, anterior]),
             nameof(IAutorizacaoPreviaRepository.ObterPorIdAsync) => Task.FromResult(new[] { anterior, alheia, nova }
                 .SingleOrDefault(a => a.Id == (Guid)argumentos[0]!)),
@@ -988,7 +989,9 @@ public sealed class EntregaSemEsperarOCiTests
             // Como o repositório: as mais novas primeiro, até o limite.
             nameof(IAutorizacaoPreviaRepository.ListarDoDonoAsync) => Task.FromResult<IReadOnlyList<AutorizacaoPrevia>>(
                 doDono.OrderByDescending(a => a.CriadaEm).Take((int)argumentos[1]!).ToArray()),
-            nameof(IAutorizacaoPreviaRepository.ListarEmVigorAsync) => Task.FromResult<IReadOnlyList<AutorizacaoPrevia>>([c.Operacao, deOutro]),
+            // A de outro dono também volta, para conferir que a consulta não a mostra.
+            nameof(IAutorizacaoPreviaRepository.ListarEmVigorAsync) or nameof(IAutorizacaoPreviaRepository.ListarEmVigorDoDonoAsync) =>
+                Task.FromResult<IReadOnlyList<AutorizacaoPrevia>>([c.Operacao, deOutro]),
             nameof(IAutorizacaoPreviaRepository.ObterPorIdAsync) => Task.FromResult(doDono.Append(deOutro)
                 .SingleOrDefault(a => a.Id == (Guid)argumentos[0]!)),
             _ => throw new NotSupportedException(m.Name)
