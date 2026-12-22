@@ -11,7 +11,8 @@ using Microsoft.Extensions.Logging;
 
 namespace Dante.Infrastructure.Conectores;
 
-// Cliente MCP dos conectores externos (#404, AD-117): initialize, notifications/initialized e tools/list, nada mais.
+// Cliente MCP dos conectores externos (#404, AD-117): initialize, notifications/initialized e tools/list; na chamada de
+// uma ferramenta de leitura (#420, AD-124), também um único tools/call, depois de conferir a ferramenta no tools/list.
 //
 // * Prazo: um só para a conversa inteira (início do processo, handshake e todas as páginas), o do arquivo do conector.
 // * Tamanho: todo byte lido do servidor entra no orçamento do arquivo; passou, a conversa acaba.
@@ -24,6 +25,8 @@ namespace Dante.Infrastructure.Conectores;
 // * Http: POST JSON-RPC na URL HTTPS (Streamable HTTP), sem seguir redirect, com a credencial só no Authorization.
 // * Mensagens de falha são do D.A.N.T.E.: nenhum texto do servidor, saída do processo, argumento ou credencial chega ao
 //   motivo, ao log ou à resposta.
+// * Retorno de tools/call (#420) que ecoa a credencial do conector ou uma credencial reservada do Worker é descartado
+//   inteiro, antes de qualquer corte.
 internal sealed partial class ClienteMcpDosConectores(
     HttpClient http,
     Func<ProcessStartInfo, DefinicaoDeConector, CancellationToken, Task<ProcessoContido>> lancar,
@@ -36,6 +39,9 @@ internal sealed partial class ClienteMcpDosConectores(
     internal const string PathFixo = "/usr/local/bin:/usr/bin:/bin";
     internal const string LangFixo = "C.UTF-8";
     private const int MaximoDePaginas = 20;
+    // Id do tools/call: depois de todos os ids possíveis do initialize (1) e das páginas do tools/list (2 a 21).
+    private const int IdDaChamada = 2 + MaximoDePaginas;
+    internal const string ConteudoNaoTextual = "[conteúdo não textual omitido]";
     private static readonly TimeSpan PrazoDaLimpeza = TimeSpan.FromSeconds(15);
 
     private readonly Func<string, string?> lerVariavelDoHost = lerVariavelDoHost ?? Environment.GetEnvironmentVariable;
@@ -47,10 +53,39 @@ internal sealed partial class ClienteMcpDosConectores(
     public bool CredencialDefinida(DefinicaoDeConector conector) =>
         conector.VariavelDoHost is not { } variavel || lerVariavelDoHost(variavel) is { Length: > 0 };
 
-    public async Task<IReadOnlyList<FerramentaOferecida>> ListarFerramentasAsync(DefinicaoDeConector conector,
+    public Task<IReadOnlyList<FerramentaOferecida>> ListarFerramentasAsync(DefinicaoDeConector conector,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(conector);
+        return ComConectorAsync(conector, ListarAsync, cancellationToken);
+    }
+
+    // #420: a mesma conversa e os mesmos limites; a ferramenta é conferida de novo no tools/list antes do tools/call.
+    public Task<RetornoDoConector> ChamarFerramentaAsync(DefinicaoDeConector conector, FerramentaDeclarada ferramenta,
+        JsonElement argumentos, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(conector);
+        ArgumentNullException.ThrowIfNull(ferramenta);
+        if (!conector.Ferramentas.Contains(ferramenta))
+            throw new ArgumentException("A ferramenta não é declarada por este conector.", nameof(ferramenta));
+        if (argumentos.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("Os argumentos de uma ferramenta são um objeto JSON.", nameof(argumentos));
+        var copia = JsonNode.Parse(argumentos.GetRawText())!.AsObject();
+        return ComConectorAsync(conector, async (canal, ct) =>
+        {
+            var retorno = await ChamarAsync(canal, ferramenta, copia, ct);
+            // O servidor tem a credencial (variável ou Authorization) e pode ecoá-la, no sucesso ou no isError. O
+            // retorno com qualquer forma conhecida dela, ou com uma credencial reservada do Worker, é descartado inteiro,
+            // antes de qualquer corte: nenhum trecho chega ao agente.
+            if (CarregaSegredo(retorno, canal.Credencial))
+                throw new FalhaNoConectorException("O conector devolveu uma credencial; o retorno foi descartado.");
+            return retorno;
+        }, cancellationToken);
+    }
+
+    private async Task<T> ComConectorAsync<T>(DefinicaoDeConector conector, Func<Canal, CancellationToken, Task<T>> conversa,
+        CancellationToken cancellationToken)
+    {
         try
         {
             var credencial = Credencial(conector);
@@ -60,8 +95,9 @@ internal sealed partial class ClienteMcpDosConectores(
             try
             {
                 return conector.Transporte == TransporteDoConector.Stdio
-                    ? await PorStdioAsync(conector, credencial, orcamento, prazo.Token)
-                    : await ConversarAsync(new CanalHttp(http, conector.Url!, credencial, orcamento), prazo.Token);
+                    ? await PorStdioAsync(conector, credencial, orcamento, conversa, prazo.Token)
+                    : await conversa(new CanalHttp(http, conector.Url!, credencial, orcamento) { Credencial = credencial },
+                        prazo.Token);
             }
             catch (OperationCanceledException) when (prazo.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
@@ -100,8 +136,8 @@ internal sealed partial class ClienteMcpDosConectores(
             : throw new FalhaNoConectorException("O valor da credencial do conector tem caracteres inválidos; nada foi contatado.");
     }
 
-    private async Task<IReadOnlyList<FerramentaOferecida>> PorStdioAsync(DefinicaoDeConector conector, string? credencial,
-        OrcamentoDeBytes orcamento, CancellationToken prazo)
+    private async Task<T> PorStdioAsync<T>(DefinicaoDeConector conector, string? credencial,
+        OrcamentoDeBytes orcamento, Func<Canal, CancellationToken, Task<T>> conversa, CancellationToken prazo)
     {
         // Sem diretório temporário próprio (sem permissão, disco cheio), o conector é recusado com motivo próprio; a
         // consulta dos demais segue.
@@ -121,14 +157,14 @@ internal sealed partial class ClienteMcpDosConectores(
                 throw new FalhaNoConectorException("O conector não pôde ser iniciado em contenção; nada foi executado.");
             }
 
-            IReadOnlyList<FerramentaOferecida> ferramentas;
+            T ferramentas;
             var encerrado = false;
             try
             {
                 var descarte = DescartarAsync(contido.Erro);
-                var canal = new CanalStdio(contido.Entrada, new LinhasLimitadas(contido.Saida, orcamento));
+                var canal = new CanalStdio(contido.Entrada, new LinhasLimitadas(contido.Saida, orcamento)) { Credencial = credencial };
                 // WaitAsync: o prazo vale mesmo que a leitura do pipe não observe o cancelamento.
-                ferramentas = await ConversarAsync(canal, prazo).WaitAsync(prazo);
+                ferramentas = await conversa(canal, prazo).WaitAsync(prazo);
             }
             catch (IOException)
             {
@@ -206,7 +242,118 @@ internal sealed partial class ClienteMcpDosConectores(
         catch (Exception falha) when (falha is IOException or ObjectDisposedException or InvalidOperationException) { }
     }
 
-    private static async Task<IReadOnlyList<FerramentaOferecida>> ConversarAsync(Canal canal, CancellationToken cancellationToken)
+    private static async Task<IReadOnlyList<FerramentaOferecida>> ListarAsync(Canal canal, CancellationToken cancellationToken)
+    {
+        await IniciarAsync(canal, cancellationToken);
+        return await PaginasAsync(canal, cancellationToken);
+    }
+
+    // #420: só chama a ferramenta que o servidor anuncia agora uma vez, com o mesmo nome e o mesmo hash de schema declarados.
+    private static async Task<RetornoDoConector> ChamarAsync(Canal canal, FerramentaDeclarada ferramenta, JsonObject argumentos,
+        CancellationToken cancellationToken)
+    {
+        await IniciarAsync(canal, cancellationToken);
+        var anunciadas = (await PaginasAsync(canal, cancellationToken))
+            .Where(f => string.Equals(f.Nome, ferramenta.Nome, StringComparison.Ordinal)).ToArray();
+        if (anunciadas.Length != 1 || !string.Equals(anunciadas[0].HashDoSchema, ferramenta.HashDoSchema, StringComparison.Ordinal))
+            throw new FalhaNoConectorException(
+                "A ferramenta não está disponível no conector com o schema declarado; nada foi chamado.");
+        var resultado = await canal.PedirAsync(IdDaChamada, "tools/call",
+            new JsonObject { ["name"] = ferramenta.Nome, ["arguments"] = argumentos }, cancellationToken);
+        return Retorno(resultado);
+    }
+
+    // A credencial em claro e em base64 (padrão e URL), e as credenciais reservadas do Worker, conferidas em cada variante
+    // do texto: como veio; sem os marcadores entre itens e sem nenhum espaço nem caractere de controle (LF, CR, CRLF, tab,
+    // separadores Unicode de linha e parágrafo...), para a credencial partida entre itens, linhas ou espaços; e com os
+    // escapes percentuais decodificados (qualquer caixa do hexadecimal, escape parcial, "+" de formulário em
+    // cada camada, até DecodificacoesMaximas camadas), porque há muitas codificações URL válidas do mesmo segredo. A decodificação é do texto
+    // do servidor; o segredo é comparado sempre na caixa original.
+    private bool CarregaSegredo(RetornoDoConector retorno, string? credencial)
+    {
+        var textos = Variantes(retorno.Texto).ToArray();
+        if (credencial is { Length: > 0 })
+        {
+            var base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(credencial)).TrimEnd('=');
+            var formas = new[] { credencial, base64, base64.Replace('+', '-').Replace('/', '_') };
+            if (textos.Any(t => formas.Concat(formas.Select(SemSeparadores)).Any(f => f.Length > 0 && t.Contains(f, StringComparison.Ordinal))))
+                return true;
+        }
+        var host = lerAmbienteDoHost();
+        return textos.Any(t => PoliticaDeAmbienteDosAgentes.CarregaSegredoReservado(t, host));
+    }
+
+    private const int DecodificacoesMaximas = 4;
+
+    // Cada camada parte de todas as formas da camada anterior e gera, para cada uma, a forma com o "+" literal e a forma
+    // com o "+" de formulário (espaço), decodificando as duas. Assim, formulário e escape percentual combinados em qualquer
+    // ordem (espaço que vira "+" e depois "%2B", por exemplo) são desfeitos, sem perder o "+" literal do segredo. As formas
+    // repetidas são descartadas; no pior caso são 2^(camadas+1) por texto inicial.
+    internal static IEnumerable<string> Variantes(string texto)
+    {
+        var vistas = new HashSet<string>(StringComparer.Ordinal);
+        var camada = new List<string>();
+        foreach (var inicial in new[] { texto, SemSeparadores(texto.Replace(ConteudoNaoTextual, "", StringComparison.Ordinal)) })
+            if (vistas.Add(inicial)) camada.Add(inicial);
+        foreach (var forma in camada) yield return forma;
+        for (var profundidade = 0; camada.Count > 0; profundidade++)
+        {
+            var proxima = new List<string>();
+            foreach (var atual in camada)
+            {
+                var semSeparadores = SemSeparadores(atual);
+                if (vistas.Add(semSeparadores)) yield return semSeparadores;
+                var formulario = atual.Replace('+', ' ');
+                if (vistas.Add(formulario)) yield return formulario;
+                var formularioSemSeparadores = SemSeparadores(formulario);
+                if (vistas.Add(formularioSemSeparadores)) yield return formularioSemSeparadores;
+                if (profundidade == DecodificacoesMaximas) continue;
+                foreach (var origem in new[] { atual, formulario })
+                {
+                    var decodificado = Uri.UnescapeDataString(origem);
+                    if (vistas.Add(decodificado))
+                    {
+                        yield return decodificado;
+                        proxima.Add(decodificado);
+                    }
+                }
+            }
+            camada = proxima;
+        }
+    }
+
+    internal static string SemSeparadores(string texto)
+    {
+        var limpo = new StringBuilder(texto.Length);
+        foreach (var c in texto)
+            if (!char.IsWhiteSpace(c) && !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format)
+                limpo.Append(c);
+        return limpo.ToString();
+    }
+
+    // Só o texto dos itens de conteúdo; outro tipo (imagem, recurso) vira um marcador, sem os bytes. isError do servidor
+    // vira Erro, com o texto dele (dado não confiável, como o resto).
+    private static RetornoDoConector Retorno(JsonElement resultado)
+    {
+        if (resultado.ValueKind != JsonValueKind.Object || !resultado.TryGetProperty("content", out var conteudo) ||
+            conteudo.ValueKind != JsonValueKind.Array)
+            throw Protocolo();
+        var texto = new StringBuilder();
+        var itens = 0;
+        foreach (var item in conteudo.EnumerateArray())
+        {
+            if (itens++ > 0) texto.Append('\n');
+            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("type", out var tipo) &&
+                tipo.ValueKind == JsonValueKind.String && tipo.GetString() == "text" &&
+                item.TryGetProperty("text", out var valor) && valor.ValueKind == JsonValueKind.String)
+                texto.Append(valor.GetString());
+            else texto.Append(ConteudoNaoTextual);
+        }
+        var erro = resultado.TryGetProperty("isError", out var marcado) && marcado.ValueKind == JsonValueKind.True;
+        return new RetornoDoConector(texto.ToString(), erro);
+    }
+
+    private static async Task IniciarAsync(Canal canal, CancellationToken cancellationToken)
     {
         var inicializacao = await canal.PedirAsync(1, "initialize", new JsonObject
         {
@@ -220,7 +367,10 @@ internal sealed partial class ClienteMcpDosConectores(
             throw Protocolo();
         canal.VersaoNegociada = versao.GetString();
         await canal.NotificarAsync("notifications/initialized", cancellationToken);
+    }
 
+    private static async Task<IReadOnlyList<FerramentaOferecida>> PaginasAsync(Canal canal, CancellationToken cancellationToken)
+    {
         var ferramentas = new List<FerramentaOferecida>();
         string? cursor = null;
         for (var pagina = 0; ; pagina++)
@@ -286,6 +436,8 @@ internal sealed partial class ClienteMcpDosConectores(
     private abstract class Canal
     {
         internal string? VersaoNegociada { get; set; }
+        // Só para conferir o eco no retorno; nunca é escrita em mensagem nem em log.
+        internal string? Credencial { get; init; }
 
         internal abstract Task<JsonElement> PedirAsync(int id, string metodo, JsonObject parametros, CancellationToken cancellationToken);
 

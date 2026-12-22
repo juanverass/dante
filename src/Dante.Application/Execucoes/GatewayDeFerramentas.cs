@@ -24,9 +24,10 @@ public sealed class GatewayDeFerramentas : IGatewayDeFerramentas
         if (sessao is null || string.IsNullOrWhiteSpace(sessao.IdDaSessao) || string.IsNullOrWhiteSpace(sessao.Servidor) ||
             sessao.Concedidas is null)
             throw new ChamadaRecusadaException(SessaoNaoIdentificada);
-        // 2. Catálogo fechado: o nome completo é servidor.ferramenta; fora dele, a ação não existe.
+        // 2. Catálogo fechado: o nome completo é servidor.ferramenta; fora dele, a ação não existe. As ferramentas do
+        //    dante_conectores (#420) são todas a ação de leitura LerConector: o que existe para a sessão é a concessão.
         if (string.IsNullOrEmpty(chamada.Ferramenta) || chamada.Ferramenta.Contains('.', StringComparison.Ordinal) ||
-            CatalogoDeAcoes.Obter(sessao.Servidor + "." + chamada.Ferramenta) is not { } definicao)
+            CatalogoDeAcoes.DaSessao(sessao.Servidor, chamada.Ferramenta) is not { } definicao)
             throw new ChamadaRecusadaException(FerramentaDesconhecida);
         // 3. Concessão do escopo da sessão.
         if (!sessao.Concedidas.Contains(chamada.Ferramenta, StringComparer.Ordinal))
