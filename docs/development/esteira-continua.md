@@ -34,7 +34,7 @@ Depois de 5 demandas seguidas sem entrega, a operação tenta uma por hora, até
 | Claude | login da assinatura na conta do serviço | `claude auth login`, uma vez, com o `HOME` dessa conta; o sandbox só recebe o token de acesso |
 | Codex | login da conta do revisor | a revisão é somente leitura |
 | Host | [`deploy/esteira/esteira.env.example`](../../deploy/esteira/esteira.env.example) | vagas, paralelismo, sandbox e esteira |
-| Projeto | `<alias>.json` e `<alias>.validacao.json` no diretório das políticas | o segundo é gerado por `deploy/esteira/preparar-base.sh` em projetos .NET |
+| Projeto | `<alias>.json` e `<alias>.validacao.json` no diretório das políticas | o segundo é gerado por `deploy/esteira/preparar-base.sh` (.NET) ou `preparar-base-node.sh` (Node) |
 | Grupo | um agente Claude que escreve e um Codex que revisa | `continuidade=<papel do Claude>` faz a execução pausar e retomar pela cota |
 | GitHub | App com escrita na conexão e CI configurado | como no piloto |
 
@@ -62,6 +62,52 @@ menos ocupado.
 
 Parar na hora: `autorizacao-pausar`, ou `p` no painel. Agentes em curso terminam o passo deles, e nada novo é pedido nem executado.
 Desligar: `Orquestracao__Esteira__Habilitada=false` e reiniciar; o fluxo supervisionado continua disponível.
+
+## Ferramentas de build por projeto (AD-146)
+
+A validação do host já lê comandos, montagens e ambiente de `<alias>.validacao.json`. Para o implementador compilar e testar a
+mesma coisa **antes** de entregar, a sessão de escrita daquele alias recebe as mesmas bases, só leitura, sem rede:
+
+```text
+SandboxDeSo__Projetos__fitnessapp__Montagens__0__Origem=/srv/esteira/fitnessapp/node-2026-12
+SandboxDeSo__Projetos__fitnessapp__Montagens__0__Destino=/base/node
+SandboxDeSo__Projetos__fitnessapp__Validacao=/usr/bin/bash /base/node/validar.sh tudo
+#SandboxDeSo__Projetos__fitnessapp__Ambiente__NODE_ENV=test
+```
+
+- A chave é o alias **sem `@`**, em minúsculas. Só a sessão de escrita desse alias recebe as montagens e as variáveis; outro projeto,
+  a revisão e a leitura isolada nunca as veem. Sem a seção, a sessão é exatamente a de antes.
+- Regras de caminho iguais às da validação: destino sob `/base/`, origem absoluta e normalizada, nunca a home do serviço nem um
+  ancestral dela, nunca um diretório de primeiro nível nem o estado do sandbox. Destino repetido ou aninhado é recusado.
+- A base é privada do projeto: origem dentro ou em volta de `/usr`, do `/etc` do host, do `SandboxDeSo__CacheNuGet` ou da base
+  de outro projeto é recusada, porque ficaria visível em outras sessões. Use um diretório próprio, como `/srv/esteira/<alias>/…`.
+- Variáveis: as mesmas proibições da validação (`PATH`, `HOME`, `LD_*`, `GIT_*`…) e as do sandbox (credenciais, `DANTE_*`,
+  `NODE_OPTIONS`, proxy). Para usar a base, chame os executáveis pelo caminho absoluto (`/base/node/node/bin/node`) ou pelo script.
+- `Validacao` é obrigatório: é o comando que o prompt do implementador manda rodar antes de terminar.
+- Seção inválida impede o Worker de subir, com o motivo. Origem que sumiu ou virou link recusa a sessão daquele projeto, com o motivo.
+- `SandboxDeSo__CacheNuGet` continua como está (todas as sessões); em projeto novo, prefira a seção do projeto.
+
+### Projeto Node
+
+Com rede, na conta do serviço (ou do dono do host), a partir do checkout com `package-lock.json` commitado:
+
+```bash
+deploy/esteira/preparar-base-node.sh @fitnessapp ~/repos/fitnessapp 24.11.1 /srv/esteira/fitnessapp/node-2026-12 \
+    ~/.config/dante/esteira typecheck lint test build
+```
+
+- Baixa o Node da versão pedida de `nodejs.org`, confere o `SHASUMS256.txt` publicado, roda `npm ci` num clone limpo e congela o
+  `node_modules`, o hash do `package-lock.json` e a lista de scripts. A base fica sem permissão de escrita.
+- Aceita até nove scripts, com nomes que continuem distintos ao trocar `:` por `-` (`test:ci` e `test-ci` colidem); fora disso,
+  recusa antes de baixar qualquer coisa.
+- Escreve `fitnessapp.validacao.json` com as etapas `instalar` e uma por script, e imprime as linhas `SandboxDeSo__Projetos__…`
+  acima para você copiar. Nada é ativado sozinho.
+- Dentro do sandbox, sem rede, `validar.sh instalar` copia o `node_modules` congelado (o `node_modules/` precisa estar no
+  `.gitignore`), e `validar.sh <script>` roda `npm run` com `npm_config_offline=true`. `validar.sh tudo` faz os dois.
+- **Entrega que muda o `package-lock.json` é recusada** com `VALIDACAO: o package-lock.json mudou em relação à base congelada`
+  (código 3): sem rede, dependência nova não é instalada. Rode o script de novo, com outro destino, aponte as duas configurações
+  para a base nova e só então apague a antiga.
+- O Node vem da base, não do host. Ferramentas que baixam binários no `postinstall` funcionam se o fizeram na preparação.
 
 ## Recuperação automática (AD-142 e AD-144)
 

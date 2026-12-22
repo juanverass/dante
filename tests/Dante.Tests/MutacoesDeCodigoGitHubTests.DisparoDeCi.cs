@@ -81,17 +81,35 @@ public sealed partial class MutacoesDeCodigoGitHubTests
     {
         PrNoHead();
         github.Falhar("POST", Dispatches, depoisDeAplicar: true);
-        // A conferência antes do disparo e todas as releituras depois dele ainda não mostram a execução.
-        github.AtrasarExecucoes = 2 + MutacoesDeCodigoGitHub.EsperasDaReleitura.Length;
+        // A conferência antes do disparo e a releitura depois dele ainda não mostram a execução. A releitura é uma só e sem espera: o
+        // disparo não aguarda o CI aparecer (#497, AD-163).
+        github.AtrasarExecucoes = 2;
         var incerta = Assert.IsType<DesfechoDaMutacaoDeCodigo.Incerta>(await Adapter().ExecutarAsync(Disparo()));
         Assert.Contains("não é repetido", incerta.Mensagem);
-        Assert.Equal(MutacoesDeCodigoGitHub.EsperasDaReleitura, esperas);
+        Assert.Empty(esperas);
         Assert.Single(github.Escritas);
 
         // Executar de novo relê antes: a execução apareceu, e nada é disparado outra vez.
         Assert.IsType<DesfechoDaMutacaoDeCodigo.JaAplicada>(await Adapter().ExecutarAsync(Disparo()));
         Assert.Single(github.Escritas);
         Assert.Single(github.ExecucoesDeWorkflow);
+    }
+
+    // #497 (AD-163): o GitHub aceitou o disparo e a lista de execuções continua vazia depois dele. O adapter não espera a execução
+    // aparecer (nenhuma espera, uma leitura só): a volta da fila que aguarda o consumidor segue na hora, e nada é disparado de novo.
+    [Fact]
+    public async Task DisparoAceitoComAListaVaziaDepoisDoPostNaoEspera()
+    {
+        PrNoHead();
+        github.AtrasarExecucoes = int.MaxValue;
+        var leiturasAntes = github.Requisicoes.Count(r => r.Metodo == "GET" && r.Caminho.Contains("/runs", StringComparison.Ordinal));
+        var aplicada = Assert.IsType<DesfechoDaMutacaoDeCodigo.Aplicada>(
+            await Adapter().ExecutarAsync(Disparo()).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Contains("ainda não aparece", aplicada.Detalhe);
+        Assert.Empty(esperas);
+        Assert.Equal([("POST", Dispatches)], github.Escritas);
+        // Uma leitura antes do disparo (a proteção contra duplicidade) e uma depois, sem repetição.
+        Assert.Equal(leiturasAntes + 2, github.Requisicoes.Count(r => r.Metodo == "GET" && r.Caminho.Contains("/runs", StringComparison.Ordinal)));
     }
 
     [Theory]

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Dante.Domain.Agentes;
 using Dante.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -7,9 +9,17 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace Dante.Infrastructure.Modulos.Agentes;
 
 // Versões imutáveis (AD-68): (agente, número) único e um trigger da migration recusa UPDATE e DELETE. Listas como
-// text[] com os nomes dos valores, na ordem canônica da configuração.
+// text[] com os nomes dos valores, na ordem canônica da configuração. Concessões da AD-116: skills e conectores em jsonb
+// (lista de objetos na ordem canônica), memória pelo nome; o mesmo trigger torna as três imutáveis.
 public sealed class VersaoDoAgenteDbMapping : EntidadeConfiguration<VersaoDoAgente>
 {
+    // Toda IReadOnlyList lida do jsonb, em qualquer nível (a lista de concessões e as ferramentas de cada conector), vira
+    // ReadOnlyCollection: o padrão do System.Text.Json materializa List<T>, que um cast alteraria na versão carregada.
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new ListaSomenteLeitura() }
+    };
+
     public override void Configure(EntityTypeBuilder<VersaoDoAgente> b)
     {
         base.Configure(b);
@@ -31,6 +41,14 @@ public sealed class VersaoDoAgenteDbMapping : EntidadeConfiguration<VersaoDoAgen
                 $"paralelismo_de_delegacoes BETWEEN 1 AND {teto.Paralelismo})");
             t.HasCheckConstraint("ck_versoes_de_agente_consulta_com_coordenacao",
                 $"cardinality(pode_consultar) = 0 OR '{nameof(FerramentaDoDante.Coordenacao)}' = ANY (ferramentas)");
+            // Concessões (AD-116): memória só com a concessão brain; skills e conectores sempre listas. IS TRUE: com NULL em
+            // ferramentas, ANY dá NULL quando Brain falta, e CHECK aceitaria NULL; a presença precisa ser verdadeira.
+            t.HasCheckConstraint("ck_versoes_de_agente_memoria",
+                "memoria IN (" + string.Join(", ", Enum.GetNames<EscopoDeMemoria>().Select(nome => $"'{nome}'")) + ")");
+            t.HasCheckConstraint("ck_versoes_de_agente_memoria_com_brain",
+                $"memoria = '{nameof(EscopoDeMemoria.Nenhuma)}' OR ('{nameof(FerramentaDoDante.Brain)}' = ANY (ferramentas)) IS TRUE");
+            t.HasCheckConstraint("ck_versoes_de_agente_concessoes_em_lista",
+                "jsonb_typeof(skills) = 'array' AND jsonb_typeof(conectores) = 'array'");
         });
         b.Property(x => x.IdAgente).HasColumnName("id_agente");
         b.Property(x => x.Numero).HasColumnName("numero");
@@ -60,6 +78,13 @@ public sealed class VersaoDoAgenteDbMapping : EntidadeConfiguration<VersaoDoAgen
         b.Property(x => x.MinutosParaIniciarDelegacao).HasColumnName("minutos_para_iniciar_delegacao");
         b.Property(x => x.MinutosDeDelegacao).HasColumnName("minutos_de_delegacao");
         b.Property(x => x.ParalelismoDeDelegacoes).HasColumnName("paralelismo_de_delegacoes");
+        b.Property(x => x.Skills).HasColumnName("skills").HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb")
+            .HasConversion(x => Escrever(x), x => Ler<SkillConcedida>(x), ComparadorJson<SkillConcedida>());
+        b.Property(x => x.Conectores).HasColumnName("conectores").HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb")
+            .HasConversion(x => Escrever(x), x => Ler<ConectorConcedido>(x), ComparadorJson<ConectorConcedido>());
+        // Default Nenhuma no banco: linha inserida sem memória (versões antigas ou SQL direto) não concede memória.
+        b.Property(x => x.Memoria).HasColumnName("memoria").HasConversion<string>().HasMaxLength(20)
+            .HasDefaultValueSql($"'{nameof(EscopoDeMemoria.Nenhuma)}'");
         b.Property(x => x.HashDaConfiguracao).HasColumnName("hash_da_configuracao").HasMaxLength(VersaoDoAgente.TamanhoDoHash)
             .IsFixedLength();
         b.Property(x => x.IdDoAutor).HasColumnName("id_do_autor");
@@ -70,9 +95,39 @@ public sealed class VersaoDoAgenteDbMapping : EntidadeConfiguration<VersaoDoAgen
         b.HasIndex(x => new { x.IdAgente, x.Numero }).IsUnique();
     }
 
+    private static string Escrever<T>(IReadOnlyList<T> lista) => JsonSerializer.Serialize(lista, Json);
+
+    private static IReadOnlyList<T> Ler<T>(string json) =>
+        JsonSerializer.Deserialize<IReadOnlyList<T>>(json, Json) ?? Array.AsReadOnly(Array.Empty<T>());
+
+    // Registros com listas não têm igualdade por conteúdo: compara pelo JSON gravado.
+    private static ValueComparer<IReadOnlyList<T>> ComparadorJson<T>() => new(
+        (a, b) => Escrever(a!) == Escrever(b!),
+        lista => Escrever(lista).GetHashCode(),
+        lista => Ler<T>(Escrever(lista)));
+
     // Listas convertidas não são coleções primitivas para o EF: a comparação é pelo conteúdo, na ordem gravada.
     private static ValueComparer<IReadOnlyList<T>> Comparador<T>() => new(
         (a, b) => a!.SequenceEqual(b!),
         lista => lista.Aggregate(0, (hash, item) => HashCode.Combine(hash, item)),
         lista => Array.AsReadOnly(lista.ToArray()));
+
+    private sealed class ListaSomenteLeitura : JsonConverterFactory
+    {
+        public override bool CanConvert(Type typeToConvert) =>
+            typeToConvert.IsGenericType && typeToConvert.GetGenericTypeDefinition() == typeof(IReadOnlyList<>);
+
+        public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options) =>
+            (JsonConverter)Activator.CreateInstance(
+                typeof(Conversor<>).MakeGenericType(typeToConvert.GetGenericArguments()[0]))!;
+
+        private sealed class Conversor<T> : JsonConverter<IReadOnlyList<T>>
+        {
+            public override IReadOnlyList<T> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+                Array.AsReadOnly(JsonSerializer.Deserialize<T[]>(ref reader, options)!);
+
+            public override void Write(Utf8JsonWriter writer, IReadOnlyList<T> value, JsonSerializerOptions options) =>
+                JsonSerializer.Serialize(writer, value.ToArray(), options);
+        }
+    }
 }

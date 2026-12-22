@@ -7,7 +7,10 @@ namespace Dante.Application.Execucoes;
 
 // Limites de uma conta de provider (Orquestracao:Contas:<Claude|Codex>). O padrão é uma sessão por conta: paralelismo é sempre
 // escolha explícita do host.
-public sealed record OpcoesDaConta(int SessoesSimultaneas = 1, int LimiarPercentual = OpcoesDaConta.LimiarPadrao)
+// ReservaParaPessoas (#490, AD-157): vagas que a distribuição justa da fila mantém livres para pedidos de pessoas; o contínuo só usa as
+// demais. Nunca todas: com a conta livre e sem pedido de pessoa, o contínuo sempre tem vaga.
+public sealed record OpcoesDaConta(int SessoesSimultaneas = 1, int LimiarPercentual = OpcoesDaConta.LimiarPadrao,
+    int ReservaParaPessoas = 0)
 {
     // Abaixo do limiar da continuidade (98%): várias sessões gastam a mesma conta ao mesmo tempo.
     public const int LimiarPadrao = 95;
@@ -18,6 +21,8 @@ public sealed record OpcoesDaConta(int SessoesSimultaneas = 1, int LimiarPercent
         if (SessoesSimultaneas is < 1 or > MaximoDeSessoes)
             throw new ArgumentException($"SessoesSimultaneas da conta precisa ser de 1 a {MaximoDeSessoes}.");
         if (LimiarPercentual is < 50 or > 100) throw new ArgumentException("LimiarPercentual da conta precisa ser de 50 a 100.");
+        if (ReservaParaPessoas < 0 || ReservaParaPessoas >= SessoesSimultaneas)
+            throw new ArgumentException("ReservaParaPessoas da conta precisa ser de 0 a SessoesSimultaneas - 1.");
     }
 }
 
@@ -34,7 +39,7 @@ public sealed record SituacaoDaContaDto(AgentKind Conta, int SessoesAtivas, int 
 //   de cada vez e só sem escrita ativa da conta (a troca revoga o access token que as sessões em andamento usam); enquanto
 //   não renova, o passo espera em vez de falhar a execução.
 // Nada aqui inicia sessão nem decide troca de agente (isso é da continuidade, AD-84).
-public sealed class ControleDeContas(
+public sealed partial class ControleDeContas(
     IReadOnlyDictionary<AgentKind, OpcoesDaConta> opcoes,
     IUsageQuotaReader cotas,
     ICredencialDoAgente? credencial = null,
@@ -58,6 +63,8 @@ public sealed class ControleDeContas(
     private readonly object gate = new();
     private readonly Dictionary<AgentKind, int> ativas = [];
     private readonly Dictionary<AgentKind, DateTimeOffset> saturadas = [];
+    // A cota e o reset lidos para o prazo em vigor de cada conta saturada: é o motivo visível da espera (#494, AD-158).
+    private readonly Dictionary<AgentKind, string> motivosDaSaturacao = [];
     // Limites recebidos cujo reset ainda está sendo lido: a conta fica fechada até a leitura terminar.
     private readonly Dictionary<AgentKind, int> limitesPendentes = [];
     private readonly Dictionary<AgentKind, SemaphoreSlim> renovacoes = [];
@@ -71,15 +78,28 @@ public sealed class ControleDeContas(
         CancellationToken cancellationToken)
     {
         var limites = opcoes[conta];
-        lock (gate)
+        // A vaga reservada pela reivindicação deste trabalho (#490, AD-157) já está contada: a guarda só confere o resto.
+        var vaga = AdotarReservada(conta);
+        if (vaga is null)
         {
-            var atual = ativas.GetValueOrDefault(conta);
-            if (atual >= limites.SessoesSimultaneas)
-                throw new ContaIndisponivelException($"as {limites.SessoesSimultaneas} vaga(s) da conta {conta} estão ocupadas",
-                    relogio.GetUtcNow() + EsperaPorVaga);
-            ativas[conta] = atual + 1;
+            var projeto = ProjetoEmCurso;
+            var classe = ClasseEmCurso;
+            lock (gate)
+            {
+                var atual = ativas.GetValueOrDefault(conta);
+                if (atual >= limites.SessoesSimultaneas)
+                    throw new ContaIndisponivelException($"as {limites.SessoesSimultaneas} vaga(s) da conta {conta} estão ocupadas",
+                        relogio.GetUtcNow() + EsperaPorVaga);
+                // Na distribuição justa (#490, AD-157), o contínuo não toma vaga reservada para pessoas também fora da reivindicação: na
+                // troca de agente e em cada sessão seguinte do mesmo trabalho.
+                if (classe == ClasseDoTrabalho.Continuo && limites.SessoesSimultaneas - atual <= limites.ReservaParaPessoas)
+                    throw new ContaIndisponivelException(MotivoDaReserva(conta, limites), relogio.GetUtcNow() + EsperaPorVaga);
+                ativas[conta] = atual + 1;
+                vaga = new Vaga(this, conta);
+                // Troca de agente ou segunda sessão de um trabalho com projeto (#490, AD-157): a vaga conta para o projeto nesta conta.
+                if (projeto is not null) ContarNoProjeto(vaga, projeto);
+            }
         }
-        var vaga = new Vaga(this, conta);
         try
         {
             ConferirSaturacao(conta);
@@ -122,22 +142,36 @@ public sealed class ControleDeContas(
     private async Task<DateTimeOffset> LerResetAsync(AgentKind conta, CancellationToken cancellationToken)
     {
         DateTimeOffset ate;
+        string motivo;
         try
         {
             (cotas as LeitorDeCotaCompartilhado)?.Esquecer(conta);
             var leitura = await LerAsync(conta, cancellationToken);
             var agora = relogio.GetUtcNow();
-            ate = leitura is { Situacao: SituacaoDaCota.Saturada, LiberaEm: { } libera } && libera > agora ? libera
-                : agora + EsperaSemReset;
+            if (leitura is { Situacao: SituacaoDaCota.Saturada, LiberaEm: { } libera } && libera > agora)
+            {
+                ate = libera;
+                motivo = $"cota {leitura.Motivo}, reset em {libera:u}";
+            }
+            else
+            {
+                ate = agora + EsperaSemReset;
+                motivo = $"reset não lido ({leitura.Motivo}), nova conferência em {ate:u}";
+            }
         }
         catch (Exception)
         {
             ate = relogio.GetUtcNow() + EsperaSemReset;
+            motivo = $"reset não lido (a leitura da cota falhou), nova conferência em {ate:u}";
         }
         lock (gate)
         {
             limitesPendentes[conta]--;
-            if (!saturadas.TryGetValue(conta, out var anterior) || anterior < ate) saturadas[conta] = ate;
+            if (!saturadas.TryGetValue(conta, out var anterior) || anterior < ate)
+            {
+                saturadas[conta] = ate;
+                motivosDaSaturacao[conta] = motivo;
+            }
             return saturadas[conta];
         }
     }
@@ -236,13 +270,28 @@ public sealed class ControleDeContas(
     // ContaIndisponivelException: o processador devolve o trabalho à fila sem contar tentativa, com o motivo.
     public void ExigirContaAberta(AgentKind conta) => ConferirSaturacao(conta);
 
+    // O motivo traz a cota e o reset lidos (#494, AD-158), já no Worker que recebeu o limite: depois de um reinício, quem diz a cota
+    // é a admissão por cota, com a leitura nova.
     private void ConferirSaturacao(AgentKind conta)
     {
         DateTimeOffset? saturada;
-        lock (gate) saturada = SaturadaAte(conta);
+        string? detalhe;
+        lock (gate)
+        {
+            saturada = SaturadaAte(conta);
+            detalhe = DetalheDaSaturacao(conta);
+        }
         if (saturada is { } ate)
-            throw new ContaIndisponivelException($"a conta {conta} atingiu o limite do provider", Limitada(ate));
+            throw new ContaIndisponivelException(
+                $"a conta {conta} atingiu o limite do provider{(detalhe is null ? "" : $": {detalhe}")}", Limitada(ate));
     }
+
+    // Sob o gate. O prazo lido ainda vale: a cota dele. Só com a primeira leitura pendente o reset ainda não é conhecido. Serve à guarda
+    // (ConferirSaturacao) e ao retrato da distribuição justa (#490, AD-157), que dá o motivo de quem espera na fila.
+    private string? DetalheDaSaturacao(AgentKind conta) =>
+        saturadas.TryGetValue(conta, out var lido) && lido > relogio.GetUtcNow()
+            ? motivosDaSaturacao.GetValueOrDefault(conta)
+            : limitesPendentes.GetValueOrDefault(conta) > 0 ? "leitura do reset em andamento" : null;
 
     private Task<LeituraDeCota> LerAsync(AgentKind conta, CancellationToken cancellationToken) =>
         LeituraDeCotaDoAgente.LerAsync(cotas, conta, opcoes[conta].LimiarPercentual, relogio.GetUtcNow, cancellationToken);
@@ -263,10 +312,20 @@ public sealed class ControleDeContas(
         return ate - agora > EsperaMaxima ? agora + EsperaMaxima : ate - agora < EsperaPorVaga ? agora + EsperaPorVaga : ate;
     }
 
-    private sealed class Vaga(ControleDeContas controle, AgentKind conta) : IDisposable
+    // Tentativa: vaga provisória de uma reivindicação em curso (#490, AD-157); devolvê-la não acorda a fila. Projeto: de quem a
+    // reivindicação a manteve, para o retrato contar as vagas do projeto na conta.
+    private sealed class Vaga(ControleDeContas controle, AgentKind conta, bool tentativa = false) : IDisposable
     {
         private int liberada;
+        private int adotada;
         private bool escrita;
+
+        public AgentKind Conta => conta;
+        public string? Projeto { get; set; }
+        public bool Tentativa { get; set; } = tentativa;
+
+        // Só uma vez: a primeira OcuparAsync do trabalho na mesma conta a usa; as seguintes ocupam vaga própria.
+        public bool Adotar() => Interlocked.Exchange(ref adotada, 1) == 0;
 
         public void ComEscrita()
         {
@@ -280,11 +339,16 @@ public sealed class ControleDeContas(
         public void Dispose()
         {
             if (Interlocked.Exchange(ref liberada, 1) == 1) return;
+            bool avisar;
             lock (controle.gate)
             {
                 controle.ativas[conta]--;
                 if (escrita) controle.escritas[conta]--;
+                if (Projeto is { } projeto) controle.MenosUmDoProjeto(conta, projeto);
+                avisar = !Tentativa;
             }
+            // Vaga liberada acorda a fila: o trabalho que esperava por ela não precisa do polling.
+            if (avisar) controle.AoLiberarVaga?.Invoke();
         }
     }
 }

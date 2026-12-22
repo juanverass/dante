@@ -10,6 +10,8 @@ public sealed record EscolhaDaEsteiraDto(string Motivo, int? Issue = null, Resol
 {
     // Vez da Issue sob a autorização; passa de 1 só na operação permanente.
     public int Tentativa { get; init; } = 1;
+    // Posição da Issue nova na política (a mesma da OrdemDaEsteira), que segue com a execução para a fila (#500, AD-166).
+    public int? Prioridade { get; init; }
     // A autorização deixou de valer entre a listagem e a escolha (troca ou pausa): nada a dizer sobre o projeto, que já é de outra.
     public bool ForaDeVigor { get; init; }
 }
@@ -29,6 +31,11 @@ public interface IEsteiraAppService
 
     // Na operação permanente, encerra as Issues paradas cuja execução o dono cancelou: sem isso, elas não voltariam à fila nunca.
     Task EncerrarCanceladasAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
+
+    // Encerra a espera das Issues paradas à espera de uma pessoa que já não precisam dela (#497, AD-163), lendo só o provedor de código:
+    // PR mesclada ou Issue fechada como concluída viram entregues; a parada só por causa do CI, com a execução concluída e a PR aberta,
+    // volta ao andamento para ser encaminhada à revisão sem esperar o CI. Idempotente: o que já mudou não é lido de novo.
+    Task EncerrarEsperasAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
 
     // Um passo da Issue assumida: decide pelo ledger e executa no máximo um efeito.
     Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default);

@@ -4,6 +4,7 @@ using Dante.Application.Esteira;
 using Dante.Application.Execucoes;
 using Dante.Domain.Agentes;
 using Dante.Worker.Jobs;
+using Dante.Worker.Telegram;
 
 namespace Dante.Worker.Execucoes;
 
@@ -33,12 +34,15 @@ public sealed class EsteiraContinua(
     ILogger<EsteiraContinua> logger,
     TimeProvider? relogio = null,
     IValidacaoDoArtefato? validacao = null,
-    IdentidadeDoProcessador? identidade = null) : BackgroundService
+    IdentidadeDoProcessador? identidade = null,
+    ITelegramBotApi? telegram = null) : BackgroundService
 {
     // Passos seguidos da mesma Issue numa volta: pedir, aprovar e executar cada ação sem esperar a volta seguinte.
     private const int PassosPorVolta = 12;
     private static readonly TimeSpan EsperaAposFalha = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan IntervaloDaLimpeza = TimeSpan.FromMinutes(5);
+    // Leitura do CI das PRs, só para mostrar (#497, AD-163): determinística, sem sessão de agente, e nunca segura uma Issue.
+    internal static readonly TimeSpan IntervaloDoCi = TimeSpan.FromMinutes(2);
 
     private readonly TimeProvider relogio = relogio ?? TimeProvider.System;
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> proximas = new();
@@ -46,6 +50,17 @@ public sealed class EsteiraContinua(
     // Validações refeitas agora, uma por Issue: duram minutos e não seguram a volta dos outros projetos (#469, AD-148).
     private readonly ConcurrentDictionary<Guid, Task> revalidacoes = new();
     private DateTimeOffset proximaLimpeza;
+    private DateTimeOffset proximaLeituraDoCi;
+    // A leitura do CI roda fora da volta, uma por vez: uma consulta lenta não segura avançar nem escolher Issues (#497, AD-163).
+    private Task leituraDoCi = Task.CompletedTask;
+    // O último sinal avisado de cada PR: o mesmo sinal não é avisado de novo, nem depois de uma leitura sem resposta no meio.
+    private readonly ConcurrentDictionary<(string Alias, int Pr), SinalDoCi> avisados = new();
+    // Os avisos ainda não enviados, um por PR (o mais novo): ficam até o envio dar certo.
+    private readonly ConcurrentDictionary<(string Alias, int Pr), AvisoDoCi> pendentes = new();
+
+    // O aviso vale enquanto o último sinal lido da PR for o dele: outro sinal, ou nenhum (PR fora da leitura), o torna obsoleto. Outro head
+    // na PR só o mantém se a leitura desse head der o mesmo sinal; commit alheio dá indisponível e o descarta.
+    private sealed record AvisoDoCi(ProprietarioDaExecucao Dono, SinalDoCi Sinal, string Texto);
 
     public IReadOnlyList<SituacaoDaSelecaoDaEsteira> Selecoes => selecoes.Values.OrderBy(s => s.Alias, StringComparer.Ordinal).ToArray();
 
@@ -76,7 +91,7 @@ public sealed class EsteiraContinua(
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         await base.StopAsync(cancellationToken);
-        try { await Task.WhenAll(revalidacoes.Values).WaitAsync(cancellationToken); }
+        try { await Task.WhenAll(revalidacoes.Values.Append(leituraDoCi)).WaitAsync(cancellationToken); }
         catch (OperationCanceledException) { }
     }
 
@@ -90,6 +105,7 @@ public sealed class EsteiraContinua(
         foreach (var (id, alias, dono) in ativas)
             await IsolarAsync(id, () => EscolherAsync(id, alias, dono, cancellationToken), cancellationToken);
         await LimparWorktreesAsync(cancellationToken);
+        LerCi(cancellationToken);
         // O que saiu de cena não fica na memória.
         foreach (var id in proximas.Keys.Except(emAndamento).Except(ativas.Select(a => a.Id)).ToArray()) proximas.TryRemove(id, out _);
         foreach (var alias in selecoes.Keys.Except(ativas.Select(a => a.Alias)).ToArray()) selecoes.TryRemove(alias, out _);
@@ -163,12 +179,111 @@ public sealed class EsteiraContinua(
         }
     }
 
+    // A leitura em curso, para o encerramento e os testes.
+    internal Task LeituraDoCi => leituraDoCi;
+
+    // Começa a leitura do CI na hora dela, fora da volta, e só se a anterior terminou: nunca duas ao mesmo tempo. A volta não a espera.
+    internal void LerCi(CancellationToken cancellationToken)
+    {
+        if (!leituraDoCi.IsCompleted || relogio.GetUtcNow() < proximaLeituraDoCi) return;
+        proximaLeituraDoCi = relogio.GetUtcNow() + IntervaloDoCi;
+        leituraDoCi = Task.Run(() => LerCiAsync(cancellationToken), CancellationToken.None);
+    }
+
+    // O sinal do CI de cada PR da esteira, para o painel e a Issue; ao mudar, o dono é avisado. Nada é decidido nem pedido a partir dele.
+    private async Task LerCiAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Cada mudança entra na fila de avisos assim que o sinal muda: uma falha mais adiante na leitura (outra PR, o escopo) não
+            // a perde. O lote devolvido no fim é enfileirado de novo sem efeito (Enfileirar é idempotente).
+            void AoMudar(MudancaDoSinalDoCi mudanca)
+            {
+                if (telegram is not null && mudanca.Dono.Canal == LedgerChannel.Telegram) Enfileirar(mudanca);
+            }
+            var mudancas = await EmEscopoAsync(async s => s.GetService<ILeituraDoCiDasPrs>() is { } leitura
+                ? await leitura.LerAsync(AoMudar, cancellationToken) : []);
+            foreach (var mudanca in mudancas) AoMudar(mudanca);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception falha)
+        {
+            logger.LogWarning("Leitura do CI das PRs falhou ({ErrorType}); nova tentativa em {Minutos} min.", falha.GetType().Name,
+                IntervaloDoCi.TotalMinutes);
+        }
+        // Os avisos que ficaram de leituras anteriores também vão agora, mesmo que esta leitura tenha falhado ou não mude nada, mas só os
+        // que o último sinal lido ainda sustenta: PR mesclada, fechada, de fork, sem leitura ou com outro head descarta o aviso pendente.
+        if (telegram is not { } bot) return;
+        var sinais = await EmEscopoAsync(s => Task.FromResult(s.GetService<SinaisDoCiDasPrs>()));
+        await AvisarPendentesAsync((dono, texto, token) => bot.SendMessageAsync(dono.IdDoUsuario, texto, token), cancellationToken,
+            sinais is null ? null : sinais.Obter);
+    }
+
+    // Guarda o aviso de uma mudança até ele ser enviado: o sinal novo de cada PR, se ainda não foi avisado, inclusive o da primeira
+    // leitura. Um sinal mais novo da mesma PR substitui o pendente; voltar ao sinal já avisado o descarta.
+    // Sem leitura (indisponível), o aviso pendente da PR também deixa de valer.
+    internal void Enfileirar(MudancaDoSinalDoCi mudanca)
+    {
+        var chave = (mudanca.Alias, mudanca.PullRequest);
+        if (Aviso(mudanca) is not { } texto) pendentes.TryRemove(chave, out _);
+        else if (avisados.TryGetValue(chave, out var avisado) && avisado == mudanca.Atual.Sinal) pendentes.TryRemove(chave, out _);
+        else pendentes[chave] = new(mudanca.Dono, mudanca.Atual.Sinal, texto);
+    }
+
+    // Cada aviso pendente é enviado sozinho: a falha de um não impede os outros, e ele continua pendente até um envio bem-sucedido.
+    // Só o enviado conta como avisado, e nunca é enviado de novo. Com o sinal vigente de cada PR, o aviso que ele não sustenta mais (outro
+    // sinal, inclusive o indisponível de um head alheio ou sem leitura, ou PR que saiu da leitura) é descartado sem envio.
+    internal async Task AvisarPendentesAsync(Func<ProprietarioDaExecucao, string, CancellationToken, Task> enviar,
+        CancellationToken cancellationToken, Func<string, int, SinalDoCiDaPr?>? vigente = null)
+    {
+        foreach (var (chave, aviso) in pendentes.ToArray())
+        {
+            if (vigente is not null && !Sustenta(vigente(chave.Alias, chave.Pr), aviso))
+            {
+                pendentes.TryRemove(KeyValuePair.Create(chave, aviso));
+                // A PR que saiu da leitura (mesclada, fechada, de fork) não guarda o que foi dito dela.
+                if (vigente(chave.Alias, chave.Pr) is null) avisados.TryRemove(chave, out _);
+                continue;
+            }
+            try
+            {
+                await enviar(aviso.Dono, aviso.Texto, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception falha)
+            {
+                logger.LogWarning("Aviso do CI da PR #{Pr} ({Alias}) não foi enviado ({ErrorType}); nova tentativa na próxima leitura.",
+                    chave.Pr, chave.Alias, falha.GetType().Name);
+                continue;
+            }
+            avisados[chave] = aviso.Sinal;
+            // Só sai o que foi enviado: um sinal mais novo que chegou durante o envio continua pendente.
+            pendentes.TryRemove(KeyValuePair.Create(chave, aviso));
+        }
+    }
+
+    private static bool Sustenta(SinalDoCiDaPr? atual, AvisoDoCi aviso) => atual is not null && atual.Sinal == aviso.Sinal;
+
+    // Os quatro estados do CI vão ao dono: verde, vermelho, pendente e não começou. Sem leitura (indisponível), nada a dizer.
+    internal static string? Aviso(MudancaDoSinalDoCi mudanca) => mudanca.Atual.Sinal == SinalDoCi.Indisponivel ? null
+        : $"{ClassificacaoDoCi.Texto(mudanca.Atual.Sinal)} na PR #{mudanca.PullRequest} ({mudanca.Alias}, Issue #{mudanca.Issue}). A PR " +
+          "segue na sua revisão; o D.A.N.T.E. não age sobre o CI: mesclar ou devolver à fila é com você.";
+
     private async Task EscolherAsync(Guid id, string alias, ProprietarioDaExecucao dono, CancellationToken cancellationToken)
     {
         if (!Vez(id)) return;
         await EmEscopoAsync(async s =>
         {
-            await s.GetRequiredService<IEsteiraAppService>().EncerrarCanceladasAsync(id, cancellationToken);
+            var servico = s.GetRequiredService<IEsteiraAppService>();
+            await servico.EncerrarCanceladasAsync(id, cancellationToken);
+            // PR mesclada, Issue concluída ou parada só pelo CI: a espera acaba sem ação do dono (#497, AD-163).
+            await servico.EncerrarEsperasAsync(id, cancellationToken);
             return true;
         });
         // Retomada e Issue nova disputam a vaga numa escolha só (AD-147). Uma por volta: a vaga já mudou.
@@ -179,7 +294,7 @@ public sealed class EsteiraContinua(
         if (escolha.Reaberta) proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
         else if (escolha is { Issue: { } issue, Grupo: { } grupo, Objetivo: { } objetivo })
         {
-            motivo = $"{motivo}: {await CriarAsync(id, alias, dono, issue, escolha.Tentativa, grupo, objetivo, cancellationToken)}";
+            motivo = $"{motivo}: {await CriarAsync(id, alias, dono, issue, escolha.Tentativa, escolha.Prioridade, grupo, objetivo, cancellationToken)}";
             // Criada ou recusada, a próxima Issue espera uma volta: a vaga e a cota já mudaram.
             proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
         }
@@ -189,7 +304,7 @@ public sealed class EsteiraContinua(
     }
 
     private async Task<string> CriarAsync(Guid idAutorizacao, string alias, ProprietarioDaExecucao dono, int issue, int tentativa,
-        Dante.Application.Grupos.ResolucaoDeGrupoDto grupo, string objetivo, CancellationToken cancellationToken)
+        int? prioridade, Dante.Application.Grupos.ResolucaoDeGrupoDto grupo, string objetivo, CancellationToken cancellationToken)
     {
         var contexto = await EmEscopoAsync(s => Task.FromResult(new AgentContextResolver(s.GetRequiredService<IWorkspaceGeral>(),
             s.GetRequiredService<ICatalogoDeRepositorios>()).ResolveContext(dono.IdDoUsuario, AgentKind.Codex, alias)));
@@ -197,7 +312,7 @@ public sealed class EsteiraContinua(
         // Uma chave por autorização, Issue e vez dela: se o processo cair entre criar e ver o resultado, a volta seguinte acha a mesma execução.
         var criada = await executor.CriarAsync(grupo, objetivo, contexto.Context, dono,
             ChaveDoRoteiroComClaim.De(dono, alias, issue, idAutorizacao, tentativa), jobs.LastNumber, aguardarClaim: true, cancellationToken,
-            new OrigemNaEsteira(idAutorizacao, issue, tentativa));
+            new OrigemNaEsteira(idAutorizacao, issue, tentativa, prioridade));
         return criada.Codigo is { } codigo ? $"Issue #{issue} assumida em {codigo} com {grupo.Nome}"
             : $"Issue #{issue} não assumida: {criada.Recusa}";
     }

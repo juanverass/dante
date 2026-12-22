@@ -28,10 +28,18 @@ public static class AgentesEmbutidos
     // não delegam, e a configuração materializada (e o hash dela) fica a mesma de antes da #309.
     private static readonly FerramentaDoDante[] FerramentasDosEmbutidos = [FerramentaDoDante.Brain, FerramentaDoDante.Planilhas];
 
+    // As capacidades de antes da #412: Produzir e Atender (AD-116) são de agentes registrados para trabalho que não é
+    // código; com elas, o hash de toda sessão embutida mudaria. Lista fixa, não Enum.GetValues: um valor novo do enum
+    // nunca chega aos embutidos por acaso.
+    private static readonly CapacidadeDoAgente[] CapacidadesDosEmbutidos =
+    [
+        CapacidadeDoAgente.Implementar, CapacidadeDoAgente.Revisar, CapacidadeDoAgente.Pesquisar, CapacidadeDoAgente.Planejar
+    ];
+
     public static ConfiguracaoDoAgente Materializar(AgentKind driver, AgentModelSelection? selecao,
         AgentPermissionProfile perfil) =>
         new(driver, perfil, AgentPermissionProfile.Auto, podeEscrever: true, selecao?.Model, selecao?.Effort,
-            instrucoes: null, Enum.GetValues<CapacidadeDoAgente>(), FerramentasDosEmbutidos,
+            instrucoes: null, CapacidadesDosEmbutidos, FerramentasDosEmbutidos,
             [ConfiguracaoDoAgente.QualquerRepositorio]);
 
     public static AgenteDto Descrever(AgentKind driver) => new()

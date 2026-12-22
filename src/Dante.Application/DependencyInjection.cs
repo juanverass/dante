@@ -22,6 +22,7 @@ public static class DependencyInjection
         ServicosDeDemandas.Registrar(services);
         ServicosDeIntegracaoDeCi.Registrar(services);
         ServicosDeIntegracaoDeCodigo.Registrar(services);
+        ServicosDeConectores.Registrar(services);
         // Módulos de persistência independentes (AD-102), um ponto de registro cada.
         ServicosDeAutomacao.Registrar(services);
         ServicosDeConversas.Registrar(services);

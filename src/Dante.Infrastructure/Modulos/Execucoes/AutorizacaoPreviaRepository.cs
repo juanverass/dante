@@ -12,6 +12,10 @@ public sealed class AutorizacaoPreviaRepository(OrquestracaoDbContext context)
     public async Task<IReadOnlyList<AutorizacaoPrevia>> ListarAtivasAsync(CancellationToken cancellationToken = default) =>
         await DbSet.Where(x => x.Estado == EstadoDaAutorizacaoPrevia.Ativa).OrderBy(x => x.Alias).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<AutorizacaoPrevia>> ListarEmVigorAsync(CancellationToken cancellationToken = default) =>
+        await DbSet.Where(x => x.Estado == EstadoDaAutorizacaoPrevia.Ativa || x.Estado == EstadoDaAutorizacaoPrevia.Pausada)
+            .OrderBy(x => x.Alias).ToListAsync(cancellationToken);
+
     public async Task<AutorizacaoPrevia?> ObterParaAtualizarAsync(Guid id, CancellationToken cancellationToken = default)
     {
         if (Context.Database.CurrentTransaction is null)

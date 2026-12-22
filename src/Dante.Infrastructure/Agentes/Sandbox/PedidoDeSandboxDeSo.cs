@@ -8,6 +8,10 @@ public sealed record PedidoDeSandboxDeSo(ModoDoSandbox Modo, IReadOnlyList<strin
     // Toolchain .NET offline: cache NuGet do host montado só leitura (exige OpcoesSandboxDeSo.CacheNuGet).
     public bool ComCacheNuGet { get; init; }
 
+    // Alias do projeto da sessão de escrita (#463, AD-146): recebe só as ferramentas de build declaradas para ele em
+    // SandboxDeSo:Projetos. Quem o define é o D.A.N.T.E. (o repositório principal da execução), nunca o agente.
+    public string? Projeto { get; init; }
+
     // PostgreSQL de teste descartável, alcançável só pelo socket Unix do diretório indicado (nenhuma rede TCP).
     public PostgreSqlDeTesteDoSandbox? PostgreSqlDeTeste { get; init; }
 

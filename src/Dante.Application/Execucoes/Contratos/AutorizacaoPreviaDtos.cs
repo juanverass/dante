@@ -12,7 +12,11 @@ public sealed record NovaAutorizacaoPreviaDto(string Alias, IReadOnlyList<string
 public sealed record NovaOperacaoDto(string Alias, IReadOnlyList<string> Grupos, IReadOnlyList<string> Acoes, int Demandas, int Sessoes);
 
 public sealed record IssueDaEsteiraDto(int Issue, string? Execucao, EstadoDaExecucao? EstadoDaExecucao,
-    EstadoDaIssueDaEsteira Estado, string? Motivo, int? PullRequest, DateTimeOffset AtualizadaEm);
+    EstadoDaIssueDaEsteira Estado, string? Motivo, int? PullRequest, DateTimeOffset AtualizadaEm)
+{
+    // O último sinal do CI da PR lido pelo host (#497, AD-163); só mostra, nunca muda o estado. Nulo sem leitura.
+    public Dante.Application.Esteira.SinalDoCiDaPr? Ci { get; init; }
+}
 
 public sealed record AutorizacaoPreviaDto(Guid Id, string Alias, EstadoDaAutorizacaoPrevia Estado, bool Vigente,
     IReadOnlyList<string> Grupos, IReadOnlyList<string> Acoes, IReadOnlyList<int> Issues, int Paralelismo, int? MaximoDeIssues,
@@ -24,6 +28,9 @@ public sealed record AutorizacaoPreviaDto(Guid Id, string Alias, EstadoDaAutoriz
     // Numa operação ainda proposta: o que ela assume ao ser confirmada, da autorização em vigor e das já encerradas do projeto.
     public IReadOnlyList<IssueDaEsteiraDto> Recebe { get; init; } = [];
     public Guid? Substitui { get; init; }
+    // Entregues com PR ainda em revisão humana que ficaram em autorização encerrada do mesmo dono e projeto (#497, AD-163): só para
+    // mostrar o sinal do CI; não são assumidas por esta autorização nem contam no limite dela.
+    public IReadOnlyList<IssueDaEsteiraDto> EmRevisaoHerdadas { get; init; } = [];
     public IReadOnlyList<int> Refazer { get; init; } = [];
 
     public string HashCurto => Hash[..AprovacaoDeAcaoDto.TamanhoDoHashCurto];

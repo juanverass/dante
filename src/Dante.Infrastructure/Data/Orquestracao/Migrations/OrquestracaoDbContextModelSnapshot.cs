@@ -110,6 +110,13 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasColumnType("text[]")
                         .HasColumnName("capacidades");
 
+                    b.Property<string>("Conectores")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("conectores")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
                     b.Property<DateTimeOffset>("CriadaEm")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("criada_em");
@@ -155,6 +162,13 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)")
                         .HasColumnName("instrucoes");
+
+                    b.Property<string>("Memoria")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("memoria")
+                        .HasDefaultValueSql("'Nenhuma'");
 
                     b.Property<int?>("MinutosDeDelegacao")
                         .HasColumnType("integer")
@@ -209,6 +223,13 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasColumnType("text[]")
                         .HasColumnName("repositorios");
 
+                    b.Property<string>("Skills")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("skills")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
                     b.Property<long?>("TokensPorExecucao")
                         .HasColumnType("bigint")
                         .HasColumnName("tokens_por_execucao");
@@ -230,11 +251,17 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
 
                     b.ToTable("versoes_de_agente", "orquestracao", t =>
                         {
+                            t.HasCheckConstraint("ck_versoes_de_agente_concessoes_em_lista", "jsonb_typeof(skills) = 'array' AND jsonb_typeof(conectores) = 'array'");
+
                             t.HasCheckConstraint("ck_versoes_de_agente_consulta_com_coordenacao", "cardinality(pode_consultar) = 0 OR 'Coordenacao' = ANY (ferramentas)");
 
                             t.HasCheckConstraint("ck_versoes_de_agente_hash", "hash_da_configuracao ~ '^[0-9a-f]{64}$'");
 
                             t.HasCheckConstraint("ck_versoes_de_agente_limites_de_delegacao", "(profundidade_maxima_de_delegacao IS NULL AND delegacoes_por_execucao IS NULL AND minutos_para_iniciar_delegacao IS NULL AND minutos_de_delegacao IS NULL AND paralelismo_de_delegacoes IS NULL) OR (profundidade_maxima_de_delegacao IS NOT NULL AND delegacoes_por_execucao IS NOT NULL AND minutos_para_iniciar_delegacao IS NOT NULL AND minutos_de_delegacao IS NOT NULL AND paralelismo_de_delegacoes IS NOT NULL AND profundidade_maxima_de_delegacao BETWEEN 1 AND 1 AND delegacoes_por_execucao BETWEEN 1 AND 4 AND minutos_para_iniciar_delegacao BETWEEN 1 AND 30 AND minutos_de_delegacao BETWEEN 1 AND 60 AND paralelismo_de_delegacoes BETWEEN 1 AND 1)");
+
+                            t.HasCheckConstraint("ck_versoes_de_agente_memoria", "memoria IN ('Nenhuma', 'Leitura', 'LeituraECaptura')");
+
+                            t.HasCheckConstraint("ck_versoes_de_agente_memoria_com_brain", "memoria = 'Nenhuma' OR ('Brain' = ANY (ferramentas)) IS TRUE");
 
                             t.HasCheckConstraint("ck_versoes_de_agente_numero_positivo", "numero > 0");
                         });

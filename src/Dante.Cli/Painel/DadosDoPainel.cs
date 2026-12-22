@@ -68,7 +68,8 @@ public sealed class DadosDoPainel(Func<string[], CancellationToken, Task<Respost
 
     private async Task<IReadOnlyList<LinhaDoPainel>> ExecucoesAsync(JsonElement esteira, CancellationToken cancellationToken)
     {
-        var daEsteira = Lista(esteira, "autorizacoes").SelectMany(a => Lista(a, "issuesAssumidas").Select(i => (Alias: Texto(a, "alias"), Issue: i)))
+        var daEsteira = Lista(esteira, "autorizacoes").SelectMany(a => Lista(a, "emRevisaoHerdadas").Concat(Lista(a, "issuesAssumidas"))
+                .Select(i => (Alias: Texto(a, "alias"), Issue: i)))
             .Where(p => Texto(p.Issue, "execucao").Length > 0).GroupBy(p => Texto(p.Issue, "execucao")).ToDictionary(g => g.Key, g => g.Last());
         var linhas = new List<LinhaDoPainel>();
         foreach (var e in Lista(await ConsultarAsync(cancellationToken, "execucoes")))
@@ -79,18 +80,30 @@ public sealed class DadosDoPainel(Func<string[], CancellationToken, Task<Respost
             linhas.Add(new(codigo, [codigo, Texto(e, "estado"), assumida ? $"{par.Alias}#{Texto(par.Issue, "issue")}" : "",
                 Texto(e, "etapaAtual") is { Length: > 0 } etapa ? $"{etapa}/{Texto(e, "totalDeEtapas")}" : "",
                 assumida && Texto(par.Issue, "pullRequest") is { Length: > 0 } pr ? "#" + pr : "",
-                assumida ? (parada ? "espera você: " : "") + Texto(par.Issue, "motivo") : Texto(e, "espera")], e, parada));
+                assumida ? Andamento(par.Issue, parada) : Texto(e, "espera")], e, parada));
         }
-        // Issues da esteira cuja execução já terminou (PR aberta, esperando CI ou você) não aparecem entre as ativas.
-        foreach (var (codigo, par) in daEsteira.Where(p => linhas.All(l => l.Chave != p.Key) && Texto(p.Value.Issue, "estado") is "EmAndamento" or "AguardandoPessoa"))
+        // Issues da esteira cuja execução já terminou (PR aberta, encaminhada ou esperando você) não aparecem entre as ativas. A entregue
+        // aparece enquanto o host lê o CI da PR dela (#497, AD-163): o sinal só informa, a revisão e o merge são seus.
+        foreach (var (codigo, par) in daEsteira.Where(p => linhas.All(l => l.Chave != p.Key) && (Texto(p.Value.Issue, "estado") is "EmAndamento" or "AguardandoPessoa" ||
+                     (Texto(p.Value.Issue, "estado") == "Entregue" && SinalDoCi(p.Value.Issue).Length > 0))))
         {
             var parada = Texto(par.Issue, "estado") == "AguardandoPessoa";
             linhas.Add(new(codigo, [codigo, Texto(par.Issue, "estadoDaExecucao"), $"{par.Alias}#{Texto(par.Issue, "issue")}", "",
-                Texto(par.Issue, "pullRequest") is { Length: > 0 } pr ? "#" + pr : "", (parada ? "espera você: " : "") + Texto(par.Issue, "motivo")],
+                Texto(par.Issue, "pullRequest") is { Length: > 0 } pr ? "#" + pr : "", Andamento(par.Issue, parada)],
                 par.Issue, parada));
         }
         return linhas;
     }
+
+    // O motivo da Issue e, quando lido, o sinal do CI da PR dela.
+    internal static string Andamento(JsonElement issue, bool parada)
+    {
+        var motivo = Texto(issue, "estado") == "Entregue" ? "em revisão humana" : (parada ? "espera você: " : "") + Texto(issue, "motivo");
+        return SinalDoCi(issue) is { Length: > 0 } ci ? (motivo.Length == 0 ? ci : $"{motivo} · {ci}") : motivo;
+    }
+
+    private static string SinalDoCi(JsonElement issue) =>
+        issue.ValueKind == JsonValueKind.Object && issue.TryGetProperty("ci", out var ci) ? Texto(ci, "descricao") : "";
 
     private async Task<IReadOnlyList<LinhaDoPainel>> AprovacoesAsync(CancellationToken cancellationToken)
     {

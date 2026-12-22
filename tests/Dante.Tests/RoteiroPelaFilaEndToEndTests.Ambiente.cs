@@ -64,7 +64,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         e.Espaco.Cheio = false;
         await e.RevisarAsync("aprovado", "ok");
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
-        Assert.Equal(EstadoDaIssueDaEsteira.EmAndamento, (await e.IssuesAsync(autorizacao)).Single().Estado);
+        // Aberta a PR, a Issue vai à revisão sem esperar o CI (#497, AD-163) e sem chamar o dono.
+        await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
     }
 
     // O Git não cria a worktree porque o disco acabou depois da conferência: a reserva fica, e a tentativa seguinte termina a criação.
@@ -103,12 +104,16 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         e.Issue(7, "Única");
         var autorizacao = await e.AutorizarAsync();
         var claude = await e.EscreverAsync("turn:Tarefa do grupo", "a\n");
+        // O disco acaba no instante em que a PR é criada, antes do encaminhamento: encaminhar, entregar e liberar a worktree seguem sem
+        // disco e sem o CI, que nunca começa.
+        e.GitHub.AoCriarPr = _ => e.Espaco.Cheio = true;
         await e.RevisarAsync("aprovado", "ok");
-        await e.AteAsync(() => e.GitHub.Prs.Count == 1);
-        e.Espaco.Cheio = true;
-        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
+        Assert.True(e.Espaco.Cheio);
+        Assert.Single(e.GitHub.Prs);
+        Assert.Equal(["status:review"], e.GitHub.Issues[7].Labels.Where(l => l.StartsWith("status:", StringComparison.Ordinal)));
         await e.AteAsync(() => !Directory.Exists(claude.StartOptions!.WorkingDirectory));
+        Assert.True(e.Espaco.Cheio);
     }
 
     // O caso da E35: o revisor foi chamado seis vezes sem ninguém saber se o código compilava.
@@ -185,14 +190,18 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         var claude = await e.EscreverAsync("turn:Tarefa do grupo", "a\n");
         var pasta = claude.StartOptions!.WorkingDirectory;
         var branch = RepositorioGitDeTeste.Git(pasta, "symbolic-ref", "--short", "HEAD");
+        e.SegurarEncaminhamento(7);
         await e.RevisarAsync("aprovado", "ok");
         Assert.True(Directory.Exists(pasta));
         await e.AteAsync(() => e.GitHub.Prs.Count == 1);
-        // Com o CI em andamento, a worktree fica.
+        // Com a Issue ainda não entregue (parada antes do encaminhamento), a worktree fica.
+        await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.AguardandoPessoa);
         for (var i = 0; i < 2; i++) await e.VoltaAsync();
         Assert.True(Directory.Exists(pasta));
         if (suja) File.WriteAllText(Path.Combine(pasta, "depois.txt"), "fora do commit\n");
-        e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        e.LiberarEncaminhamento(7);
+        var codigo = (await e.IssuesAsync(autorizacao)).Single().Execucao!;
+        await e.ServicoAsync(s => s.RetomarAsync(DonoDaEsteira, codigo));
         await e.AteAsync(async () => (await e.IssuesAsync(autorizacao)).Single().Estado == EstadoDaIssueDaEsteira.Entregue);
         for (var i = 0; i < 3; i++) await e.VoltaAsync();
 

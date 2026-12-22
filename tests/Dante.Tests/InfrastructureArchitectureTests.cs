@@ -13,11 +13,11 @@ public sealed class InfrastructureArchitectureTests
     // em Data/<Modulo>/Migrations. Nenhuma migration fica sem contexto.
     [Theory]
     [InlineData(typeof(DanteDbContext), 14, "Dante.Infrastructure.Data.Migrations", "Data/Migrations")]
-    [InlineData(typeof(Dante.Infrastructure.Data.Orquestracao.OrquestracaoDbContext), 21,
+    [InlineData(typeof(Dante.Infrastructure.Data.Orquestracao.OrquestracaoDbContext), 22,
         "Dante.Infrastructure.Data.Orquestracao.Migrations", "Data/Orquestracao/Migrations")]
     [InlineData(typeof(Dante.Infrastructure.Data.Automacao.AutomacaoDbContext), 2, "Dante.Infrastructure.Data.Automacao.Migrations", "Data/Automacao/Migrations")]
     [InlineData(typeof(Dante.Infrastructure.Data.Conversas.ConversasDbContext), 1, "Dante.Infrastructure.Data.Conversas.Migrations", "Data/Conversas/Migrations")]
-    [InlineData(typeof(Dante.Infrastructure.Data.Catalogo.CatalogoDbContext), 1, "Dante.Infrastructure.Data.Catalogo.Migrations", "Data/Catalogo/Migrations")]
+    [InlineData(typeof(Dante.Infrastructure.Data.Catalogo.CatalogoDbContext), 2, "Dante.Infrastructure.Data.Catalogo.Migrations", "Data/Catalogo/Migrations")]
     [InlineData(typeof(Dante.Infrastructure.Data.Comunicacao.ComunicacaoDbContext), 1, "Dante.Infrastructure.Data.Comunicacao.Migrations", "Data/Comunicacao/Migrations")]
     public void MigrationsESnapshotPertencemSomenteAInfrastructure(Type contexto, int quantidade, string ns, string pasta)
     {

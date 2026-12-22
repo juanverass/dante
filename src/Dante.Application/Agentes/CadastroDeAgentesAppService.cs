@@ -30,7 +30,8 @@ public sealed class CadastroDeAgentesAppService(
             cancellationToken);
         var configuracao = Configuracao(() => new ConfiguracaoDoAgente(entrada.Driver, entrada.PerfilPadrao,
             entrada.PerfilMaximo, entrada.PodeEscrever, modelo, esforco, entrada.Instrucoes, entrada.Capacidades,
-            entrada.Ferramentas, entrada.Repositorios, entrada.Limites));
+            entrada.Ferramentas, entrada.Repositorios, entrada.Limites, skills: entrada.Skills,
+            conectores: entrada.Conectores, memoria: entrada.Memoria));
         var agora = relogio.GetUtcNow();
         var agente = Dominio(() => new Agente(handle, novo.Nome, novo.Descricao, novo.IdDoAutor, agora));
         var versao = agente.NovaVersao(configuracao, novo.IdDoAutor, agora);
@@ -82,13 +83,14 @@ public sealed class CadastroDeAgentesAppService(
         var perfilMaximo = alteracao.PerfilMaximo ?? atual.PerfilMaximo;
         var podeEscrever = alteracao.PodeEscrever ?? (alteracao.PerfilMaximo is { } maximo
             ? maximo != AgentPermissionProfile.Plan : atual.PodeEscrever);
+        var ferramentas = alteracao.Ferramentas ?? atual.Ferramentas;
         var configuracao = Configuracao(() => new ConfiguracaoDoAgente(driver,
             alteracao.PerfilPadrao ?? (alteracao.PerfilMaximo is not null &&
                 ConfiguracaoDoAgente.Amplitude(atual.PerfilPadrao) > ConfiguracaoDoAgente.Amplitude(perfilMaximo)
                     ? perfilMaximo : atual.PerfilPadrao),
             perfilMaximo, podeEscrever, modelo, esforco,
             alteracao.LimparInstrucoes ? null : alteracao.Instrucoes ?? atual.Instrucoes,
-            alteracao.Capacidades ?? atual.Capacidades, alteracao.Ferramentas ?? atual.Ferramentas,
+            alteracao.Capacidades ?? atual.Capacidades, ferramentas,
             alteracao.Repositorios ?? atual.Repositorios,
             new LimitesDoAgente(
                 (int?)Limite(alteracao.ExecucoesSimultaneas, atual.Limites.ExecucoesSimultaneas),
@@ -96,7 +98,11 @@ public sealed class CadastroDeAgentesAppService(
                 (int?)Limite(alteracao.TurnosPorEtapa, atual.Limites.TurnosPorEtapa),
                 (int?)Limite(alteracao.MinutosPorEtapa, atual.Limites.MinutosPorEtapa)),
             // A delegação (AD-70) ainda não é editável pelo cadastro: uma edição a herda da versão atual, sem mudá-la.
-            atual.PodeConsultar, atual.LimitesDeDelegacao));
+            atual.PodeConsultar, atual.LimitesDeDelegacao,
+            // As concessões (AD-116) também são herdadas, sem edição pelo cadastro; retirar a ferramenta brain retira a
+            // memória, que sem ela é sempre Nenhuma.
+            atual.Skills, atual.Conectores,
+            ferramentas.Contains(FerramentaDoDante.Brain) ? atual.Memoria : EscopoDeMemoria.Nenhuma));
         if (configuracao.Hash() == atual.Hash())
             throw new InvalidOperationException($"Nada mudou na configuração de {agente.Handle}; nenhuma versão criada.");
         var versao = agente.NovaVersao(configuracao, idDoAutor, relogio.GetUtcNow());

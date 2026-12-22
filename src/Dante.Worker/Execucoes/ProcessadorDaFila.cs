@@ -8,6 +8,10 @@ namespace Dante.Worker.Execucoes;
 // executa fora de transação com heartbeat e grava o resultado sob posse. Acorda por sinal em memória, por LISTEN do
 // banco ou pelo polling de segurança; sem trabalho disponível, dorme até o próximo disponivel_em, sem busy loop.
 // Só existe com Orquestracao:Habilitada (sem a chave, o Worker compõe exatamente o legado).
+// Com DistribuicaoJusta (#490, AD-157), cada reivindicação recebe o retrato das contas com uma vaga provisória por conta aberta,
+// escolhe entre os prontos pela classe, pelo projeto e pela ordem de chegada, e o trabalho escolhido leva a vaga da sua conta até o
+// fim; o executor a adota na OcuparAsync. Trabalho que espera vaga fica no banco, com o motivo, até a vaga liberada, o limite vencido
+// ou trabalho novo acordarem a fila.
 public sealed class ProcessadorDaFila(
     IServiceScopeFactory escopos,
     IdentidadeDoProcessador identidade,
@@ -19,7 +23,8 @@ public sealed class ProcessadorDaFila(
     IOuvinteDaFila? ouvinte = null,
     TimeProvider? relogio = null,
     CanalDeCancelamento? canal = null,
-    OpcoesDeWorktrees? worktrees = null) : BackgroundService
+    OpcoesDeWorktrees? worktrees = null,
+    ControleDeContas? contas = null) : BackgroundService
 {
     // Espera mínima entre voltas: um trabalho visível mas travado por outro processador não vira busy loop.
     private static readonly TimeSpan EsperaMinima = TimeSpan.FromMilliseconds(50);
@@ -70,16 +75,25 @@ public sealed class ProcessadorDaFila(
             var espera = opcoes.Polling;
             try
             {
+                DateTimeOffset? abertura = null;
                 while (Ocupados < opcoes.Slots && !stoppingToken.IsCancellationRequested)
                 {
-                    var trabalho = await EmEscopoAsync(s => s.GetRequiredService<IFilaDeTrabalho>()
-                        .ReivindicarAsync(identidade, opcoes.Lease, stoppingToken));
+                    var (trabalho, vaga, proximaAbertura) = await ReivindicarAsync(stoppingToken);
+                    abertura = proximaAbertura;
                     if (trabalho is null) break;
-                    Acompanhar(ProcessarAsync(trabalho));
+                    Acompanhar(ProcessarAsync(trabalho, vaga));
+                }
+                // Todos os slots ocupados: ninguém é reivindicado, mas quem espera vaga de conta ganha o motivo (trabalho novo, vaga da
+                // conta presa numa sessão longa, lease vencido). O retrato aqui não reserva vaga.
+                if (Justa && Ocupados >= opcoes.Slots && !stoppingToken.IsCancellationRequested)
+                {
+                    var retrato = contas!.Retratar();
+                    await EmEscopoAsync(s => s.GetRequiredService<IFilaDeTrabalho>().RegistrarEsperaAsync(retrato, stoppingToken));
                 }
                 falhasSeguidas = 0;
-                if (Ocupados < opcoes.Slots &&
-                    await EmEscopoAsync(s => s.GetRequiredService<IFilaDeTrabalho>().ProximaDisponibilidadeAsync(stoppingToken)) is { } proxima)
+                if (Ocupados < opcoes.Slots && Primeiro(abertura, await EmEscopoAsync(s => Justa
+                        ? s.GetRequiredService<IFilaDeTrabalho>().ProximaDisponibilidadeFuturaAsync(stoppingToken)
+                        : s.GetRequiredService<IFilaDeTrabalho>().ProximaDisponibilidadeAsync(stoppingToken))) is { } proxima)
                 {
                     var ate = proxima - relogio.GetUtcNow();
                     if (ate < espera) espera = ate < EsperaMinima ? EsperaMinima : ate;
@@ -115,6 +129,26 @@ public sealed class ProcessadorDaFila(
             logger.LogWarning("LISTEN da fila terminou com falha ({ErrorType}).", exception.GetType().Name);
         }
     }
+
+    private bool Justa => opcoes.DistribuicaoJusta && contas is not null;
+
+    // Na distribuição justa, a reserva devolve as vagas provisórias não usadas em qualquer saída, inclusive com a fila indisponível.
+    // A vaga mantida vai com o trabalho; a próxima abertura de conta saturada entra na espera, para o limite vencido acordar a fila.
+    private async Task<(TrabalhoReivindicado? Trabalho, IDisposable? Vaga, DateTimeOffset? Abertura)> ReivindicarAsync(
+        CancellationToken stoppingToken)
+    {
+        if (!Justa)
+            return (await EmEscopoAsync(s => s.GetRequiredService<IFilaDeTrabalho>()
+                .ReivindicarAsync(identidade, opcoes.Lease, stoppingToken)), null, null);
+        using var reserva = contas!.ReservarParaReivindicacao();
+        var trabalho = await EmEscopoAsync(s => s.GetRequiredService<IFilaDeTrabalho>()
+            .ReivindicarAsync(identidade, opcoes.Lease, reserva.Retrato, stoppingToken));
+        var vaga = trabalho?.Conta is { } conta ? reserva.Manter(conta, trabalho.Projeto ?? "") : null;
+        return (trabalho, vaga, reserva.Retrato.ProximaAbertura);
+    }
+
+    private static DateTimeOffset? Primeiro(DateTimeOffset? a, DateTimeOffset? b) =>
+        a is null ? b : b is null ? a : a < b ? a : b;
 
     private int Ocupados
     {
@@ -207,9 +241,15 @@ public sealed class ProcessadorDaFila(
         }
     }
 
-    private async Task ProcessarAsync(TrabalhoReivindicado trabalho)
+    private async Task ProcessarAsync(TrabalhoReivindicado trabalho, IDisposable? vaga = null)
     {
         await Task.Yield();
+        // A vaga reservada na reivindicação vale para este trabalho e volta no fim dele, use-a o executor ou não.
+        using var reservada = vaga;
+        // Toda vaga ocupada pelo trabalho conta para o projeto dele e respeita a reserva para pessoas pela classe dele, inclusive na
+        // troca de agente (#490, AD-157). Projeto e classe só existem na reivindicação justa.
+        if (vaga is not null || trabalho.Projeto is not null)
+            contas?.UsarVagaReservada(vaga, trabalho.Projeto, trabalho.Projeto is null ? null : trabalho.Classe);
         metricas.Reivindicados.Add(1);
         logger.LogInformation(
             "Trabalho {IdTrabalho} reivindicado: tipo {Tipo}, geração {Geracao}, tentativa {Tentativas}/{MaximoDeTentativas}, chave {Chave}.",

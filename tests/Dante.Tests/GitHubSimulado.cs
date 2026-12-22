@@ -81,6 +81,8 @@ internal sealed class GitHubSimulado : HttpMessageHandler
     // #417 (AD-132): chamado com o corpo do POST de criação de PR antes de qualquer efeito (e antes de uma falha simulada), para outra
     // via criar a PR da branch nesse intervalo.
     public Action<JsonNode>? AoPedirPr { get; set; }
+    // #497 (AD-163): roda uma vez, logo depois de a PR ser criada (ex.: alguém mexe na Issue antes do encaminhamento).
+    public Action<PrSimulado>? AoCriarPr { get; set; }
     // #417 (AD-132): o corpo da resposta da criação de PR, trocado (nulo responde sem corpo).
     public Func<JsonObject, JsonObject?>? AdulterarCriacaoDePr { get; set; }
 
@@ -273,6 +275,9 @@ internal sealed class GitHubSimulado : HttpMessageHandler
                 var numero = 500 + Prs.Count;
                 Prs.Add(new PrSimulado(numero, numero * 10L, branch, head, pedido["base"]!.GetValue<string>(), "open",
                     pedido["body"]?.GetValue<string>(), AppId));
+                var aoCriar = AoCriarPr;
+                AoCriarPr = null;
+                aoCriar?.Invoke(Prs[^1]);
                 if (AdulterarCriacaoDePr is null) return Json(HttpStatusCode.Created, PrJson(Prs[^1]));
                 return AdulterarCriacaoDePr(PrJson(Prs[^1])) is { } trocada ? Json(HttpStatusCode.Created, trocada)
                     : new HttpResponseMessage(HttpStatusCode.Created);
