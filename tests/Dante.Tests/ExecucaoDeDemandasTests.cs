@@ -663,6 +663,12 @@ public sealed class ExecucaoDeDemandasTests : IAsyncLifetime
             throw new NotSupportedException();
         public Task<TrabalhoReivindicado?> ReivindicarAsync(IdentidadeDoProcessador processador, TimeSpan lease,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<TrabalhoReivindicado?> ReivindicarAsync(IdentidadeDoProcessador processador, TimeSpan lease, RetratoDasContas retrato,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task RegistrarEsperaAsync(RetratoDasContas retrato, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<DateTimeOffset?> ProximaDisponibilidadeFuturaAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
         public Task<bool> RenovarAsync(PosseDoTrabalho posse, TimeSpan lease, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
         public Task GravarComPosseAsync(PosseDoTrabalho posse, Func<CancellationToken, Task>? gravacao,
