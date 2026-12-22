@@ -159,12 +159,22 @@ public sealed class Demanda : EntidadeBase
 
     public void Cancelar(string? motivo, DateTimeOffset quando)
     {
-        var texto = TextoOpcional(motivo, TamanhoMaximoDoMotivo, "Motivo", nameof(motivo));
-        if (!PodeTransitar(Estado, EstadoDaDemanda.Cancelada))
-            throw new TransicaoInvalidaException("demanda", Estado.ToString(), nameof(EstadoDaDemanda.Cancelada));
+        var texto = MotivoDoCancelamento(motivo);
+        ConferirCancelavel();
         Estado = EstadoDaDemanda.Cancelada;
         Motivo = texto;
         AtualizadaEm = quando.ToUniversalTime();
+    }
+
+    // O motivo que Cancelar gravaria, conferido sem mudar nada: quem tem efeitos antes do cancelamento (a tentativa em
+    // execução, #406) recusa a entrada inválida antes deles.
+    public static string? MotivoDoCancelamento(string? motivo) =>
+        TextoOpcional(motivo, TamanhoMaximoDoMotivo, "Motivo", nameof(motivo));
+
+    public void ConferirCancelavel()
+    {
+        if (!PodeTransitar(Estado, EstadoDaDemanda.Cancelada))
+            throw new TransicaoInvalidaException("demanda", Estado.ToString(), nameof(EstadoDaDemanda.Cancelada));
     }
 
     private void DefinirConteudo(ProjetoOperacional projeto, string titulo, string objetivo,

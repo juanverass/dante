@@ -19,7 +19,8 @@ public sealed class FilaDeExecucoesAppService(
     IReservaDeWorktreeRepository reservas,
     IDelegacaoRepository delegacoes,
     IPlanoDaCoordenacaoRepository planos,
-    ConfinamentoDeEscrita? confinamento = null) : IFilaDeExecucoesAppService
+    ConfinamentoDeEscrita? confinamento = null,
+    Dante.Application.Demandas.IDemandaRepository? demandas = null) : IFilaDeExecucoesAppService
 {
     // Capacidade de escrita do Worker (AD-79); sem composição, a padrão (só o sandbox da própria CLI).
     private readonly ConfinamentoDeEscrita confinamento = confinamento ?? ConfinamentoDeEscrita.Padrao;
@@ -196,7 +197,7 @@ public sealed class FilaDeExecucoesAppService(
             }
             await TransicaoAsync(execucao, etapa, etapaAntes, agora, token);
             if (execucao.Estado != execucaoAntes) await TransicaoAsync(execucao, null, execucaoAntes, agora, token);
-            await LiberarWorktreesAsync(execucao, agora, token);
+            await LiberarWorktreesAsync(execucao, agora, token, resultado.Demanda);
             await unidade.SalvarAlteracoesAsync(token);
             estadoFinal = etapa.Estado;
         }, EstadoDoTrabalho.Concluido, cancellationToken: cancellationToken);
@@ -397,11 +398,15 @@ public sealed class FilaDeExecucoesAppService(
     // Execução que acabou de ficar terminal libera as próprias worktrees na mesma transação (#307, AD-71) e leva o ciclo
     // das delegações junto (#309): a delegação da subordinada termina e a origem pode ser retomada; uma origem encerrada
     // pede o cancelamento das subordinadas abertas. Uma Coordenada (#310) fecha o plano em espera e as etapas abertas.
-    private async Task LiberarWorktreesAsync(Execucao execucao, DateTimeOffset agora, CancellationToken cancellationToken)
+    // A demanda da tentativa (#406, AD-108) acompanha o fim, com a entrega do agente quando a etapa concluiu com ela.
+    private async Task LiberarWorktreesAsync(Execucao execucao, DateTimeOffset agora, CancellationToken cancellationToken,
+        Dante.Application.Demandas.EntregaDaDemandaDto? entrega = null)
     {
         await LiberacaoDeWorktrees.LiberarSeEncerradaAsync(reservas, eventos, execucao, agora, cancellationToken);
         await EncerramentoDaCoordenacao.AoEncerrarAsync(planos, etapas, eventos, execucao, agora, cancellationToken);
         await CicloDaDelegacao.AoEncerrarAsync(Ciclo, execucao, agora, cancellationToken);
+        await Dante.Application.Demandas.EncerramentoDaDemanda.AoEncerrarAsync(demandas, eventos, execucao, entrega, agora,
+            cancellationToken);
     }
 
     private CicloDaDelegacao.Servicos Ciclo => new(delegacoes, execucoes, etapas, eventos, fila);
@@ -436,7 +441,7 @@ public sealed class FilaDeExecucoesAppService(
 
     private static AlvoDoTrabalhoDto Alvo(Execucao execucao, EtapaDaExecucao etapa) => new(execucao.Id, execucao.Numero,
         execucao.Codigo, execucao.Tipo, execucao.Estado, execucao.Canal, execucao.IdDoUsuarioNoCanal, etapa.Id,
-        etapa.Numero, etapa.Estado, etapa.Escrita, etapa.PoliticaDeRetomada, etapa.Tentativa);
+        etapa.Numero, etapa.Estado, etapa.Escrita, etapa.PoliticaDeRetomada, etapa.Tentativa, execucao.IdDemanda);
 
     private static string? Origem(string? dados)
     {

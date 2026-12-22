@@ -20,6 +20,8 @@ public interface IDemandasAppService
     Task<DemandaDto> MarcarProntaAsync(ProprietarioDaExecucao dono, string codigo, CancellationToken cancellationToken = default);
     Task<DemandaDto> VoltarParaRascunhoAsync(ProprietarioDaExecucao dono, string codigo,
         CancellationToken cancellationToken = default);
+    // Em execução (#406, AD-108): antes, o pedido de cancelamento da tentativa aberta, com autor e motivo; quem tem a posse
+    // encerra a sessão. Sem a fila de execuções composta, recusa sem mudar nada.
     Task<DemandaDto> CancelarAsync(ProprietarioDaExecucao dono, string codigo, string? motivo,
         CancellationToken cancellationToken = default);
     // Recusa dependência de outro dono, de projeto arquivado, cancelada, repetida ou que feche um ciclo.

@@ -8,13 +8,20 @@ namespace Dante.Application.Demandas;
 // Cadastro de demandas (AD-103) sobre o banco da orquestração (AD-66): cada operação é uma transação. O domínio confere
 // estados e dependências; o banco repete as regras (transições, dono, projeto ativo, ciclo e chave de deduplicação única
 // por projeto), então uma gravação concorrente que escape da conferência daqui é recusada lá.
+// Cancelar uma demanda em execução (#406, AD-108) pede antes o cancelamento da tentativa em curso pelo controle das
+// execuções (#305): o pedido grava autor e motivo, e quem tem a posse encerra a sessão e grava Cancelada.
 public sealed class DemandasAppService(
     IProjetoOperacionalRepository projetos,
     IDemandaRepository demandas,
     IDependenciaDeDemandaRepository dependencias,
     IUnitOfWorkDaOrquestracao unidade,
-    TimeProvider? relogio = null) : IDemandasAppService
+    TimeProvider? relogio = null,
+    IExecucaoRepository? execucoes = null,
+    IControleDeExecucoesAppService? controle = null) : IDemandasAppService
 {
+    // Passadas de leitura e gravação do cancelamento quando a tentativa da demanda mudou a mesma demanda ao mesmo tempo.
+    private const int PassadasDoCancelamento = 5;
+
     private readonly TimeProvider relogio = relogio ?? TimeProvider.System;
 
     public async Task<CriacaoDeDemandaDto> CriarAsync(ProprietarioDaExecucao dono, NovaDemandaDto nova,
@@ -57,14 +64,13 @@ public sealed class DemandasAppService(
                 novas.Add(aresta);
             }
         }
-        await demandas.AdicionarAsync(demanda, cancellationToken);
-        foreach (var aresta in novas) await dependencias.AdicionarAsync(aresta, cancellationToken);
         try
         {
-            await SalvarOuDescartarAsync(unidade, () =>
+            await AlterarEGravarAsync(unidade, async () =>
             {
-                foreach (var aresta in novas) dependencias.Descartar(aresta);
-                demandas.Descartar(demanda);
+                await demandas.AdicionarAsync(demanda, cancellationToken);
+                foreach (var aresta in novas) await dependencias.AdicionarAsync(aresta, cancellationToken);
+                return demanda;
             }, cancellationToken);
         }
         catch (ConflitoDeConcorrenciaException)
@@ -115,11 +121,81 @@ public sealed class DemandasAppService(
         CancellationToken cancellationToken = default) =>
         AlterarAsync(dono, codigo, (demanda, _, quando) => demanda.VoltarParaRascunho(quando), cancellationToken);
 
-    public Task<DemandaDto> CancelarAsync(ProprietarioDaExecucao dono, string codigo, string? motivo,
+    // A entrada é conferida antes de qualquer efeito (credencial, tamanho do motivo): recusada, nada muda na execução, na
+    // sessão ou na demanda. Cada passada lê a demanda e decide sobre essa revisão: em execução, a tentativa aberta dela
+    // recebe o pedido de cancelamento (autor e motivo) antes de a demanda mudar; a gravação só vale se a revisão lida ainda
+    // for a do banco. Num conflito (a tentativa terminou, outra começou ou substituiu a anterior ao mesmo tempo), tudo é
+    // descartado, a demanda é relida e a decisão, refeita, inclusive o pedido para uma tentativa nova.
+    public async Task<DemandaDto> CancelarAsync(ProprietarioDaExecucao dono, string codigo, string? motivo,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(dono);
         SemSegredo("no motivo", motivo);
-        return AlterarAsync(dono, codigo, (demanda, _, quando) => demanda.Cancelar(motivo, quando), cancellationToken);
+        // Substituto solto de fora vira o caractere de substituição antes de tudo: o motivo vai à demanda e ao pedido de
+        // cancelamento, e nenhum dos dois pode chegar inválido ao banco.
+        var motivoValido = Dominio(() => Demanda.MotivoDoCancelamento(motivo is null ? null : TextoUnicode.Valido(motivo)));
+        var pedidas = new HashSet<Guid>();
+        for (var passada = 1; ; passada++)
+        {
+            var demanda = await CancelavelAsync(dono, codigo, cancellationToken);
+            // Sem posse, o pedido cancela a tentativa na hora e o encerramento leva a demanda junto (AguardandoPessoa), noutra
+            // gravação deste escopo que relê a demanda: a revisão lida antes do pedido deixa de valer. A decisão é sempre
+            // tomada sobre a revisão relida depois do último pedido novo.
+            for (var pedido = 1; demanda.Estado == EstadoDaDemanda.EmExecucao &&
+                                 await EncerrarTentativaAsync(dono, demanda, motivoValido, pedidas, cancellationToken); pedido++)
+            {
+                if (pedido >= PassadasDoCancelamento)
+                    throw new InvalidOperationException(
+                        $"A demanda {demanda.Codigo} recebeu tentativas novas durante o cancelamento; tente de novo.");
+                demanda = await CancelavelAsync(dono, codigo, cancellationToken);
+            }
+            var lida = demanda;
+            try
+            {
+                await AlterarEGravarAsync(unidade, () =>
+                {
+                    Dominio(() => lida.Cancelar(motivoValido, relogio.GetUtcNow()));
+                    demandas.Atualizar(lida);
+                }, cancellationToken);
+                return await DtoAsync(lida, cancellationToken);
+            }
+            catch (ConflitoDeConcorrenciaException) when (passada < PassadasDoCancelamento)
+            {
+                // A revisão lida já não é a do banco: relê e decide de novo.
+            }
+        }
+    }
+
+    private async Task<Demanda> CancelavelAsync(ProprietarioDaExecucao dono, string codigo, CancellationToken cancellationToken)
+    {
+        var demanda = await DoDonoAsync(dono, codigo, cancellationToken)
+            ?? throw new InvalidOperationException($"A demanda {codigo?.Trim()} não existe.");
+        demanda.ConferirCancelavel();
+        return demanda;
+    }
+
+    // A tentativa aberta da revisão lida recebe o pedido de cancelamento (autor e motivo). Sem o controle das execuções, nada
+    // é cancelado: a demanda nunca fica cancelada com uma sessão ainda rodando. Uma tentativa já pedida nesta operação não é
+    // pedida de novo. Devolve se algum pedido novo foi feito, caso em que a demanda precisa ser relida.
+    private async Task<bool> EncerrarTentativaAsync(ProprietarioDaExecucao dono, Demanda demanda, string? motivo,
+        ISet<Guid> pedidas, CancellationToken cancellationToken)
+    {
+        if (execucoes is null || controle is null)
+            throw new InvalidOperationException(
+                $"A demanda {demanda.Codigo} está em execução e a fila de execuções não está disponível; nada foi cancelado.");
+        var abertas = (await execucoes.ListarDaDemandaAsync(demanda.Id, cancellationToken)).Where(e => !e.Terminal);
+        var novo = false;
+        foreach (var aberta in abertas)
+        {
+            if (pedidas.Contains(aberta.Id)) continue;
+            var pedido = await controle.SolicitarCancelamentoAsync(dono, aberta.Codigo, motivo, cancellationToken);
+            if (pedido.Resultado == ResultadoDoCancelamento.NaoEncontrada)
+                throw new InvalidOperationException(
+                    $"A execução {aberta.Codigo} da demanda {demanda.Codigo} não pôde ser cancelada.");
+            pedidas.Add(aberta.Id);
+            novo = true;
+        }
+        return novo;
     }
 
     public async Task<DemandaDto> AdicionarDependenciaAsync(ProprietarioDaExecucao dono, string codigo,
@@ -133,11 +209,14 @@ public sealed class DemandasAppService(
             ?? throw new InvalidOperationException($"A demanda {codigoDaDependencia?.Trim()} não existe.");
         var projetosEnvolvidos = await ProjetosAsync([demanda, dependencia], cancellationToken);
         var arestas = await dependencias.ListarDoDonoAsync(demanda.CanalDoDono, demanda.IdDoDono, cancellationToken);
-        var aresta = DependenciaDeDemanda.Criar(demanda, projetosEnvolvidos[demanda.IdProjeto], dependencia,
-            projetosEnvolvidos[dependencia.IdProjeto], arestas.Select(item => (item.IdDemanda, item.IdDependeDe)),
-            relogio.GetUtcNow());
-        await dependencias.AdicionarAsync(aresta, cancellationToken);
-        await SalvarOuDescartarAsync(unidade, () => dependencias.Descartar(aresta), cancellationToken);
+        await AlterarEGravarAsync(unidade, async () =>
+        {
+            var aresta = DependenciaDeDemanda.Criar(demanda, projetosEnvolvidos[demanda.IdProjeto], dependencia,
+                projetosEnvolvidos[dependencia.IdProjeto], arestas.Select(item => (item.IdDemanda, item.IdDependeDe)),
+                relogio.GetUtcNow());
+            await dependencias.AdicionarAsync(aresta, cancellationToken);
+            return aresta;
+        }, cancellationToken);
         return await DtoAsync(demanda, cancellationToken);
     }
 
@@ -149,9 +228,11 @@ public sealed class DemandasAppService(
             ?? throw new InvalidOperationException($"A demanda {codigo?.Trim()} não existe.");
         var projeto = await projetos.ObterPorIdAsync(demanda.IdProjeto, cancellationToken)
             ?? throw new InvalidOperationException($"O projeto da demanda {demanda.Codigo} não pôde ser conferido.");
-        Dominio(() => alteracao(demanda, projeto, relogio.GetUtcNow()));
-        demandas.Atualizar(demanda);
-        await SalvarOuDescartarAsync(unidade, () => demandas.Descartar(demanda), cancellationToken);
+        await AlterarEGravarAsync(unidade, () =>
+        {
+            Dominio(() => alteracao(demanda, projeto, relogio.GetUtcNow()));
+            demandas.Atualizar(demanda);
+        }, cancellationToken);
         return await DtoAsync(demanda, cancellationToken);
     }
 

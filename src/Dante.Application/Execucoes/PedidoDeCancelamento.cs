@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dante.Application.Comum;
 using Dante.Application.SegurancaDoBrain;
 
 namespace Dante.Application.Execucoes;
@@ -15,7 +16,8 @@ internal static class PedidoDeCancelamento
         if (string.IsNullOrWhiteSpace(motivo)) return null;
         var redigido = ProtecaoDeSegredos.Redigir(motivo)!;
         var linha = string.Join(' ', redigido.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        return linha.Length > TamanhoMaximoDoMotivo ? linha[..TamanhoMaximoDoMotivo] : linha;
+        // Unicode válido antes e depois do corte: nem substituto solto de entrada nem par partido chegam ao banco.
+        return TextoUnicode.Cortar(TextoUnicode.Valido(linha), TamanhoMaximoDoMotivo);
     }
 
     public static string Dados(ProprietarioDaExecucao autor, string? motivoSeguro) =>

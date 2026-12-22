@@ -300,6 +300,8 @@ public sealed class EventosAoVivoTests
         public Task<Execucao?> TravarComAncestraisAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<Execucao>> ListarDoProprietarioAsync(IReadOnlyCollection<IdentidadeDeCanal> identidades,
             int limiteDeEncerradas, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<Execucao>> ListarDaDemandaAsync(Guid idDemanda, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
         public Task AdicionarAsync(Execucao entidade, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public void Atualizar(Execucao entidade) => throw new NotSupportedException();
         public void Remover(Execucao entidade) => throw new NotSupportedException();

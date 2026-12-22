@@ -138,6 +138,8 @@ internal sealed class DemandasEmMemoria(DemandasEmMemoria.Loja loja)
                 .Where(aresta => aresta.IdDemanda == idDemanda).ToArray());
     }
 
+    public void DescartarAlteracoesPendentes() => pendentes.Clear();
+
     public Task SalvarAlteracoesAsync(CancellationToken cancellationToken = default)
     {
         if (loja.Sincronizacao is { } barreira && pendentes.OfType<Demanda>().Any())
