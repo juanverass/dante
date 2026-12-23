@@ -105,9 +105,12 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         // Só a leitura isolada roda sem repositório (#401): nas demais, o General Mode continua recusado.
         if (request.IsGeneral && !isolada) throw new AgentProcessStartException("O General Mode não roda no sandbox de repositório.");
         var ferramentas = pedido.Ferramentas ?? [];
-        // Ferramentas do D.A.N.T.E. só entram pela leitura isolada (#401, AD-105); a escrita e a revisão seguem sem elas.
-        if (ferramentas.Count > 0 && !isolada)
-            throw new AgentProcessStartException("Ferramentas do D.A.N.T.E. no sandbox só na leitura isolada; sessão recusada.");
+        // Ferramentas do D.A.N.T.E. só entram na leitura isolada (#401, AD-105) e na revisão (Leitura, #518, AD-173), que aceita
+        // uma só, a que registra o veredito; nunca na escrita.
+        if (ferramentas.Count > 0 && !isolada &&
+            (pedido.Modo != ModoDoSandbox.Leitura || ferramentas is not [{ Nome: PedidoDeSandboxDeSo.FerramentaDaRevisao }]))
+            throw new AgentProcessStartException("Ferramentas do D.A.N.T.E. no sandbox só na leitura isolada ou, na revisão, o " +
+                $"{PedidoDeSandboxDeSo.FerramentaDaRevisao} sozinho; sessão recusada.");
         if (ferramentas.Any(canal => canal is null || canal.Servidor is null || string.IsNullOrWhiteSpace(canal.Nome)) ||
             ferramentas.Select(canal => canal.Nome).Distinct(StringComparer.Ordinal).Count() != ferramentas.Count)
             throw new AgentProcessStartException("Canais de ferramenta do sandbox inválidos ou repetidos; sessão recusada.");

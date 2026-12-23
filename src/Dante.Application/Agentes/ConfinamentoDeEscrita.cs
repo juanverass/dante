@@ -16,8 +16,9 @@ public enum OrigemDoConfinamento { SandboxDaCli, SandboxDeSo }
 // os providers que o host autorizou nele. A montagem da tarefa, o cadastro e a resolução do roteiro, o executor, o
 // SessionRegistry e o driver conferem a mesma instância; o driver e o lançador ainda conferem o sandbox efetivo antes
 // de qualquer processo, e a falta de qualquer peça recusa (fail-closed).
-// Revisão confinada é outra capacidade: só o sandbox somente leitura da própria CLI (Codex) a atende, porque a revisão
-// precisa do dante_coordenacao, que roda fora de qualquer sandbox de SO (AD-78). Ela nunca recebe escrita.
+// Revisão confinada é outra capacidade, com autorização própria (#518, AD-173): o Codex a atende pelo sandbox somente leitura da
+// própria CLI; outro provider, só pelo sandbox de SO em modo de leitura, com o dante_coordenacao pela ponte da AD-105, quando o
+// host o autoriza na revisão. Autorizar a escrita não autoriza a revisão, nem o contrário. Ela nunca recebe escrita.
 public sealed class ConfinamentoDeEscrita
 {
     public const string RecusaDoClaude =
@@ -25,15 +26,17 @@ public sealed class ConfinamentoDeEscrita
         "host para o provider (AD-79). Use um agente com confinamento de escrita comprovado, ou uma tarefa de leitura.";
 
     public const string RecusaDaRevisao =
-        "a revisão de um roteiro roda numa sessão com sandbox somente leitura da própria CLI, hoje só a do Codex; " +
-        "use um agente Codex.";
+        "a revisão de um roteiro exige uma sessão confinada somente leitura: a da própria CLI do Codex, ou o sandbox de SO com " +
+        "a revisão autorizada pelo host para o provider (SandboxDeSo:RevisaoAutorizada). Neste Worker, use um agente Codex.";
 
     private readonly HashSet<AgentKind> autorizadosNoSandboxDeSo;
+    private readonly HashSet<AgentKind> autorizadosNaRevisao;
 
     // Nenhum provider autorizado no sandbox de SO: só o sandbox da própria CLI. É o que vale sem composição opt-in.
     public static ConfinamentoDeEscrita Padrao { get; } = new([]);
 
-    public ConfinamentoDeEscrita(IEnumerable<AgentKind> autorizadosNoSandboxDeSo)
+    public ConfinamentoDeEscrita(IEnumerable<AgentKind> autorizadosNoSandboxDeSo,
+        IEnumerable<AgentKind>? autorizadosNaRevisao = null)
     {
         ArgumentNullException.ThrowIfNull(autorizadosNoSandboxDeSo);
         var autorizados = autorizadosNoSandboxDeSo.ToArray();
@@ -44,6 +47,13 @@ public sealed class ConfinamentoDeEscrita
             throw new ArgumentException("O Codex confina a escrita pela própria CLI (AD-71); não há escrita Codex pelo " +
                 "sandbox de SO.", nameof(autorizadosNoSandboxDeSo));
         this.autorizadosNoSandboxDeSo = [.. autorizados];
+        var revisores = (autorizadosNaRevisao ?? []).ToArray();
+        if (revisores.Any(driver => !Enum.IsDefined(driver)))
+            throw new ArgumentException("Provider desconhecido na autorização de revisão.", nameof(autorizadosNaRevisao));
+        if (revisores.Contains(AgentKind.Codex))
+            throw new ArgumentException("O Codex confina a revisão pela própria CLI (AD-69); não há revisão Codex pelo sandbox " +
+                "de SO.", nameof(autorizadosNaRevisao));
+        this.autorizadosNaRevisao = [.. revisores];
     }
 
     public IReadOnlyCollection<AgentKind> AutorizadosNoSandboxDeSo => autorizadosNoSandboxDeSo;
@@ -61,5 +71,12 @@ public sealed class ConfinamentoDeEscrita
         _ => $"O driver {driver} não tem confinamento de escrita comprovado neste Worker."
     };
 
-    public static string? RecusaDaRevisaoConfinada(AgentKind driver) => driver == AgentKind.Codex ? null : RecusaDaRevisao;
+    public IReadOnlyCollection<AgentKind> AutorizadosNaRevisao => autorizadosNaRevisao;
+
+    public OrigemDoConfinamento? OrigemDaRevisao(AgentKind driver) =>
+        driver == AgentKind.Codex ? OrigemDoConfinamento.SandboxDaCli
+        : autorizadosNaRevisao.Contains(driver) ? OrigemDoConfinamento.SandboxDeSo
+        : null;
+
+    public string? RecusaDaRevisaoConfinada(AgentKind driver) => OrigemDaRevisao(driver) is null ? RecusaDaRevisao : null;
 }

@@ -185,7 +185,9 @@ public sealed class ExecutorDeRoteirosDaFila(
         // Sob autorização com prazo não há limite, mas a sessão conta: se a operação a substituir no meio, o limite já a enxerga.
         using var doProjeto = daEsteira is null ? null : sessoesPorProjeto.Ocupar(daEsteira.Alias!, daEsteira.Sessoes ?? int.MaxValue);
         using var vaga = contas is null ? null : await contas.OcuparAsync(versao.Configuracao.Driver,
-            passo.Passo != TipoDePassoDoRoteiro.Revisar,
+            // Credencial conferida e reservada em toda sessão pelo sandbox de SO, também a da revisão (#518, AD-173).
+            passo.Passo != TipoDePassoDoRoteiro.Revisar ||
+                confinamento.OrigemDaRevisao(versao.Configuracao.Driver) == OrigemDoConfinamento.SandboxDeSo,
             conferirCota: roteiro.Continuidade is null || passo.Passo == TipoDePassoDoRoteiro.Revisar, cancellationToken);
         // Continuidade por cota (#344): na fronteira do passo de escrita, antes de qualquer worktree ou processo, a cota
         // dos implementadores é lida e a decisão gravada sob posse. Se o passo não segue com este papel (troca, pausa ou
@@ -572,7 +574,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                 DateTimeOffset.UtcNow + RoteirosAppService.EsperaDaValidacao(tentativas + 1));
     }
 
-    // Revisar: diff e hash da worktree, sessão Codex somente leitura com o dante_coordenacao no escopo, veredito.
+    // Revisar: diff e hash da worktree, sessão confinada somente leitura com o dante_coordenacao no escopo, veredito.
     private async Task RevisarAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, RoteiroDaExecucaoDto roteiro,
         PassoExecutadoDto passo, ParticipanteDaExecucaoDto participante, VersaoDoAgenteDto versao, string objetivo,
         CancellationToken cancellationToken)

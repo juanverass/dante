@@ -314,7 +314,7 @@ public sealed class PlanoDaEsteiraAppService(
         }
     }
 
-    private static (GateDaEsteiraDto Gate, string? Papel) Revisao(ResolucaoDeGrupoDto resolucao, string? revisar,
+    private (GateDaEsteiraDto Gate, string? Papel) Revisao(ResolucaoDeGrupoDto resolucao, string? revisar,
         IReadOnlyList<string> implementadores, IReadOnlyList<AgenteDoPlanoDto> lista)
     {
         const GateDaEsteira gate = GateDaEsteira.RevisorIndependente;
@@ -325,7 +325,7 @@ public sealed class PlanoDaEsteiraAppService(
         if (revisor.Escreve || implementadores.Contains(revisar) || escritores.Contains(revisor.Handle))
             return (new(gate, SituacaoDoGateDaEsteira.Bloqueado,
                 $"O revisor {revisar} ({revisor.Handle}) não é independente de quem implementa."), null);
-        if (ConfinamentoDeEscrita.RecusaDaRevisaoConfinada(revisor.Driver) is { } recusa)
+        if (confinamento.RecusaDaRevisaoConfinada(revisor.Driver) is { } recusa)
             return (new(gate, SituacaoDoGateDaEsteira.Bloqueado, $"{revisar} ({revisor.Handle}): {recusa}"), null);
         var descricao = $"{revisar} ({revisor.Handle}, {revisor.Driver}, revisão confinada somente leitura): {revisor.Cota!.Motivo}";
         return revisor.Cota.Situacao switch
