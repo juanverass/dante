@@ -20,7 +20,8 @@ public sealed class MutacoesDeCodigoAppService(
     IProvedorDeCodigo provedor,
     IInspecaoDePublicacao inspecao,
     IMutacoesDeCodigo mutacoes,
-    IDisparosDeCi? disparos = null) : IMutacoesDeCodigoAppService
+    IDisparosDeCi? disparos = null,
+    IEventoDeOrquestracaoRepository? eventos = null) : IMutacoesDeCodigoAppService
 {
     // O que cada ação faz no provedor, fixo no payload: mudar o alcance de uma ação é mudar o hash.
     public static IReadOnlyList<string> Capacidades(DefinicaoDeAcao acao) => acao.Nome switch
@@ -108,7 +109,7 @@ public sealed class MutacoesDeCodigoAppService(
     {
         var execucao = await ExecucaoDoDonoAsync(dono, idExecucao, cancellationToken);
         var nome = CodigoValidator.ExigirBranchDoDante(branch);
-        var (repositorio, parametros) = await FatosDaAtualizacaoAsync(alias, issue, pullRequest, nome, execucao, cancellationToken);
+        var (repositorio, parametros, _) = await FatosDaAtualizacaoAsync(alias, issue, pullRequest, nome, execucao, cancellationToken);
         return await PedirAsync(dono, execucao, CatalogoDeAcoes.AtualizarBranch, repositorio, parametros, cancellationToken);
     }
 
@@ -136,15 +137,21 @@ public sealed class MutacoesDeCodigoAppService(
 
         // O repositório confirmado na remontagem é o do comando: as duas leituras são sobre o mesmo objeto.
         RepositorioDeCodigo? confirmado = null;
+        IReadOnlyDictionary<string, MergeAutorizadoDto>? merges = null;
         var execucao = new ExecucaoDaAcaoProtegida(acao,
             async (gravada, token) =>
             {
-                var (payload, repositorio) = await RemontarAsync(gravada, acao, token);
-                confirmado = repositorio;
+                var (payload, repositorio, provados) = await RemontarAsync(gravada, acao, token);
+                (confirmado, merges) = (repositorio, provados);
                 return payload;
             },
             async (gravada, token) => Desfecho(await mutacoes.ExecutarAsync(
-                ComandosDaAprovacao.Montar(gravada, confirmado!), token)));
+                ComandosDaAprovacao.Montar(gravada, confirmado!) switch
+                {
+                    // Os merges provados na remontagem vão à inspeção do adapter, imediatamente antes do push.
+                    AtualizacaoDeBranch atualizacao when merges is not null => atualizacao with { Merges = merges },
+                    var comando => comando
+                }, token)));
         return await gateway.ExecutarAsync(aprovacao.Id, execucao, cancellationToken);
     }
 
@@ -393,8 +400,13 @@ public sealed class MutacoesDeCodigoAppService(
     // pedida, aberta. O head esperado não é lido no GitHub, é o do ledger: o commit da publicação executada nesta execução,
     // seguido pelos avanços executados depois dela. Se a PR ou a branch remota estão em outro commit, alguém mais escreveu
     // nela: nada é pedido, e a decisão é do dono. A branch local precisa avançar a partir desse head, sobre a mesma base.
-    private async Task<(RepositorioDeCodigo, string)> FatosDaAtualizacaoAsync(string alias, int issue, int pullRequest,
-        string branch, Execucao execucao, CancellationToken cancellationToken)
+    //
+    // O commit que avança é a entrega do artefato revisado sobre o head, ou um merge da branch principal que os eventos da
+    // atualização da PR provam (#423, AD-134): gravado pelo D.A.N.T.E. sobre este head, com a principal registrada como segundo
+    // pai e o conteúdo validado (e revisado, se houve conflito). Os merges provados antes, já publicados, também passam pela
+    // inspeção, pelos mesmos pais.
+    private async Task<(RepositorioDeCodigo, string, IReadOnlyDictionary<string, MergeAutorizadoDto>)> FatosDaAtualizacaoAsync(
+        string alias, int issue, int pullRequest, string branch, Execucao execucao, CancellationToken cancellationToken)
     {
         var (repositorio, baseLida) = await RepositorioAsync(alias, cancellationToken);
         await IssueEmTrabalhoAsync(repositorio, issue, cancellationToken);
@@ -440,7 +452,15 @@ public sealed class MutacoesDeCodigoAppService(
         if (remoto != head)
             throw new RemontagemRecusadaComAvisoException(IntervencaoNaPr(pullRequest, branch, remoto, head));
 
-        var inspecionada = await inspecao.InspecionarAtualizacaoAsync(repositorio, branch, baseDoCommit, head, cancellationToken);
+        var provados = eventos is null ? []
+            : Esteira.ProvaDaIntegracao.Provados(Esteira.RegistroDaAtualizacaoDaPr.Ler(
+                await eventos.ListarDaExecucaoAsync(execucao.Id, cancellationToken), pr.Numero));
+        var merges = provados.GroupBy(m => m.Commit)
+            .Where(g => g.Select(m => (m.Head, m.Principal, m.Arvore)).Distinct().Count() == 1)
+            .ToDictionary(g => g.Key, g => new MergeAutorizadoDto(g.First().Head, g.First().Principal, g.First().Arvore),
+                StringComparer.Ordinal);
+        var inspecionada = await inspecao.InspecionarAtualizacaoAsync(repositorio, branch, baseDoCommit, head, merges,
+            cancellationToken);
         if (inspecionada.Violacao is { } violacao)
             throw new InvalidOperationException($"A branch {branch} não pode avançar: {violacao}. Nada foi pedido.");
         if (inspecionada.Base != baseDoCommit || inspecionada.Head != head)
@@ -451,9 +471,10 @@ public sealed class MutacoesDeCodigoAppService(
                              a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
                              PayloadDaAcao.Parametro(a.Payload, "branch") == branch &&
                              PayloadDaAcao.Parametro(a.Payload, "base") == head &&
-                             EntregaDoArtefatoAppService.CommitEntregue(a) == inspecionada.Commit))
+                             EntregaDoArtefatoAppService.CommitEntregue(a) == inspecionada.Commit) &&
+            !(merges.TryGetValue(inspecionada.Commit, out var merge) && merge.PrimeiroPai == head && inspecionada.Commits == 1))
             throw new InvalidOperationException($"O commit {inspecionada.Commit[..12]} da branch {branch} não é a entrega do " +
-                $"artefato revisado sobre {head[..12]}; nada foi pedido.");
+                $"artefato revisado nem um merge da branch principal validado sobre {head[..12]}; nada foi pedido.");
         return (repositorio, Json(new Dictionary<string, string>
         {
             ["arquivos"] = Numero(inspecionada.Arquivos),
@@ -467,7 +488,7 @@ public sealed class MutacoesDeCodigoAppService(
             ["pull_request"] = Numero(pr.Numero),
             ["pull_request_id"] = Numero(pr.IdNoProvedor),
             ["repositorio_id"] = idDoRepositorio
-        }));
+        }), merges);
     }
 
     // Um commit que o D.A.N.T.E. não publicou na branch da PR: nada é pedido nem executado, e a correção volta ao dono.
@@ -479,8 +500,8 @@ public sealed class MutacoesDeCodigoAppService(
 
     // O payload com os fatos de agora. Os parâmetros de intenção (o texto da revisão, o título, a base da publicação, a
     // branch) vêm do pedido gravado; todo o resto é relido. Qualquer diferença muda o hash e a aprovação não executa.
-    private async Task<(PayloadDaAcao, RepositorioDeCodigo)> RemontarAsync(AprovacaoDeAcao aprovacao, DefinicaoDeAcao acao,
-        CancellationToken cancellationToken)
+    private async Task<(PayloadDaAcao, RepositorioDeCodigo, IReadOnlyDictionary<string, MergeAutorizadoDto>?)> RemontarAsync(
+        AprovacaoDeAcao aprovacao, DefinicaoDeAcao acao, CancellationToken cancellationToken)
     {
         var execucao = await execucoes.ObterPorIdAsync(aprovacao.IdExecucao, cancellationToken) ??
             throw new InvalidOperationException("Execução não encontrada.");
@@ -490,6 +511,7 @@ public sealed class MutacoesDeCodigoAppService(
         int Inteiro(string nome) => int.Parse(Parametro(nome), NumberStyles.None, CultureInfo.InvariantCulture);
 
         (RepositorioDeCodigo Repositorio, string Parametros) fatos;
+        IReadOnlyDictionary<string, MergeAutorizadoDto>? merges = null;
         if (ReferenceEquals(acao, CatalogoDeAcoes.ReivindicarIssue))
             fatos = await FatosDoClaimAsync(alias, Inteiro("issue"), execucao.Codigo, cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.PublicarBranch))
@@ -510,13 +532,16 @@ public sealed class MutacoesDeCodigoAppService(
         else if (ReferenceEquals(acao, CatalogoDeAcoes.DispararCi))
             fatos = await FatosDoDisparoAsync(alias, Inteiro("pull_request"), execucao, aprovacao.Id, cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.AtualizarBranch))
-            fatos = await FatosDaAtualizacaoAsync(alias, Inteiro("issue"), Inteiro("pull_request"), Parametro("branch"), execucao,
-                cancellationToken);
+        {
+            var (repositorio, parametros, provados) = await FatosDaAtualizacaoAsync(alias, Inteiro("issue"), Inteiro("pull_request"),
+                Parametro("branch"), execucao, cancellationToken);
+            (fatos, merges) = ((repositorio, parametros), provados);
+        }
         else throw new InvalidOperationException("Ação fora das mutações de código.");
 
         var payload = PayloadDaAcao.Montar(acao, execucao.Id, aprovacao.IdEtapa, fatos.Repositorio.Alias, Capacidades(acao),
             SolicitanteDaAcao.Dono(aprovacao.CanalDoDono, aprovacao.IdDoDono), fatos.Parametros);
-        return (payload, fatos.Repositorio);
+        return (payload, fatos.Repositorio, merges);
     }
 
     // ---- apoio ----

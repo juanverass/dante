@@ -182,6 +182,85 @@ public sealed class ValidacaoNoSandboxTests : IDisposable
         Assert.Contains("CS1001", ruim.Saida);
     }
 
+    // #423 (AD-134): a fonte da validação de uma árvore exata, com o próprio script do preparo e Git real (fora do sandbox, com os
+    // caminhos do sandbox trocados pelos do teste). A PR muda codigo.txt e ignora gerado/; a principal muda o README e rastreia
+    // gerado/tabela.txt. A fonte tem os dois lados e o arquivo rastreado que o .gitignore casaria, com o head publicado como HEAD.
+    [Fact]
+    public async Task FonteDaArvoreTemOsDoisLadosEORastreadoQueOGitignoreCasaria()
+    {
+        var (worktree, head, arvore, _) = await MergeAsync();
+        var fonte = Path.Combine(pasta, "fonte");
+        var script = ValidacaoNoSandbox.PreparoDaArvore.Replace("/repo.git", Path.Combine(worktree.CaminhoDoRepositorio, ".git"))
+            .Replace("/trabalho/fonte", fonte);
+        var processo = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/usr/bin/bash")
+        {
+            ArgumentList = { "-c", script, "preparar", head, arvore }, WorkingDirectory = pasta, RedirectStandardError = true
+        })!;
+        await processo.WaitForExitAsync();
+        Assert.True(processo.ExitCode == 0, await processo.StandardError.ReadToEndAsync());
+        Assert.Equal("da PR\n", File.ReadAllText(Path.Combine(fonte, "codigo.txt")));
+        Assert.Equal("# da principal\n", File.ReadAllText(Path.Combine(fonte, "README.md")));
+        Assert.Equal("rastreado pela principal\n", File.ReadAllText(Path.Combine(fonte, "gerado", "tabela.txt")));
+        Assert.Equal(head, RepositorioGitDeTeste.Git(fonte, "rev-parse", "HEAD"));
+        Assert.Equal(arvore, RepositorioGitDeTeste.Git(fonte, "write-tree"));
+        // Os arquivos são exatamente o index (a árvore), sem nada a mais nem a menos.
+        Assert.Equal("", RepositorioGitDeTeste.Git(fonte, "diff", "--name-only"));
+        Assert.Equal("", RepositorioGitDeTeste.Git(fonte, "ls-files", "--others"));
+    }
+
+    // A mesma fonte no sandbox real: build e testes veem a árvore exata, sem a worktree e sem limpeza de ignorados.
+    [SandboxDeSoFact]
+    public async Task ArvoreDoMergeEhValidadaInteiraNoSandbox()
+    {
+        var (worktree, head, arvore, hash) = await MergeAsync();
+        File.WriteAllText(Path.Combine(pasta, "dante.validacao.json"), new JsonObject
+        {
+            ["versao"] = 1, ["prazoMinutos"] = 1, ["memoriaMiB"] = 512, ["tarefas"] = 64,
+            ["ambiente"] = new JsonObject { ["HEAD_PUBLICADO"] = head },
+            ["etapas"] = new JsonArray(new JsonObject
+            {
+                ["nome"] = "testar", ["comando"] = new JsonArray("/usr/bin/bash", "-c", """
+                    set -eu
+                    test "$(cat codigo.txt)" = "da PR"
+                    test "$(cat README.md)" = "# da principal"
+                    test "$(cat gerado/tabela.txt)" = "rastreado pela principal"
+                    test "$(git rev-parse HEAD)" = "$HEAD_PUBLICADO"
+                    test ! -e /worktree
+                    """)
+            })
+        }.ToJsonString());
+        var validacao = new ValidacaoNoSandbox(new ArquivosDaEsteira(pasta, new RepositoryRegistry(Path.Combine(pasta, "repositories.json"))),
+            gerenciador, Path.Combine(pasta, "e"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        var resultado = await validacao.ValidarArvoreAsync(worktree, head, arvore, hash);
+        Assert.True(resultado.Situacao == SituacaoDaValidacao.Aprovada, $"{resultado.Situacao} {resultado.Etapa} {resultado.Motivo} {resultado.Saida}");
+        Assert.Equal(hash, resultado.HashDoArtefato);
+        Assert.Equal(SituacaoDaValidacao.Indisponivel, (await validacao.ValidarArvoreAsync(worktree, head, "x", hash)).Situacao);
+    }
+
+    // A PR entregue e a principal com outro merge: o merge gravado na worktree, com a árvore e o hash lidos juntos.
+    private async Task<(WorktreePlanejada Worktree, string Head, string Arvore, string Hash)> MergeAsync()
+    {
+        var repo = temp.Criar("dante");
+        gerenciador = new GerenciadorDeWorktreesGit(new OpcoesDeWorktrees { Raiz = temp.RaizDasWorktrees }, new CatalogoFixo(repo));
+        var worktree = await gerenciador.PlanejarAsync(repo, 1, "dev");
+        await gerenciador.CriarOuAdotarAsync(worktree);
+        File.WriteAllText(Path.Combine(worktree.Caminho, "codigo.txt"), "da PR\n");
+        File.WriteAllText(Path.Combine(worktree.Caminho, ".gitignore"), "gerado/\n");
+        var autor = new AutorDoCommit("Dante Bot", "dante@example.com");
+        var head = Assert.IsType<DesfechoDoCommitDto.Commitado>(await gerenciador.CommitarAsync(worktree,
+            new CommitDoArtefatoDto(worktree.ShaBase, await HashAsync(worktree), autor, "entrega"))).Sha;
+        File.WriteAllText(Path.Combine(repo.Caminho, "README.md"), "# da principal\n");
+        Directory.CreateDirectory(Path.Combine(repo.Caminho, "gerado"));
+        File.WriteAllText(Path.Combine(repo.Caminho, "gerado", "tabela.txt"), "rastreado pela principal\n");
+        RepositorioGitDeTeste.Git(repo.Caminho, "add", "-A");
+        RepositorioGitDeTeste.Git(repo.Caminho, "-c", "user.name=p", "-c", "user.email=p@p", "commit", "-q", "-m", "outra PR");
+        var principal = RepositorioGitDeTeste.Git(repo.Caminho, "rev-parse", "HEAD");
+        Assert.IsType<DesfechoDaIntegracaoDto.Integrada>(await gerenciador.IntegrarAsync(worktree,
+            new PedidoDeIntegracaoDto(head, principal, autor, "merge da principal")));
+        var merge = await gerenciador.LerMergeAsync(worktree, head);
+        return (worktree, head, merge.Arvore, merge.Hash);
+    }
+
     private static ConfiguracaoDaValidacao Ler(JsonObject json) =>
         ConfiguracaoDaValidacao.Ler(JsonSerializer.SerializeToUtf8Bytes(json), "/home/dono");
 

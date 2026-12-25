@@ -12,6 +12,10 @@ public interface IAutorizacaoPreviaRepository : IRepository<AutorizacaoPrevia>
     // Relida com a linha travada até o fim da transação, que é obrigatória.
     Task<AutorizacaoPrevia?> ObterParaAtualizarAsync(Guid id, CancellationToken cancellationToken = default);
 
+    // Relida do banco agora, sem rastreio nem a entidade que a unidade já rastreia: a vigência conferida dentro de uma trava,
+    // depois de uma espera, vê uma pausa ou revogação gravada no meio dela.
+    Task<AutorizacaoPrevia?> LerAtualAsync(Guid id, CancellationToken cancellationToken = default);
+
     // Ativa ou pausada; no máximo uma por projeto.
     Task<AutorizacaoPrevia?> ObterEmVigorAsync(string alias, CancellationToken cancellationToken = default);
 

@@ -12,7 +12,11 @@ public sealed record NovaAutorizacaoPreviaDto(string Alias, IReadOnlyList<string
 public sealed record NovaOperacaoDto(string Alias, IReadOnlyList<string> Grupos, IReadOnlyList<string> Acoes, int Demandas, int Sessoes);
 
 public sealed record IssueDaEsteiraDto(int Issue, string? Execucao, EstadoDaExecucao? EstadoDaExecucao,
-    EstadoDaIssueDaEsteira Estado, string? Motivo, int? PullRequest, DateTimeOffset AtualizadaEm);
+    EstadoDaIssueDaEsteira Estado, string? Motivo, int? PullRequest, DateTimeOffset AtualizadaEm)
+{
+    // A PR entregue ficou atrás da branch principal e a atualização dela espera o dono (#423, AD-134): o motivo, redigido.
+    public string? PendenciaDaPr { get; init; }
+}
 
 public sealed record AutorizacaoPreviaDto(Guid Id, string Alias, EstadoDaAutorizacaoPrevia Estado, bool Vigente,
     IReadOnlyList<string> Grupos, IReadOnlyList<string> Acoes, IReadOnlyList<int> Issues, int Paralelismo, int? MaximoDeIssues,

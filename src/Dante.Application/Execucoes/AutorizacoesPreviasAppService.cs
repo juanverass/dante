@@ -17,7 +17,8 @@ public sealed class AutorizacoesPreviasAppService(
     IEventoDaAutorizacaoRepository eventos,
     IFilaDeTrabalho fila,
     IUnitOfWorkDaOrquestracao unidade,
-    TimeProvider? relogio = null) : IAutorizacoesPreviasAppService
+    TimeProvider? relogio = null,
+    IEventoDeOrquestracaoRepository? eventosDaExecucao = null) : IAutorizacoesPreviasAppService
 {
     private const int LimiteDaLista = 20;
     // Uma operação permanente acumula Issues sem fim; a consulta mostra as em curso e estas últimas encerradas.
@@ -304,14 +305,35 @@ public sealed class AutorizacoesPreviasAppService(
 
     private static bool EmCurso(IssueDaEsteira issue) => issue.Estado is EstadoDaIssueDaEsteira.EmAndamento or EstadoDaIssueDaEsteira.AguardandoPessoa;
 
+    // A atualização da PR entregue que parou à espera do dono (#423, AD-134). A Issue entregue não muda de estado (o banco não deixa),
+    // então o aviso é o evento da parada, durável: fica na consulta da esteira até um ciclo novo começar, depois de quantas chamadas
+    // e reinícios forem, e a parada nunca é registrada duas vezes para a mesma situação. Lidas de uma vez, para todas as Issues
+    // entregues da autorização: a pendência é estado ativo, não histórico, e nunca some pelo corte das encerradas.
+    private async Task<IReadOnlyDictionary<Guid, string>> PendenciasDasPrsAsync(IEnumerable<IssueDaEsteira> todas,
+        CancellationToken cancellationToken)
+    {
+        var entregues = todas.Where(i => i is { Estado: EstadoDaIssueDaEsteira.Entregue, PullRequest: not null }).ToArray();
+        if (eventosDaExecucao is null || entregues.Length == 0) return new Dictionary<Guid, string>();
+        var lidos = (await eventosDaExecucao.ConsultarDoTipoAsync(entregues.Select(i => i.IdExecucao).Distinct().ToArray(),
+            TipoDeEventoDeOrquestracao.AtualizacaoDaPr, cancellationToken)).ToLookup(e => e.IdExecucao);
+        var pendencias = new Dictionary<Guid, string>();
+        foreach (var issue in entregues)
+            if (Esteira.RegistroDaAtualizacaoDaPr.Pendencia(Esteira.RegistroDaAtualizacaoDaPr.Ler(lidos[issue.IdExecucao],
+                    issue.PullRequest!.Value)) is { } pendencia)
+                pendencias[issue.Id] = pendencia;
+        return pendencias;
+    }
+
     private async Task<AutorizacaoPreviaDto> DtoAsync(AutorizacaoPrevia a, CancellationToken cancellationToken)
     {
         var assumidas = new List<IssueDaEsteiraDto>();
         var todas = await issues.ListarDaAutorizacaoAsync(a.Id, cancellationToken);
+        var pendencias = await PendenciasDasPrsAsync(todas, cancellationToken);
         if (a.EhPermanente)
         {
+            // As em curso, as encerradas mais recentes e toda entregue cuja PR espera o dono, por mais antiga que seja.
             var encerradas = todas.Where(i => !EmCurso(i)).OrderByDescending(i => i.AtualizadaEm).Take(EncerradasNaConsulta).ToHashSet();
-            todas = todas.Where(i => EmCurso(i) || encerradas.Contains(i)).ToArray();
+            todas = todas.Where(i => EmCurso(i) || encerradas.Contains(i) || pendencias.ContainsKey(i.Id)).ToArray();
         }
         foreach (var issue in todas) assumidas.Add(await ResumoAsync(issue));
         var recebe = new List<IssueDaEsteiraDto>();
@@ -331,7 +353,10 @@ public sealed class AutorizacoesPreviasAppService(
         async Task<IssueDaEsteiraDto> ResumoAsync(IssueDaEsteira issue)
         {
             var execucao = await execucoes.ObterPorIdAsync(issue.IdExecucao, cancellationToken);
-            return new(issue.Issue, execucao?.Codigo, execucao?.Estado, issue.Estado, issue.Motivo, issue.PullRequest, issue.AtualizadaEm);
+            return new(issue.Issue, execucao?.Codigo, execucao?.Estado, issue.Estado, issue.Motivo, issue.PullRequest, issue.AtualizadaEm)
+            {
+                PendenciaDaPr = pendencias.GetValueOrDefault(issue.Id)
+            };
         }
     }
 }

@@ -99,4 +99,45 @@ public sealed class SituacaoDaOperacaoTests
         Assert.Equal(["@first", "Ativa", "1/4", "sem limite", "permanente", situacao], linha.Colunas);
         Assert.Equal(paradas > 0, linha.Destaque);
     }
+    // #423 (AD-134): a PR entregue cuja atualização parou espera você, no projeto e em Execuções, com o motivo da parada; a
+    // entregue sem pendência não aparece.
+    [Fact]
+    public async Task PrEntregueComAtualizacaoParadaEsperaVoceComOMotivo()
+    {
+        var painel = new DadosDoPainel((comando, _) => Task.FromResult(new RespostaDaSupervisao(0, JsonSerializer.SerializeToElement<object>(comando[0] switch
+        {
+            "projetos" => new[] { new { alias = "@first" } },
+            "execucoes" => Array.Empty<object>(),
+            _ => new
+            {
+                habilitada = true,
+                projetos = new[] { new { alias = "@first", motivo = "nenhuma Issue elegível" } },
+                contas = new[] { new { conta = "Claude", sessoesAtivas = 0, sessoesSimultaneas = 3 } },
+                autorizacoes = new[]
+                {
+                    new
+                    {
+                        alias = "@first", estado = "Ativa", paralelismo = 4, maximoDeIssues = (int?)null, validaAte = (string?)null,
+                        issuesAssumidas = new[]
+                        {
+                            new { issue = 403, estado = "Entregue", motivo = (string?)null, execucao = "E3", estadoDaExecucao = "Concluida",
+                                pullRequest = (int?)503, pendenciaDaPr = (string?)"a resolução do conflito exige migration" },
+                            new { issue = 404, estado = "Entregue", motivo = (string?)null, execucao = "E4", estadoDaExecucao = "Concluida",
+                                pullRequest = (int?)504, pendenciaDaPr = (string?)null }
+                        }
+                    }
+                }
+            }
+        }))));
+
+        var (projetos, _) = await painel.LerAsync(SecaoDoPainel.Projetos, CancellationToken.None);
+        Assert.Equal("1 espera você: #403 · nenhuma Issue elegível", Assert.Single(projetos).Colunas[^1]);
+        Assert.True(projetos[0].Destaque);
+
+        var (execucoes, _) = await painel.LerAsync(SecaoDoPainel.Execucoes, CancellationToken.None);
+        var linha = Assert.Single(execucoes);
+        Assert.Equal(["E3", "Concluida", "@first#403", "", "#503",
+            "espera você: atualização da PR: a resolução do conflito exige migration"], linha.Colunas);
+        Assert.True(linha.Destaque);
+    }
 }

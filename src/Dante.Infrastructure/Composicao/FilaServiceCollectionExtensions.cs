@@ -28,5 +28,8 @@ internal static class FilaServiceCollectionExtensions
         services.AddSingleton<IGerenciadorDeWorktrees>(provider => provider.GetRequiredService<GerenciadorDeWorktreesGit>());
         // Entrega do artefato aprovado (#311, PR 3): o mesmo Git fechado faz o commit local.
         services.AddSingleton<ICommitDeWorktree>(provider => provider.GetRequiredService<GerenciadorDeWorktreesGit>());
+        // Integração da branch principal na worktree (#423, AD-134): o mesmo Git fechado. Registrar não executa nada; só a
+        // atualização da PR (AtualizacaoDaPrAppService) a usa, e nenhum host chama esse caso de uso.
+        services.AddSingleton<IIntegracaoDaBranchPrincipal>(provider => provider.GetRequiredService<GerenciadorDeWorktreesGit>());
     }
 }

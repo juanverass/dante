@@ -180,6 +180,10 @@ internal static class WorkerComposition
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<ExecutorDeRoteirosDaFila>(provider,
             (Func<SessionRegistry>)provider.GetRequiredService<SessionRegistry>));
         services.AddSingleton<IExecutorDeEtapa>(provider => provider.GetRequiredService<ExecutorDeRoteirosDaFila>());
+        // Atualização da PR em conflito com a branch principal (#423, AD-134): o Worker conduz o passo com a rodada do implementador
+        // e a revisão nas sessões do roteiro da execução. Registrar não executa nada: nenhum laço chama a atualização.
+        services.AddSingleton(provider => ActivatorUtilities.CreateInstance<AgentesDaAtualizacaoDaPrNoRoteiro>(provider,
+            (Func<SessionRegistry>)provider.GetRequiredService<SessionRegistry>));
         // Delegação rastreada (#309, PR 2): o executor de TipoDeExecucao.Delegada, uma subordinada por trabalho, só
         // leitura. Nada cria delegações em produção até o PR 3 (dante_coordenacao).
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<ExecutorDeDelegacoesDaFila>(provider,

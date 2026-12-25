@@ -53,6 +53,10 @@ internal static class ServicosDeExecucoes
         // Execução contínua (AD-99, #369): escolhe e avança; quem marca o ritmo é o host que a habilitar.
         services.TryAddScoped<Dante.Application.Esteira.IEsteiraAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Esteira.EsteiraAppService>(provider));
+        // Atualização da PR atrasada em relação à branch principal (#423, AD-134): registrada como a esteira, sem host que a chame.
+        // As portas do host (integração, base, validação, agentes, identidade) entram se existirem; sem elas, o passo recusa.
+        services.TryAddScoped<Dante.Application.Esteira.IAtualizacaoDaPrAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Esteira.AtualizacaoDaPrAppService>(provider));
         // Autorizações prévias por projeto (AD-97, #369): propor, confirmar pelo hash, pausar e revogar.
         services.TryAddScoped<Dante.Application.Execucoes.IAutorizacoesPreviasAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.AutorizacoesPreviasAppService>(provider));

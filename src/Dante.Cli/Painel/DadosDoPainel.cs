@@ -49,7 +49,7 @@ public sealed class DadosDoPainel(Func<string[], CancellationToken, Task<Respost
                 continue;
             }
             var issues = Lista(a, "issuesAssumidas").ToArray();
-            var paradas = issues.Where(i => Texto(i, "estado") == "AguardandoPessoa").ToArray();
+            var paradas = issues.Where(EsperaVoce).ToArray();
             linhas.Add(new(alias, [alias, Texto(a, "estado"), $"{issues.Count(i => Texto(i, "estado") == "EmAndamento")}/{Texto(a, "paralelismo")}",
                 Texto(a, "maximoDeIssues") is { Length: > 0 } maximo ? $"{issues.Length}/{maximo}" : "sem limite",
                 Texto(a, "validaAte") is { Length: > 0 } prazo ? Dia(prazo) : "permanente",
@@ -57,6 +57,13 @@ public sealed class DadosDoPainel(Func<string[], CancellationToken, Task<Respost
         }
         return linhas;
     }
+
+    private static bool EsperaVoce(JsonElement issue) => Texto(issue, "estado") == "AguardandoPessoa" || PendenciaDaPr(issue) is not null;
+
+    private static string Motivo(JsonElement issue) =>
+        PendenciaDaPr(issue) is { } pendencia ? $"atualização da PR: {pendencia}" : Texto(issue, "motivo");
+
+    private static string? PendenciaDaPr(JsonElement issue) => Texto(issue, "pendenciaDaPr") is { Length: > 0 } pendencia ? pendencia : null;
 
     // Uma Issue parada não para as outras: a situação do projeto continua à vista. O motivo de cada parada está em Execuções.
     private static string Situacao(IReadOnlyCollection<JsonElement> paradas, string selecao)
@@ -75,18 +82,21 @@ public sealed class DadosDoPainel(Func<string[], CancellationToken, Task<Respost
         {
             var codigo = Texto(e, "codigo");
             var assumida = daEsteira.TryGetValue(codigo, out var par);
-            var parada = assumida && Texto(par.Issue, "estado") == "AguardandoPessoa";
+            var parada = assumida && EsperaVoce(par.Issue);
             linhas.Add(new(codigo, [codigo, Texto(e, "estado"), assumida ? $"{par.Alias}#{Texto(par.Issue, "issue")}" : "",
                 Texto(e, "etapaAtual") is { Length: > 0 } etapa ? $"{etapa}/{Texto(e, "totalDeEtapas")}" : "",
                 assumida && Texto(par.Issue, "pullRequest") is { Length: > 0 } pr ? "#" + pr : "",
-                assumida ? (parada ? "espera você: " : "") + Texto(par.Issue, "motivo") : Texto(e, "espera")], e, parada));
+                assumida ? (parada ? "espera você: " : "") + Motivo(par.Issue) : Texto(e, "espera")], e, parada));
         }
         // Issues da esteira cuja execução já terminou (PR aberta, esperando CI ou você) não aparecem entre as ativas.
-        foreach (var (codigo, par) in daEsteira.Where(p => linhas.All(l => l.Chave != p.Key) && Texto(p.Value.Issue, "estado") is "EmAndamento" or "AguardandoPessoa"))
+        // A PR entregue cuja atualização parou (#423, AD-134) também espera você, com o motivo da parada.
+        foreach (var (codigo, par) in daEsteira.Where(p => linhas.All(l => l.Chave != p.Key) &&
+                     (Texto(p.Value.Issue, "estado") is "EmAndamento" or "AguardandoPessoa" || PendenciaDaPr(p.Value.Issue) is not null)))
         {
-            var parada = Texto(par.Issue, "estado") == "AguardandoPessoa";
+            var parada = EsperaVoce(par.Issue);
             linhas.Add(new(codigo, [codigo, Texto(par.Issue, "estadoDaExecucao"), $"{par.Alias}#{Texto(par.Issue, "issue")}", "",
-                Texto(par.Issue, "pullRequest") is { Length: > 0 } pr ? "#" + pr : "", (parada ? "espera você: " : "") + Texto(par.Issue, "motivo")],
+                Texto(par.Issue, "pullRequest") is { Length: > 0 } pr ? "#" + pr : "",
+                (parada ? "espera você: " : "") + Motivo(par.Issue)],
                 par.Issue, parada));
         }
         return linhas;

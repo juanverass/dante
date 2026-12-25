@@ -64,5 +64,9 @@ public enum TipoDeEventoDeOrquestracao
     // Recuperação pela esteira sob autorização prévia (#450, AD-142); a etapa é a que continua o trabalho. Dados: autorização, rodada,
     // contagem, limite e causa, nunca texto do agente.
     RodadaAdicionalConcedida,
-    EscritaRetomada
+    EscritaRetomada,
+    // Atualização da PR atrasada em relação à branch principal (#423, AD-134): cada passo dela (integração, rodada, revisão,
+    // validação, conclusão, parada). Dados: a fase, PR, head, principal, árvore, commit e hashes, situação, aprovação e motivo
+    // curto do D.A.N.T.E.; nunca texto do agente nem conteúdo. É o registro durável que prova o merge a publicar e conta o limite.
+    AtualizacaoDaPr
 }

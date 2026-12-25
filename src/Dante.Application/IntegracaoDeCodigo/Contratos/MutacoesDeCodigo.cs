@@ -132,6 +132,9 @@ public sealed record PublicacaoDeBranch : ComandoDeMutacaoDeCodigo
     public string BranchDaBase { get; }
     public int Commits { get; }
     public int Arquivos { get; }
+    // Os merges da branch principal que o ledger da execução prova (#423, AD-134), para a inspeção imediatamente antes do push.
+    // Não vão ao payload: são relidos dos eventos na remontagem, e a inspeção só os aceita com os pais registrados.
+    public IReadOnlyDictionary<string, MergeAutorizadoDto> Merges { get; init; } = new Dictionary<string, MergeAutorizadoDto>();
 
     public override IReadOnlyDictionary<string, string> Parametros() => new Dictionary<string, string>
     {
@@ -322,6 +325,9 @@ public sealed record AtualizacaoDeBranch : ComandoDeMutacaoDeCodigo
     public string BranchDaBase { get; }
     public int Commits { get; }
     public int Arquivos { get; }
+    // Os merges da branch principal que o ledger da execução prova (#423, AD-134), para a inspeção imediatamente antes do push.
+    // Não vão ao payload: são relidos dos eventos na remontagem, e a inspeção só os aceita com os pais registrados.
+    public IReadOnlyDictionary<string, MergeAutorizadoDto> Merges { get; init; } = new Dictionary<string, MergeAutorizadoDto>();
 
     public override IReadOnlyDictionary<string, string> Parametros() => new Dictionary<string, string>
     {
@@ -377,4 +383,8 @@ public sealed record InspecaoDePublicacaoDto(string Commit, string Base, int Com
 // O que o D.A.N.T.E. encontrou ao inspecionar localmente o avanço de uma branch já publicada (#416): o commit da branch local,
 // o head esperado (ancestral dele, sobre a base), quantos commits há de head a commit, quantos arquivos de base a commit, e a
 // primeira violação (nula quando pode avançar).
+// Um merge da branch principal na branch da PR que o ledger prova (#423, AD-134): os pais registrados, na ordem, e a árvore Git
+// exata que foi validada (e revisada, no conflito). O commit publicado precisa ter exatamente essa árvore.
+public sealed record MergeAutorizadoDto(string PrimeiroPai, string Principal, string Arvore);
+
 public sealed record InspecaoDeAtualizacaoDto(string Commit, string Base, string Head, int Commits, int Arquivos, string? Violacao);

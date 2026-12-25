@@ -25,4 +25,13 @@ public interface IValidacaoDoArtefato
 
     Task<ResultadoDaValidacaoDto> ValidarAsync(WorktreePlanejada worktree, string hashDoArtefato,
         CancellationToken cancellationToken = default);
+
+    // O artefato como árvore Git exata (#423, AD-134): a fonte é o head publicado com essa árvore por cima, inteira, sem sobrepor
+    // a worktree e sem limpar ignorados (um arquivo rastreado pelo merge que o .gitignore casaria continua). O hash é o do artefato
+    // que a árvore representa, lido junto com ela pelo mesmo Git fechado; quem chama confere depois que a worktree ainda é essa
+    // árvore. Quem não sabe validar uma árvore responde Indisponivel, sem validar outra coisa no lugar.
+    Task<ResultadoDaValidacaoDto> ValidarArvoreAsync(WorktreePlanejada worktree, string head, string arvore, string hashDoArtefato,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new ResultadoDaValidacaoDto(SituacaoDaValidacao.Indisponivel, hashDoArtefato,
+            Motivo: "Esta validação não sabe validar uma árvore Git."));
 }

@@ -54,6 +54,29 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests
                 (await Assert.ThrowsAsync<PostgresException>(() => Executar(banco, sql))).SqlState);
     }
 
+    // #423 (AD-134): a releitura atual da autorização vê a revogação gravada por outro escopo, mesmo com a entidade já rastreada
+    // pela unidade deste (que continua mostrando o estado lido antes).
+    [PostgreSqlFact]
+    public async Task LeituraAtualDaAutorizacaoVeARevogacaoApesarDaEntidadeRastreada()
+    {
+        await using var banco = await FilaAsync();
+        await using var provider = Provider(banco);
+        var id = await AutorizarAsync(provider, acoes: [CatalogoDeAcoes.AtualizarBranch.Nome]);
+        await using var escopo = provider.CreateAsyncScope();
+        var repositorio = escopo.ServiceProvider.GetRequiredService<IAutorizacaoPreviaRepository>();
+        var rastreada = (await repositorio.ObterPorIdAsync(id))!;
+        Assert.Equal(EstadoDaAutorizacaoPrevia.Ativa, rastreada.Estado);
+
+        await MudarAsync(provider, id, a => a.Revogar(Canal, Dono, "o dono revogou", Agora));
+
+        Assert.Equal(EstadoDaAutorizacaoPrevia.Ativa, (await repositorio.ObterPorIdAsync(id))!.Estado);
+        var atual = (await repositorio.LerAtualAsync(id))!;
+        Assert.NotSame(rastreada, atual);
+        Assert.Equal(EstadoDaAutorizacaoPrevia.Revogada, atual.Estado);
+        Assert.False(atual.Cobre(CatalogoDeAcoes.AtualizarBranch.Nome, atual.Alias, Agora));
+        Assert.Null(await repositorio.LerAtualAsync(Guid.NewGuid()));
+    }
+
     [PostgreSqlTheory]
     [InlineData("pausar")]
     [InlineData("revogar")]

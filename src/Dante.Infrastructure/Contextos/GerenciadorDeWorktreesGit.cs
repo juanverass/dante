@@ -598,7 +598,13 @@ public sealed partial class GerenciadorDeWorktreesGit(
     // executável, link) e os não rastreados não ignorados. Submódulo fica como na base. O index e os arquivos da worktree
     // não mudam; ficam só blobs (de bytes da própria worktree) e uma árvore soltos no banco de objetos. Nulo se algo não
     // puder ser lido ou montado; WorktreeInvalidaException se a leitura for recusada (antes de qualquer blob gravado).
-    private async Task<Retrato?> RetratarAsync(Ancora ancora, string baseDoCommit, CancellationToken cancellationToken)
+    //
+    // arvoreDosRastreados (a integração da principal, #423): os caminhos rastreados dessa árvore também entram, lidos como os da
+    // base, mesmo que as regras de ignore da base os excluam. Na resolução de um conflito, o index privado é a base (o head
+    // publicado), mas o merge já rastreia o que a principal trouxe: sem isso, um arquivo novo dela que o .gitignore da PR ignora
+    // sumiria do hash e do commit. Submódulo novo nessa árvore não tem como ser retratado: nulo.
+    private async Task<Retrato?> RetratarAsync(Ancora ancora, string baseDoCommit, CancellationToken cancellationToken,
+        string? arvoreDosRastreados = null)
     {
         var privado = Directory.CreateTempSubdirectory("dante-entrega-");
         try
@@ -618,6 +624,7 @@ public sealed partial class GerenciadorDeWorktreesGit(
             // Primeira fase: tudo lido e validado, nada gravado. Remoções vão direto; o resto espera a segunda fase.
             var entradas = new StringBuilder();
             var aGravar = new List<(string Modo, byte[] Bytes, string Caminho)>();
+            var vistos = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in rastreados.Saida.Split('\0', StringSplitOptions.RemoveEmptyEntries))
             {
                 // "<modo> <tipo> <oid>\t<caminho>"
@@ -625,6 +632,7 @@ public sealed partial class GerenciadorDeWorktreesGit(
                 var campos = tab < 0 ? [] : item[..tab].Split(' ');
                 if (campos.Length != 3 || !Sha1().IsMatch(campos[2])) return null;
                 var caminho = item[(tab + 1)..];
+                vistos.Add(caminho);
                 if (campos[0] == "160000") continue;
                 if (campos[0] is not ("100644" or "100755" or "120000")) return null;
                 if (leitura.Ler(caminho) is not { } atual)
@@ -635,8 +643,26 @@ public sealed partial class GerenciadorDeWorktreesGit(
                 if (atual.Modo == campos[0] && OidDoBlob(atual.Bytes) == campos[2]) continue;
                 aGravar.Add((atual.Modo, atual.Bytes, caminho));
             }
+            if (arvoreDosRastreados is not null)
+            {
+                var doMerge = await GitDaEntregaAsync(ancora, null, null, cancellationToken, "ls-tree", "-r", "-z",
+                    "--full-tree", arvoreDosRastreados);
+                if (doMerge.Codigo != 0) return null;
+                foreach (var item in doMerge.Saida.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var tab = item.IndexOf('\t');
+                    var campos = tab < 0 ? [] : item[..tab].Split(' ');
+                    if (campos.Length != 3 || !Sha1().IsMatch(campos[2])) return null;
+                    var caminho = item[(tab + 1)..];
+                    if (!vistos.Add(caminho)) continue;
+                    if (campos[0] is not ("100644" or "100755" or "120000")) return null;
+                    // Removido na resolução: como não estava na base, não há o que registrar.
+                    if (leitura.Ler(caminho) is { } atual) aGravar.Add((atual.Modo, atual.Bytes, caminho));
+                }
+            }
             foreach (var caminho in novos.Saida.Split('\0', StringSplitOptions.RemoveEmptyEntries))
             {
+                if (!vistos.Add(caminho)) continue;
                 // Um diretório listado (repositório aninhado) ou um arquivo que sumiu no meio: não há o que gravar como está.
                 if (caminho.EndsWith('/') || leitura.Ler(caminho) is not { } atual) return null;
                 aGravar.Add((atual.Modo, atual.Bytes, caminho));
@@ -882,6 +908,25 @@ public sealed partial class GerenciadorDeWorktreesGit(
         ["commit-tree", "--no-gpg-sign", "-p", var b, "-m", _, var arvore] => Sha1().IsMatch(b) && Sha1().IsMatch(arvore),
         // O único comando que move uma ref: só a branch de uma execução, com o valor antigo (compare-and-swap).
         ["update-ref", "-m", MensagemDoReflog, var referencia, var novo, var antigo] =>
+            referencia.StartsWith("refs/heads/", StringComparison.Ordinal) &&
+            BranchValida().IsMatch(referencia["refs/heads/".Length..]) && Sha1().IsMatch(novo) && Sha1().IsMatch(antigo),
+        // Integração da branch principal (#423, AD-134): merge calculado só com objetos, a worktree atualizada do head para o
+        // resultado (o Git recusa sobrescrever alteração local), o commit com os dois pais e a branch por compare-and-swap.
+        ["config", "--null", "--get-regexp", ExpressaoDaIntegracao] => true,
+        ["merge-base", "--is-ancestor", var a, var b] => Sha1().IsMatch(a) && Sha1().IsMatch(b),
+        // As diferenças que o revisor da resolução lê (ele não alcança o Git): a base comum e diffs entre objetos, sem driver.
+        ["merge-base", var a, var b] => Sha1().IsMatch(a) && Sha1().IsMatch(b),
+        ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--name-status", "-z", var a, var b] =>
+            Sha1().IsMatch(a) && Sha1().IsMatch(b),
+        ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", var a, var b] =>
+            Sha1().IsMatch(a) && Sha1().IsMatch(b),
+        ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", var a, var b] =>
+            Sha1().IsMatch(a) && Sha1().IsMatch(b),
+        ["read-tree", "-m", "-u", var a, var b] => Sha1().IsMatch(a) && Sha1().IsMatch(b),
+        ["update-index", "-q", "--refresh"] => true,
+        ["commit-tree", "--no-gpg-sign", "-p", var a, "-p", var b, "-m", _, var arvore] =>
+            Sha1().IsMatch(a) && Sha1().IsMatch(b) && a != b && Sha1().IsMatch(arvore),
+        ["update-ref", "-m", MensagemDaIntegracao, var referencia, var novo, var antigo] =>
             referencia.StartsWith("refs/heads/", StringComparison.Ordinal) &&
             BranchValida().IsMatch(referencia["refs/heads/".Length..]) && Sha1().IsMatch(novo) && Sha1().IsMatch(antigo),
         _ => false

@@ -20,6 +20,9 @@ public sealed class AutorizacaoPreviaRepository(OrquestracaoDbContext context)
             .ToListAsync(cancellationToken)).SingleOrDefault();
     }
 
+    public Task<AutorizacaoPrevia?> LerAtualAsync(Guid id, CancellationToken cancellationToken = default) =>
+        DbSet.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+
     public Task<AutorizacaoPrevia?> ObterEmVigorAsync(string alias, CancellationToken cancellationToken = default) =>
         DbSet.SingleOrDefaultAsync(x => x.Alias == alias &&
             (x.Estado == EstadoDaAutorizacaoPrevia.Ativa || x.Estado == EstadoDaAutorizacaoPrevia.Pausada), cancellationToken);
