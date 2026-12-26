@@ -268,6 +268,107 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Dante.Domain.Artefatos.Artefato", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("CanalDoDono")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("canal_do_dono");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("criado_em");
+
+                    b.Property<Guid?>("IdDemanda")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_demanda");
+
+                    b.Property<long>("IdDoDono")
+                        .HasColumnType("bigint")
+                        .HasColumnName("id_do_dono");
+
+                    b.Property<Guid>("IdEtapa")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_etapa");
+
+                    b.Property<Guid>("IdExecucao")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_execucao");
+
+                    b.Property<Guid?>("IdVersaoDoAgente")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_versao_do_agente");
+
+                    b.Property<string>("Nome")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("nome");
+
+                    b.Property<long>("NumeroDaSessao")
+                        .HasColumnType("bigint")
+                        .HasColumnName("numero_da_sessao");
+
+                    b.Property<int>("NumeroDaVersao")
+                        .HasColumnType("integer")
+                        .HasColumnName("numero_da_versao");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasColumnType("character(64)")
+                        .HasColumnName("sha256")
+                        .IsFixedLength();
+
+                    b.Property<long>("Tamanho")
+                        .HasColumnType("bigint")
+                        .HasColumnName("tamanho");
+
+                    b.Property<string>("TipoDeMidia")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("tipo_de_midia");
+
+                    b.Property<uint>("Versao")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdDemanda");
+
+                    b.HasIndex("IdEtapa");
+
+                    b.HasIndex("IdVersaoDoAgente");
+
+                    b.HasIndex("Sha256");
+
+                    b.HasIndex("CanalDoDono", "IdDoDono", "CriadoEm");
+
+                    b.HasIndex("IdExecucao", "Nome", "NumeroDaVersao")
+                        .IsUnique();
+
+                    b.ToTable("artefatos", "orquestracao", t =>
+                        {
+                            t.HasCheckConstraint("ck_artefatos_hash", "sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("ck_artefatos_nome", "nome ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$' AND position('..' in nome) = 0");
+
+                            t.HasCheckConstraint("ck_artefatos_sessao_positiva", "numero_da_sessao > 0");
+
+                            t.HasCheckConstraint("ck_artefatos_tipo_e_tamanho", "tamanho > 0 AND ((tipo_de_midia = 'text/markdown' AND tamanho <= 1048576 AND lower(nome) LIKE '%.md') OR (tipo_de_midia = 'text/plain' AND tamanho <= 1048576 AND lower(nome) LIKE '%.txt') OR (tipo_de_midia = 'text/csv' AND tamanho <= 4194304 AND lower(nome) LIKE '%.csv') OR (tipo_de_midia = 'text/tab-separated-values' AND tamanho <= 4194304 AND lower(nome) LIKE '%.tsv') OR (tipo_de_midia = 'application/json' AND tamanho <= 2097152 AND lower(nome) LIKE '%.json') OR (tipo_de_midia = 'text/html' AND tamanho <= 2097152 AND lower(nome) LIKE '%.html'))");
+
+                            t.HasCheckConstraint("ck_artefatos_versao_positiva", "numero_da_versao > 0");
+                        });
+                });
+
             modelBuilder.Entity("Dante.Domain.Demandas.Demanda", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2950,6 +3051,31 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                         .HasForeignKey("IdAgente")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Dante.Domain.Artefatos.Artefato", b =>
+                {
+                    b.HasOne("Dante.Domain.Demandas.Demanda", null)
+                        .WithMany()
+                        .HasForeignKey("IdDemanda")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Dante.Domain.Execucoes.EtapaDaExecucao", null)
+                        .WithMany()
+                        .HasForeignKey("IdEtapa")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Dante.Domain.Execucoes.Execucao", null)
+                        .WithMany()
+                        .HasForeignKey("IdExecucao")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Dante.Domain.Agentes.VersaoDoAgente", null)
+                        .WithMany()
+                        .HasForeignKey("IdVersaoDoAgente")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Dante.Domain.Demandas.Demanda", b =>

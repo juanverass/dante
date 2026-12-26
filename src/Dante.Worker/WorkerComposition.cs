@@ -45,6 +45,8 @@ internal static class WorkerComposition
         // Acompanhamento e controle de execuções (#305): mesma condição; sem ele, /execucoes, /execucao e /aguardando
         // respondem que não está habilitado, e /cancel segue só com os jobs em memória.
         if (OrquestracaoHabilitada(configuration)) services.AddSingleton<TelegramExecucoes>();
+        // Artefatos versionados (#425, AD-109): mesma condição; sem ela, /artefatos responde que não está habilitado.
+        if (OrquestracaoHabilitada(configuration)) services.AddSingleton<TelegramArtefatos>();
         // Aprovações de ação protegida (AD-72, #311): mesma condição; sem ela, /acoes responde que não está habilitado.
         // A manutenção (Incerto depois de reinício, expiração e avisos) começa antes do polling do Telegram.
         if (OrquestracaoHabilitada(configuration))

@@ -34,7 +34,9 @@ public static class SolicitacaoDaTarefa
                 {
                     // Nem /mode session tira a sessão da Tarefa de plan.
                     TetoDaExecucao = plano.Perfil,
-                    Coordenacao = delega ? new CoordenacaoDaOrigem(controle!) : null
+                    Coordenacao = delega
+                        ? new CoordenacaoDaOrigem(controle!) { AreaDaExecucao = AreaDaExecucao(plano.Contexto) }
+                        : null
                 });
         }
         if (!plano.EscritaValida(confinamento ?? ConfinamentoDeEscrita.Padrao))
@@ -48,6 +50,10 @@ public static class SolicitacaoDaTarefa
                 CheckoutsDaEscrita = [.. worktrees!.Select(w => w.CaminhoDoRepositorio).Distinct(StringComparer.Ordinal)]
             });
     }
+
+    // Raízes de onde a sessão pode entregar um artefato por caminho (#425): o diretório de trabalho e os vinculados.
+    internal static IReadOnlyList<string> AreaDaExecucao(JobExecutionContext contexto) =>
+        [contexto.WorkingDirectory, .. contexto.RepositoriosVinculados.Select(r => r.Caminho)];
 
     internal static bool PodeDelegar(Dante.Domain.Agentes.ConfiguracaoDoAgente configuracao) =>
         configuracao.PermiteFerramenta(Dante.Domain.Agentes.FerramentaDoDante.Coordenacao) && configuracao.PodeConsultar.Count > 0;

@@ -40,13 +40,15 @@ public sealed class CoordenacaoDaDelegacaoTests : IDisposable
     [Fact]
     public async Task CadaPerfilAnunciaSoAsSuasFerramentasEAFormaEValidadaPeloPerfil()
     {
-        Assert.Equal(["consultar_agente", "estado_da_execucao"], Nomes(PerfilDeCoordenacao.Origem));
-        Assert.Equal(["entregar_resultado"], Nomes(PerfilDeCoordenacao.Delegacao));
+        // entregar_artefato (#425, AD-109) nas duas sessões vinculadas a uma etapa sob posse.
+        Assert.Equal(["consultar_agente", "estado_da_execucao", "entregar_artefato"], Nomes(PerfilDeCoordenacao.Origem));
+        Assert.Equal(["entregar_resultado", "entregar_artefato"], Nomes(PerfilDeCoordenacao.Delegacao));
         Assert.Equal(["estado_da_execucao", "entregar_resultado"], Nomes(PerfilDeCoordenacao.Revisao));
         // Só leitura roda sem aprovação; as de mundo fechado da #309 são pré-autorizadas; a revisão não muda (#308).
         Assert.Equal(["estado_da_execucao"], ServidorMcpDeCoordenacao.DeLeitura(PerfilDeCoordenacao.Origem));
-        Assert.Equal(["consultar_agente"], ServidorMcpDeCoordenacao.PreAutorizadas(PerfilDeCoordenacao.Origem));
-        Assert.Equal(["entregar_resultado"], ServidorMcpDeCoordenacao.PreAutorizadas(PerfilDeCoordenacao.Delegacao));
+        Assert.Equal(["consultar_agente", "entregar_artefato"], ServidorMcpDeCoordenacao.PreAutorizadas(PerfilDeCoordenacao.Origem));
+        Assert.Equal(["entregar_resultado", "entregar_artefato"],
+            ServidorMcpDeCoordenacao.PreAutorizadas(PerfilDeCoordenacao.Delegacao));
         Assert.Empty(ServidorMcpDeCoordenacao.PreAutorizadas(PerfilDeCoordenacao.Revisao));
         // Nenhum campo de identidade, dono, repositório, permissão ou escrita no schema da origem.
         var solicitar = ServidorMcpDeCoordenacao.Lista(PerfilDeCoordenacao.Origem)["tools"]![0]!["inputSchema"]!;
@@ -71,7 +73,7 @@ public sealed class CoordenacaoDaDelegacaoTests : IDisposable
             return Task.FromResult(ServidorMcpDeCoordenacao.Resultado(new { nova = true }));
         }, PerfilDeCoordenacao.Origem);
         var respostas = saida.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!).ToArray();
-        Assert.Equal(["consultar_agente", "estado_da_execucao"],
+        Assert.Equal(["consultar_agente", "estado_da_execucao", "entregar_artefato"],
             respostas[0]["result"]!["tools"]!.AsArray().Select(f => (string?)f!["name"]));
         Assert.Equal(["consultar_agente"], encaminhadas);
         Assert.All(respostas[2..], r => Assert.True((bool)r["result"]!["isError"]!));
@@ -107,7 +109,7 @@ public sealed class CoordenacaoDaDelegacaoTests : IDisposable
         Assert.Equal(["--mcp-coordenacao", "--perfil", "origem", "--pipe"], origem.Arguments.SkipLast(1).TakeLast(4));
         Assert.StartsWith(ServidorMcpDeCoordenacao.PrefixoDoPipe, origem.Arguments[^1]);
         Assert.Equal(["estado_da_execucao"], origem.ReadOnlyTools);
-        Assert.Equal(["consultar_agente"], origem.PreAuthorizedTools);
+        Assert.Equal(["consultar_agente", "entregar_artefato"], origem.PreAuthorizedTools);
         // Subordinada: perfil delegacao (a concessão coordenacao é de quem delega, não de quem responde).
         var entrega = new EntregaPelaFerramenta(provider.GetRequiredService<IServiceScopeFactory>(), controle, Guid.NewGuid(),
             "consulta.v1", contexto);
@@ -116,7 +118,7 @@ public sealed class CoordenacaoDaDelegacaoTests : IDisposable
             Coordenacao = new CoordenacaoDaDelegacao(entrega)
         }));
         Assert.Equal(["--perfil", "delegacao"], subordinada.Arguments.SkipLast(2).TakeLast(2));
-        Assert.Equal(["entregar_resultado"], subordinada.PreAuthorizedTools);
+        Assert.Equal(["entregar_resultado", "entregar_artefato"], subordinada.PreAuthorizedTools);
         // Nada: escopo sem a concessão, sem ninguém a consultar, fora de plan, sem escopo, e a sessão comum com a concessão.
         Assert.Empty(await Servidores(Agente(coordenacao: false, consulta: []) with { Coordenacao = new CoordenacaoDaOrigem(controle) }));
         Assert.Empty(await Servidores(Agente(coordenacao: true, consulta: []) with { Coordenacao = new CoordenacaoDaOrigem(controle) }));
@@ -264,6 +266,82 @@ public sealed class CoordenacaoDaDelegacaoTests : IDisposable
         Assert.Single(delegacoes.Chamadas, c => c.Metodo == nameof(IDelegacoesAppService.ExpirarAsync));
         Assert.DoesNotContain(delegacoes.Chamadas, c => c.Metodo == nameof(IDelegacoesAppService.ConcluirAsync));
         Assert.Null(entrega.Desfecho);
+    }
+
+    // #425 (AD-109): entregar_artefato pelo canal real (pipe, token, gateway e ExecucaoSobPosse), na origem e na subordinada.
+    // Do agente vêm só o nome e exatamente um entre conteudo e caminho; posse, etapa e sessão vêm do controle do canal.
+    [Theory]
+    [InlineData(PerfilDeCoordenacao.Origem)]
+    [InlineData(PerfilDeCoordenacao.Delegacao)]
+    public async Task EntregarArtefatoPassaPeloGatewayEPelaPosseComTextoOuCaminhoDaArea(PerfilDeCoordenacao perfil)
+    {
+        var artefatos = Falso<Dante.Application.Artefatos.IArtefatosAppService>.Criar((_, a) => Task.FromResult(
+            new Dante.Application.Artefatos.ArtefatoEntregueDto("E7", (string)a[3]!, 1, new string('a', 64),
+                ((byte[])a[4]!).LongLength, true)));
+        var fila = Falso<IFilaDeExecucoesAppService>.Criar((metodo, _) => metodo.Name == nameof(IFilaDeExecucoesAppService.ConcluirEtapaAsync)
+            ? Task.FromResult(EstadoDaEtapa.Concluida) : Task.CompletedTask);
+        await using var provider = new ServiceCollection()
+            .AddSingleton(artefatos.Servico)
+            .AddSingleton(fila.Servico)
+            .AddSingleton(new DelegacoesFalsas().Servico)
+            .AddSingleton<IGatewayDeFerramentas, GatewayDeFerramentas>()
+            .BuildServiceProvider();
+        var escopos = provider.GetRequiredService<IServiceScopeFactory>();
+        using var ferramentas = new FerramentasDeCoordenacao(escopos, NullLogger<FerramentasDeCoordenacao>.Instance);
+        var controle = Controle(provider);
+        var area = Directory.CreateDirectory(Path.Combine(repositorio, "area")).FullName;
+        File.WriteAllText(Path.Combine(area, "relatorio.md"), "# Relatório da área\n");
+        File.WriteAllText(Path.Combine(repositorio, "fora.md"), "fora\n");
+        var contexto = JobExecutionContext.Repository("@dante", repositorio);
+        EscopoDeCoordenacao escopo = perfil == PerfilDeCoordenacao.Origem
+            ? new CoordenacaoDaOrigem(controle) { AreaDaExecucao = [area] }
+            : new CoordenacaoDaDelegacao(new EntregaPelaFerramenta(escopos, controle, Alvo.IdExecucao, "consulta.v1", contexto))
+            {
+                AreaDaExecucao = [area]
+            };
+        var servidor = Assert.Single(await ferramentas.ForSessionAsync("S5", new SessionStartRequest(1, AgentKind.Codex, contexto,
+            Profile: AgentPermissionProfile.Plan,
+            RegisteredAgent: (perfil == PerfilDeCoordenacao.Origem
+                ? Agente(coordenacao: true, consulta: ["revisor"])
+                : Agente(coordenacao: false, consulta: [])) with { Coordenacao = escopo },
+            Observer: new Observador())));
+        await using var cliente = await ConectarAsync(servidor);
+        object Entregar(object argumentos) => new { nome = "entregar_artefato", argumentos };
+        int Entregas() => artefatos.Chamadas.Count(c => c.Metodo == nameof(Dante.Application.Artefatos.IArtefatosAppService.EntregarSobPosseAsync));
+
+        // Antes do vínculo da sessão com a etapa, nada chega ao caso de uso.
+        Assert.Contains("não está vinculada", await ChamarAsync(cliente, Entregar(new { nome = "r.md", conteudo = "texto" })));
+        Assert.Equal(0, Entregas());
+        await controle.VincularSessaoAsync(42, CancellationToken.None);
+
+        // Ambos, nenhum, identidade vinda do agente, caminho fora da área: recusados antes do caso de uso.
+        Assert.Contains("exatamente um entre conteudo e caminho", await ChamarAsync(cliente,
+            Entregar(new { nome = "r.md", conteudo = "texto", caminho = "relatorio.md" })));
+        Assert.Contains("exatamente um entre conteudo e caminho", await ChamarAsync(cliente, Entregar(new { nome = "r.md" })));
+        Assert.Contains("Argumento não permitido", await ChamarAsync(cliente,
+            Entregar(new { nome = "r.md", conteudo = "texto", execucao = "E1" })));
+        Assert.Contains("fora da área", await ChamarAsync(cliente, Entregar(new { nome = "r.md", caminho = "../fora.md" })));
+        Assert.Equal(0, Entregas());
+
+        // Texto: o nome e os bytes UTF-8, sob a posse do trabalho, pela etapa do alvo e pela sessão vinculada.
+        var texto = JsonNode.Parse(await ChamarAsync(cliente, Entregar(new { nome = "nota.md", conteudo = "olá\n" })))!;
+        Assert.Equal((true, "nota.md", 1), ((bool)texto["registrado"]!, (string?)texto["nome"], (int)texto["versao"]!));
+        var chamada = artefatos.Chamadas.Single();
+        Assert.Equal((Trabalho.Posse, Alvo.IdEtapa, 42L, "nota.md"),
+            ((PosseDoTrabalho)chamada.Argumentos[0]!, (Guid)chamada.Argumentos[1]!, (long)chamada.Argumentos[2]!,
+                (string)chamada.Argumentos[3]!));
+        Assert.Equal("olá\n", Encoding.UTF8.GetString((byte[])chamada.Argumentos[4]!));
+
+        // Caminho: o arquivo da área, lido pelo Worker; o agente nunca manda os bytes.
+        var arquivo = JsonNode.Parse(await ChamarAsync(cliente, Entregar(new { nome = "relatorio.md", caminho = "relatorio.md" })))!;
+        Assert.True((bool)arquivo["registrado"]!);
+        Assert.Equal("# Relatório da área\n", Encoding.UTF8.GetString((byte[])artefatos.Chamadas[1].Argumentos[4]!));
+        Assert.Equal(2, Entregas());
+
+        // Etapa concluída: a posse acabou e nada mais é entregue por esta sessão.
+        await controle.ConcluirAsync(new ResultadoDaEtapaDto(EstadoDaEtapa.Concluida), CancellationToken.None);
+        Assert.Contains("não está vinculada", await ChamarAsync(cliente, Entregar(new { nome = "r.md", conteudo = "texto" })));
+        Assert.Equal(2, Entregas());
     }
 
     // Codex em plan: só a ferramenta de coordenação pré-autorizada desta sessão, na thread dela, é aceita sem chegar a

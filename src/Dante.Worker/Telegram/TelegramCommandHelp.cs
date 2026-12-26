@@ -123,6 +123,15 @@ internal static class TelegramCommandHelp
             "mostra o plano e as unidades; aprovar, corrigir e recusar decidem o plano pelo hash dele (aprovar autoriza só " +
             "esse plano somente leitura), e consolidacao E42 mostra a trilha das unidades e, à parte, a síntese do " +
             "coordenador, validada só na estrutura: divergências aparecem, não são resolvidas."),
+        new("/artefatos", "ACOMPANHAMENTO", "Veja, compare e receba os artefatos de texto que suas execuções guardaram.",
+            "/artefatos E42\n/artefatos E42 relatorio.md\n/artefatos enviar E42 relatorio.md 2\n" +
+            "/artefatos comparar E42 relatorio.md 1 2\n/artefatos limpar 90",
+            "Lista o que o agente entregou fora do Git, com versão, tamanho e SHA-256; o nome mostra as versões. enviar manda " +
+            "a versão pedida (ou a última) como documento, só depois de conferir o hash: conteúdo alterado no disco é " +
+            "recusado. comparar mostra as linhas que mudaram entre duas versões. limpar <dias> conta o que seria apagado das " +
+            "suas execuções encerradas há mais de <dias> dias (pela data de encerramento); com confirmar, apaga. Nada é apagado " +
+            "sozinho. Só alcança execuções suas, só responde no chat privado com o bot e exige o ledger de execuções " +
+            "habilitado no Worker."),
         new("/aguardando", "ACOMPANHAMENTO", "Veja quais execuções suas estão esperando e por quê.", "/aguardando",
             "Na fila, aguardando nova tentativa, interrompida ou bloqueada. Não há posição numérica: a fila não garante ordem estável."),
         new("/acoes", "ACOMPANHAMENTO", "Veja e decida os pedidos de ação protegida que aguardam você.",

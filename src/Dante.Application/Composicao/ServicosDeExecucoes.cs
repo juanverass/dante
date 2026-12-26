@@ -48,6 +48,9 @@ internal static class ServicosDeExecucoes
             Dante.Application.Execucoes.GatewayDeFerramentas>();
         services.TryAddScoped<Dante.Application.Execucoes.IAprovacoesDeAcaoAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.AprovacoesDeAcaoAppService>(provider));
+        // Artefatos versionados das execuções (#425, AD-109): metadados no ledger, conteúdo no diretório privado do host.
+        services.TryAddScoped<Dante.Application.Artefatos.IArtefatosAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Artefatos.ArtefatosAppService>(provider));
         services.TryAddScoped<Dante.Application.Execucoes.ILiberacaoDoRoteiroAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.LiberacaoDoRoteiroAppService>(provider));
         // Execução contínua (AD-99, #369): escolhe e avança; quem marca o ritmo é o host que a habilitar.

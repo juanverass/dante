@@ -30,6 +30,36 @@ public sealed partial class TelegramDeliveryService
         return (artifact.Id, null);
     }
 
+    // /artefatos enviar (#425, AD-109): um artefato versionado já conferido contra o hash, enviado ao dono como documento. O
+    // nome já foi validado pelo domínio (sem diretório); os bytes passam por um diretório temporário só do usuário do host
+    // e viram a cópia privada de sempre, com /resend.
+    public (string? Id, string? Error) SendContent(long userId, long chatId, string name, byte[] content)
+    {
+        if (artifacts is null) return (null, "envio de arquivos indisponível");
+        if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(['/', '\\', '\0']) >= 0 || name.StartsWith('.'))
+            return (null, "nome de arquivo inválido");
+        var temporary = Directory.CreateTempSubdirectory("dante-artefato-");
+        Artifact artifact;
+        try
+        {
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var file = new FileStream(Path.Combine(temporary.FullName, name), options)) file.Write(content);
+            artifact = artifacts.Capture(userId, name, temporary.FullName);
+        }
+        catch (ArtifactRejectedException exception) { return (null, exception.Message); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return (null, "não foi possível preparar o arquivo");
+        }
+        finally
+        {
+            temporary.Delete(recursive: true);
+        }
+        StartDelivery(Track(artifact, userId, chatId));
+        return (artifact.Id, null);
+    }
+
     public IReadOnlyList<TelegramDeliverySnapshot> ListArtifacts(long userId)
     {
         lock (gate)
