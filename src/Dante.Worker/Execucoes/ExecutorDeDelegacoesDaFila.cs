@@ -119,6 +119,9 @@ public sealed class ExecutorDeDelegacoesDaFila(
             {
                 TetoDaExecucao = AgentPermissionProfile.Plan,
                 Coordenacao = new CoordenacaoDaDelegacao(entrega)
+                {
+                    AreaDaExecucao = Dante.Worker.Sessions.SolicitacaoDaTarefa.AreaDaExecucao(contexto)
+                }
             },
             Observer: observador);
         var iniciada = await Sessoes.StartAsync(pedido, cancellationToken);

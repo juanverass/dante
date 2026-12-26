@@ -50,7 +50,7 @@ public sealed class AprovacaoDeAcaoDominioTests
         Assert.Equal(CatalogoDeAcoes.Todas.Count, CatalogoDeAcoes.Todas.Select(a => a.Nome).Distinct().Count());
         Assert.All(CatalogoDeAcoes.Todas, a => Assert.Matches("^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$", a.Nome));
         // As ferramentas atuais do dante_coordenacao: política Nunca, comportamento inalterado.
-        Assert.Equal(["consultar_agente", "entregar_resultado", "entregar_sintese", "estado_da_execucao", "propor_plano"],
+        Assert.Equal(["consultar_agente", "entregar_artefato", "entregar_resultado", "entregar_sintese", "estado_da_execucao", "propor_plano"],
             CatalogoDeAcoes.Todas.Where(a => a.Nome.StartsWith(CatalogoDeAcoes.PrefixoDoCoordenacao, StringComparison.Ordinal))
                 .Select(a => a.Nome[CatalogoDeAcoes.PrefixoDoCoordenacao.Length..]).Order(StringComparer.Ordinal));
         Assert.All(CatalogoDeAcoes.Todas.Where(a => a.Nome.StartsWith(CatalogoDeAcoes.PrefixoDoCoordenacao, StringComparison.Ordinal)),

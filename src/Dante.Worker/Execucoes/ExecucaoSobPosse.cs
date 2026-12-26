@@ -68,6 +68,18 @@ public sealed class ExecucaoSobPosse
             .SolicitarSobPosseAsync(posse, numero, solicitacao, cancellationToken);
     }
 
+    // Artefato entregue pela sessão desta etapa (#425, AD-109): sob esta posse e só da sessão vinculada. Sem vínculo, ou com
+    // a etapa já concluída, nada é gravado.
+    internal async Task<Dante.Application.Artefatos.ArtefatoEntregueDto> EntregarArtefatoAsync(string nome, byte[] conteudo,
+        CancellationToken cancellationToken)
+    {
+        if (Concluida || NumeroDaSessao is not { } numero)
+            throw new InvalidOperationException("A sessão não está vinculada a esta etapa; o artefato não é aceito.");
+        await using var escopo = escopos.CreateAsyncScope();
+        return await escopo.ServiceProvider.GetRequiredService<Dante.Application.Artefatos.IArtefatosAppService>()
+            .EntregarSobPosseAsync(posse, Alvo.IdEtapa, numero, nome, conteudo, cancellationToken);
+    }
+
     // Worktrees prontas da execução (#307), entregues à sessão da etapa de escrita; vazio numa etapa de leitura.
     public IReadOnlyList<WorktreeDaExecucaoDto> Worktrees { get; private set; } = [];
 

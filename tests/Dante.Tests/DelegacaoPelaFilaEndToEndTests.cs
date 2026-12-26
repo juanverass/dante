@@ -61,7 +61,8 @@ public sealed class DelegacaoPelaFilaEndToEndTests
         Assert.Equal((AgentPermissionProfile.Plan, a.Repositorio), (opcoes.Profile, opcoes.WorkingDirectory));
         var servidorDaFilha = Assert.Single(opcoes.ToolServers!);
         Assert.Equal(["--perfil", "delegacao"], servidorDaFilha.Arguments.SkipLast(2).TakeLast(2));
-        Assert.Equal(["entregar_resultado"], servidorDaFilha.PreAuthorizedTools);
+        // entregar_artefato (#425, AD-109): mundo fechado, validado contra a etapa sob posse da filha.
+        Assert.Equal(["entregar_resultado", "entregar_artefato"], servidorDaFilha.PreAuthorizedTools);
         Assert.DoesNotContain(opcoes.EnvironmentVariables ?? new Dictionary<string, string>(), v => v.Key == "DANTE_SEGREDO_DE_TESTE");
         var prompt = filha.TurnInputs[0].Text;
         Assert.Contains("<<<DADO_NAO_CONFIAVEL", prompt);

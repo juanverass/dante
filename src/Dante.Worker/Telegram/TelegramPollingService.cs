@@ -47,7 +47,8 @@ public sealed partial class TelegramPollingService(
     ExecutorDeCoordenacoesDaFila? filaDeCoordenacoes = null, TelegramAprovacoesDeAcao? acoes = null,
     TelegramCi? ci = null,
     Dante.Application.Agentes.ConfinamentoDeEscrita? confinamento = null,
-    TelegramGitHub? github = null) : BackgroundService
+    TelegramGitHub? github = null,
+    TelegramArtefatos? artefatosVersionados = null) : BackgroundService
 {
     // Capacidade de escrita do host (AD-79) para montar a tarefa de escrita; sem composição, a padrão.
     private readonly Dante.Application.Agentes.ConfinamentoDeEscrita confinamentoDeEscrita =
@@ -369,6 +370,29 @@ public sealed partial class TelegramPollingService(
                 _ => await execucoes.AguardandoAsync(userId, prompt, cancellationToken)
             };
             await SendLongMessageAsync(message.Chat.Id, reply, cancellationToken);
+            return;
+        }
+
+        // Versioned artifacts (#425, AD-109): the adapter parses and formats; a verified artifact goes as a document. Lists,
+        // comparisons and files are the owner's: they are answered only in the owner's private chat (in Telegram, the chat
+        // whose id is the sender's). In a group nothing is read and nothing is sent, not even to the private chat.
+        if (string.Equals(command, "/artefatos", StringComparison.OrdinalIgnoreCase))
+        {
+            var owner = message.From!.Id;
+            if (message.Chat.Id != owner)
+            {
+                await SendReplyAsync(message.Chat.Id, TelegramArtefatos.SoNoPrivado, cancellationToken);
+                return;
+            }
+            var reply = artefatosVersionados is null ? new RespostaDeArtefatos(TelegramArtefatos.Desabilitado)
+                : await artefatosVersionados.AtenderAsync(owner, prompt, cancellationToken);
+            if (reply.Arquivo is { } arquivo)
+            {
+                var (_, error) = delivery.SendContent(owner, owner, arquivo.Artefato.Nome, arquivo.Conteudo);
+                await SendLongMessageAsync(owner, error is null ? reply.Texto! : $"Artefato não enviado: {error}.",
+                    cancellationToken);
+            }
+            else await SendLongMessageAsync(owner, reply.Texto!, cancellationToken);
             return;
         }
 

@@ -248,7 +248,9 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
             nome, argumentos, a => ServidorMcpDeCoordenacao.Validar(nome, a, perfil));
         try
         {
-            var resposta = await gateway.ChamarAsync(chamada, token => perfil switch
+            var resposta = await gateway.ChamarAsync(chamada, token => nome == ServidorMcpDeCoordenacao.EntregarArtefato
+                ? ChamarEntregaDeArtefatoAsync(canal.Coordenacao, argumentos, token)
+                : perfil switch
             {
                 PerfilDeCoordenacao.Origem => ChamarDaOrigemAsync((CoordenacaoDaOrigem)canal.Coordenacao!, nome, argumentos,
                     token),
@@ -393,6 +395,35 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
                 ? "Delegação registrada e enfileirada. Termine este turno: a tarefa aguarda as delegações e é " +
                   "retomada com os resultados."
                 : "Esta unidade já estava delegada a este agente; nada novo foi criado."
+        });
+    }
+
+    // Artefato (#425, AD-109): texto ou arquivo da área da execução, gravado na hora sob a posse da etapa e pela sessão
+    // vinculada a ela. Execução, etapa, sessão e dono vêm do escopo do canal; do agente vêm só o nome e o conteúdo.
+    private static async Task<JsonObject> ChamarEntregaDeArtefatoAsync(EscopoDeCoordenacao? escopo, JsonElement argumentos,
+        CancellationToken ct)
+    {
+        var controle = escopo switch
+        {
+            CoordenacaoDaOrigem origem => origem.Controle,
+            CoordenacaoDaDelegacao delegacao => delegacao.Entrega.Controle,
+            _ => throw new InvalidOperationException("Esta sessão não entrega artefatos.")
+        };
+        var nome = Texto(argumentos.GetProperty("nome"), "nome");
+        var temConteudo = argumentos.TryGetProperty("conteudo", out var conteudo);
+        var temCaminho = argumentos.TryGetProperty("caminho", out var caminho);
+        if (temConteudo == temCaminho) throw new ArgumentException("Informe exatamente um entre conteudo e caminho.");
+        var bytes = temConteudo
+            ? Encoding.UTF8.GetBytes(Texto(conteudo, "conteudo"))
+            : ArquivoDaAreaDaExecucao.Ler(Texto(caminho, "caminho"), escopo.AreaDaExecucao);
+        var entregue = await controle.EntregarArtefatoAsync(nome, bytes, ct);
+        return ServidorMcpDeCoordenacao.Resultado(new
+        {
+            registrado = true, execucao = entregue.Execucao, nome = entregue.Nome, versao = entregue.Versao,
+            sha256 = entregue.Sha256, tamanho = entregue.Tamanho, nova = entregue.Nova,
+            mensagem = entregue.Nova
+                ? $"Artefato guardado como versão {entregue.Versao}."
+                : $"O conteúdo é o da versão {entregue.Versao}; nada novo foi criado."
         });
     }
 
