@@ -72,8 +72,9 @@ public sealed record ReivindicacaoDeIssue : ComandoDeMutacaoDeCodigo
         IdDaIssue = CodigoValidator.ExigirPositivo(idDaIssue, nameof(idDaIssue));
         Remover = CodigoValidator.ExigirLabels([remover], nameof(remover))[0];
         Adicionar = CodigoValidator.ExigirLabels([adicionar], nameof(adicionar))[0];
-        // Só a transição do claim: a de revisão é de outra ação (#352).
-        if (!TransicoesDeStatus.Permitida(Remover, Adicionar) || Remover != PoliticaDaEsteira.LabelPronta)
+        // Só as transições do claim: a da Issue pronta e a da PR devolvida pela revisão humana (#240, AD-165). A de revisão é de outra
+        // ação (#352).
+        if (!TransicoesDeStatus.Permitida(Remover, Adicionar) || Adicionar != TransicoesDeStatus.EmAndamento)
             throw new ArgumentException("Transição de status fora das definidas.", nameof(adicionar));
         Comentario = CodigoValidator.ExigirTextoLongo(comentario, 2000, nameof(comentario));
         BranchDaBase = CodigoValidator.ExigirBranch(branchDaBase, nameof(branchDaBase));
@@ -359,15 +360,17 @@ public abstract record DesfechoDaMutacaoDeCodigo
     public sealed record Incerta(string Mensagem, string? EstadoObservado) : DesfechoDaMutacaoDeCodigo;
 }
 
-// Transições de status que uma mutação pode fazer (backlog.md): o claim (ready → in-progress, #350) e o encaminhamento
-// para revisão (in-progress → review, #352), cada uma só pela própria ação. Qualquer outra é recusada.
+// Transições de status que uma mutação pode fazer (backlog.md): o claim (ready → in-progress, #350), a retomada da PR devolvida pela
+// revisão humana (review → in-progress, #240, AD-165, também pelo claim) e o encaminhamento para revisão (in-progress → review, #352),
+// cada uma só pela própria ação. Qualquer outra é recusada.
 public static class TransicoesDeStatus
 {
     public const string EmAndamento = "status:in-progress";
     public const string EmRevisao = "status:review";
 
     public static bool Permitida(string de, string para) =>
-        (de == PoliticaDaEsteira.LabelPronta && para == EmAndamento) || (de == EmAndamento && para == EmRevisao);
+        (de == PoliticaDaEsteira.LabelPronta && para == EmAndamento) || (de == EmRevisao && para == EmAndamento) ||
+        (de == EmAndamento && para == EmRevisao);
 }
 
 // O que o D.A.N.T.E. encontrou ao inspecionar localmente uma branch para publicação (#350): o commit dela, quantos

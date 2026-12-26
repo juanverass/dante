@@ -1,4 +1,5 @@
 using Dante.Application.Execucoes;
+using Dante.Application.IntegracaoDeCodigo;
 using Dante.Domain.Execucoes;
 
 namespace Dante.Application.Esteira;
@@ -64,6 +65,10 @@ public sealed record FatosDaEsteira
     public string? EsperaNaFila { get; init; }
     // O que ainda pode ser recuperado numa execução parada; nulo quando nada pode.
     public RecuperacaoPossivelDto? Recuperacao { get; init; }
+    // A vez é a correção de uma PR devolvida pela revisão humana (#240, AD-165): a PR já existe, a retomada (o claim) tira a Issue de
+    // status:review, e o resultado aprovado vai à PR pelo avanço da branch, sem nova publicação, PR ou disparo do CI. Publicada ou
+    // interrompida, o encaminhamento devolve a Issue a status:review antes de a vez terminar.
+    public bool Devolucao { get; init; }
 }
 
 // O próximo passo de uma Issue sob a autorização prévia (#369, AD-99). Função pura sobre o ledger, sem estado próprio: a ordem é a
@@ -77,6 +82,14 @@ public static class DecisaoDaEsteira
     private static readonly DefinicaoDeAcao[] AposAprovacao =
         [CatalogoDeAcoes.EntregarArtefatoDoRoteiro, CatalogoDeAcoes.PublicarBranch, CatalogoDeAcoes.AbrirPullRequest];
 
+    // Na correção de uma PR devolvida (#240, AD-165): o commit da correção sobre o head publicado, o avanço da branch da PR (#416), sem
+    // reescrever o histórico, e o encaminhamento que devolve a Issue a status:review. Depois, a vaga fica livre, sem consultar nem esperar
+    // o CI.
+    private static readonly DefinicaoDeAcao[] AposAprovacaoDaDevolucao =
+        [CatalogoDeAcoes.EntregarArtefatoDoRoteiro, CatalogoDeAcoes.AtualizarBranch, CatalogoDeAcoes.EncaminharParaRevisao];
+
+    public const string CorrecaoPublicada = "correção publicada na PR; de volta à sua revisão";
+
     public static PassoDaEsteira Decidir(FatosDaEsteira fatos)
     {
         ArgumentNullException.ThrowIfNull(fatos);
@@ -86,7 +99,7 @@ public static class DecisaoDaEsteira
         switch (fatos.Execucao)
         {
             case EstadoDaExecucao.Falhou or EstadoDaExecucao.Cancelada:
-                return new(TipoDePassoDaEsteira.Encerrar, Juntar($"execução {Nome(fatos.Execucao)}", fatos.MotivoDaExecucao));
+                return FimSemEntrega(fatos, Juntar($"execução {Nome(fatos.Execucao)}", fatos.MotivoDaExecucao));
             case EstadoDaExecucao.Bloqueada or EstadoDaExecucao.Interrompida or EstadoDaExecucao.AguardandoEntrada:
                 return Pessoa(Juntar($"execução {Nome(fatos.Execucao)}", fatos.MotivoDaExecucao));
         }
@@ -99,6 +112,16 @@ public static class DecisaoDaEsteira
             return fatos.ArtefatoPendente ? Artefato(fatos)
                 : Aguardar(fatos.AguardandoCredencial ? ControleDeContas.AguardandoRenovacao
                     : fatos.EsperaNaFila is { } espera ? $"na fila: {espera}" : "agentes trabalhando");
+        if (fatos.Devolucao)
+        {
+            // O encaminhamento de volta a status:review só é pedido antes do avanço quando a esteira decidiu parar a correção: a decisão
+            // não é refeita, e o avanço não é tentado depois dela, mesmo sem o motivo gravado (o host sem o ledger de eventos).
+            if (fatos.Acoes.ContainsKey(CatalogoDeAcoes.EncaminharParaRevisao.Nome) && Pendencia(fatos, CatalogoDeAcoes.AtualizarBranch) is not null)
+                return FimSemEntrega(fatos, "a correção foi interrompida antes de ser publicada");
+            foreach (var acao in AposAprovacaoDaDevolucao)
+                if (Pendencia(fatos, acao) is { } pendencia) return pendencia;
+            return new(TipoDePassoDaEsteira.Entregar, CorrecaoPublicada);
+        }
         foreach (var acao in AposAprovacao)
             if (Pendencia(fatos, acao) is { } pendencia) return pendencia;
         // O avanço da branch da PR (#416) não é uma etapa da ordem, mas o disparo e o encaminhamento leem o head dela: em execução ou
@@ -109,6 +132,24 @@ public static class DecisaoDaEsteira
         if (Disparo(fatos) is { } disparo) return disparo;
         return Pendencia(fatos, CatalogoDeAcoes.EncaminharParaRevisao) ??
             new(TipoDePassoDaEsteira.Entregar, "PR pronta para o seu merge");
+    }
+
+    // O fim de uma vez sem entrega. Na correção de uma PR devolvida (#240, AD-165) cuja retomada já tirou a Issue de status:review, o
+    // encaminhamento a devolve antes (mesma ação, mesmas conferências de PR aberta e head publicado); se ele não puder acontecer, a vez
+    // termina do mesmo jeito, com o motivo dele junto, e nada é repetido.
+    public static PassoDaEsteira FimSemEntrega(FatosDaEsteira fatos, string motivo)
+    {
+        ArgumentNullException.ThrowIfNull(fatos);
+        if (!fatos.Devolucao || !fatos.Acoes.TryGetValue(CatalogoDeAcoes.ReivindicarIssue.Nome, out var retomada) ||
+            retomada.Estado != EstadoDaAprovacaoDeAcao.Executada)
+            return new(TipoDePassoDaEsteira.Encerrar, motivo);
+        return Pendencia(fatos, CatalogoDeAcoes.EncaminharParaRevisao) switch
+        {
+            null => new(TipoDePassoDaEsteira.Encerrar, motivo),
+            { Tipo: TipoDePassoDaEsteira.ChamarPessoa } semRetorno =>
+                new(TipoDePassoDaEsteira.Encerrar, $"{motivo}; a Issue não voltou a {TransicoesDeStatus.EmRevisao} ({semRetorno.Motivo})"),
+            var retorno => retorno
+        };
     }
 
     // O CI manual só é disparado sob a autorização que inclui a ação, uma vez por head, e nunca segura a entrega (#497, AD-163):

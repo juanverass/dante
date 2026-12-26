@@ -20,7 +20,10 @@ public sealed class MutacoesDeCodigoAppService(
     IProvedorDeCodigo provedor,
     IInspecaoDePublicacao inspecao,
     IMutacoesDeCodigo mutacoes,
-    IDisparosDeCi? disparos = null) : IMutacoesDeCodigoAppService
+    IDisparosDeCi? disparos = null,
+    IIssueDaEsteiraRepository? issuesDaEsteira = null,
+    IPoliticasDaEsteira? politicas = null,
+    IEventoDeOrquestracaoRepository? eventos = null) : IMutacoesDeCodigoAppService
 {
     // O que cada ação faz no provedor, fixo no payload: mudar o alcance de uma ação é mudar o hash.
     public static IReadOnlyList<string> Capacidades(DefinicaoDeAcao acao) => acao.Nome switch
@@ -39,7 +42,7 @@ public sealed class MutacoesDeCodigoAppService(
         int issue, CancellationToken cancellationToken = default)
     {
         var execucao = await ExecucaoDoDonoAsync(dono, idExecucao, cancellationToken);
-        var (repositorio, parametros) = await FatosDoClaimAsync(alias, issue, execucao.Codigo, cancellationToken);
+        var (repositorio, parametros) = await FatosDaReivindicacaoAsync(alias, issue, execucao, cancellationToken);
         return await PedirAsync(dono, execucao, CatalogoDeAcoes.ReivindicarIssue, repositorio, parametros, cancellationToken);
     }
 
@@ -230,7 +233,171 @@ public sealed class MutacoesDeCodigoAppService(
             falha is FalhaNoProvedorDeCodigoException or InvalidOperationException or ArgumentException;
     }
 
+    public async Task<LeituraDaDevolucaoDto> LerDevolucaoAsync(string alias, int issue, int pullRequest,
+        CancellationToken cancellationToken = default)
+    {
+        RepositorioDeCodigo repositorio;
+        try
+        {
+            (repositorio, _) = await RepositorioAsync(alias, cancellationToken);
+        }
+        catch (Exception falha) when (Inconclusiva(falha))
+        {
+            return new(null, null, [], null);
+        }
+        var numero = CodigoValidator.ExigirNumero(pullRequest, nameof(pullRequest));
+        PullRequestDaEntregaDto? lidaPr = null;
+        try
+        {
+            var pr = await provedor.ObterPullRequestAsync(repositorio, numero, cancellationToken);
+            if (repositorio.Corresponde(pr.Repositorio) && pr.Repositorio.IdNoProvedor == repositorio.IdNoProvedor && pr.Numero == numero)
+                lidaPr = new(pr.Estado, pr.ShaDoHead, pr.DeFork);
+        }
+        catch (Exception falha) when (Inconclusiva(falha))
+        {
+        }
+        // Sem leitura da PR, nada decide. Mesclada, fechada ou de fork, ela não é corrigida, mas as revisões são lidas do mesmo jeito: o
+        // pedido de alterações que não vai ser atendido aparece com o motivo.
+        if (lidaPr is null) return new(null, null, [], null);
+        EstadoDoItemDeCodigo? estadoDaIssue = null;
+        IReadOnlyList<string> labels = [];
+        try
+        {
+            var lida = await provedor.ObterIssueAsync(repositorio, CodigoValidator.ExigirNumero(issue, nameof(issue)), cancellationToken);
+            if (repositorio.Corresponde(lida.Repositorio) && lida.Repositorio.IdNoProvedor == repositorio.IdNoProvedor &&
+                lida.Numero == issue && !lida.EhPullRequest)
+                (estadoDaIssue, labels) = (lida.Estado, lida.Labels);
+        }
+        catch (Exception falha) when (Inconclusiva(falha))
+        {
+        }
+        ListaDeRevisoesDto? revisoes = null;
+        try
+        {
+            revisoes = await provedor.ListarRevisoesAsync(repositorio, numero, cancellationToken);
+        }
+        catch (Exception falha) when (Inconclusiva(falha))
+        {
+        }
+        return new(lidaPr, estadoDaIssue, labels, revisoes);
+
+        static bool Inconclusiva(Exception falha) =>
+            falha is FalhaNoProvedorDeCodigoException or InvalidOperationException or ArgumentException;
+    }
+
+    // O ledger que prova a branch da PR: o da execução e, quando ela é a correção de uma PR devolvida pela revisão (#240, AD-165), os
+    // das vezes anteriores da mesma Issue na mesma PR. Só entra quem o vínculo da própria execução liga a esta PR.
+    private async Task<IReadOnlyList<AprovacaoDeAcao>> LedgerDaPrAsync(Execucao execucao, string alias, int issue, int pullRequest,
+        CancellationToken cancellationToken)
+    {
+        var proprio = await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
+        if (issuesDaEsteira is null || await issuesDaEsteira.ObterDaExecucaoAsync(execucao.Id, cancellationToken) is not
+                { PullRequest: { } pr } vinculo || pr != pullRequest || vinculo.Issue != issue ||
+            !string.Equals(vinculo.Alias, alias, StringComparison.OrdinalIgnoreCase))
+            return proprio;
+        var vezes = await ContinuacaoDaPr.VezesAsync(issuesDaEsteira, vinculo.Alias, issue, pr, cancellationToken);
+        if (!ContinuacaoDaPr.EhDevolucao(vezes, vinculo)) return proprio;
+        var anteriores = await ContinuacaoDaPr.LedgerAsync(aprovacoes,
+            vezes.Where(v => v.Id != vinculo.Id && v.CriadaEm <= vinculo.CriadaEm), alias, cancellationToken);
+        return [.. anteriores, .. proprio];
+    }
+
     // ---- fatos de cada ação ----
+
+    // O claim da execução: o da Issue pronta (FatosDoClaimAsync) ou, quando a execução é a correção de uma PR devolvida pela revisão
+    // humana (#240, AD-165), o da retomada (FatosDaRetomadaAsync). Quem decide é o vínculo da própria execução, nunca o chamador.
+    private async Task<(RepositorioDeCodigo, string)> FatosDaReivindicacaoAsync(string alias, int issue, Execucao execucao,
+        CancellationToken cancellationToken) =>
+        await DevolucaoDaExecucaoAsync(execucao, alias, issue, cancellationToken) is { } devolucao
+            ? await FatosDaRetomadaAsync(alias, issue, execucao, devolucao.Vinculo, devolucao.Anteriores, cancellationToken)
+            : await FatosDoClaimAsync(alias, issue, execucao.Codigo, cancellationToken);
+
+    // O vínculo da execução que corrige uma PR devolvida, e as vezes anteriores da mesma Issue nessa PR; nulo nas outras execuções.
+    private async Task<(IssueDaEsteira Vinculo, IReadOnlyList<IssueDaEsteira> Anteriores)?> DevolucaoDaExecucaoAsync(Execucao execucao,
+        string alias, int issue, CancellationToken cancellationToken)
+    {
+        if (issuesDaEsteira is null || await issuesDaEsteira.ObterDaExecucaoAsync(execucao.Id, cancellationToken) is not
+                { PullRequest: { } pr } vinculo || vinculo.Issue != issue ||
+            !string.Equals(vinculo.Alias, alias?.Trim(), StringComparison.OrdinalIgnoreCase))
+            return null;
+        var vezes = await ContinuacaoDaPr.VezesAsync(issuesDaEsteira, vinculo.Alias, issue, pr, cancellationToken);
+        return ContinuacaoDaPr.EhDevolucao(vezes, vinculo)
+            ? (vinculo, vezes.Where(v => v.Id != vinculo.Id && v.CriadaEm <= vinculo.CriadaEm).ToArray())
+            : null;
+    }
+
+    // A retomada da PR devolvida pela revisão humana (#240, AD-165): status:review → status:in-progress, com um comentário do D.A.N.T.E.,
+    // só enquanto tudo o que a devolução leu continua valendo, relido agora no pedido e de novo na remontagem antes de executar: a Issue
+    // aberta e só em status:review, a PR aberta no mesmo repositório, o head dela exatamente no último commit que o D.A.N.T.E. publicou
+    // (a mesma prova da seleção e da worktree, ContinuacaoDaPr.ProvarHeadAsync) e um pedido de alterações pendente, nesse head, de quem
+    // pode autorizar (SinalDeDevolucao), o mesmo que originou a execução e nenhum que uma vez anterior já atendeu. PR mesclada, fechada, com commit de pessoa, pedido desfeito ou Issue que
+    // saiu de revisão: nada é pedido, e nenhuma escrita começa. O payload é o do claim; a base é a branch e o head da PR, de onde a
+    // correção parte.
+    private async Task<(RepositorioDeCodigo, string)> FatosDaRetomadaAsync(string alias, int issue, Execucao execucao,
+        IssueDaEsteira vinculo, IReadOnlyList<IssueDaEsteira> anteriores, CancellationToken cancellationToken)
+    {
+        var politica = politicas?.Obter(alias.Trim().ToLowerInvariant()) ??
+            throw new InvalidOperationException("A política da esteira não está disponível neste host; nada foi pedido.");
+        var pullRequest = vinculo.PullRequest!.Value;
+        var (repositorio, _) = await RepositorioAsync(alias, cancellationToken);
+        var lida = await provedor.ObterIssueAsync(repositorio, CodigoValidator.ExigirNumero(issue, nameof(issue)), cancellationToken);
+        if (!repositorio.Corresponde(lida.Repositorio) || lida.Repositorio.IdNoProvedor != repositorio.IdNoProvedor || lida.Numero != issue)
+            throw new InvalidOperationException("O provedor devolveu outra Issue; nada foi pedido.");
+        if (lida.EhPullRequest || lida.Estado != EstadoDoItemDeCodigo.Aberto)
+            throw new InvalidOperationException($"A Issue #{issue} não está aberta; nada foi pedido.");
+        var status = lida.Labels.Where(l => l.StartsWith(PoliticaDaEsteira.PrefixoDeStatus, StringComparison.Ordinal)).ToArray();
+        if (status is not [TransicoesDeStatus.EmRevisao])
+            throw new InvalidOperationException($"A Issue #{issue} não está em {TransicoesDeStatus.EmRevisao}; nada foi pedido.");
+        var pr = await provedor.ObterPullRequestAsync(repositorio, CodigoValidator.ExigirNumero(pullRequest, nameof(pullRequest)),
+            cancellationToken);
+        if (!repositorio.Corresponde(pr.Repositorio) || pr.Repositorio.IdNoProvedor != repositorio.IdNoProvedor || pr.Numero != pullRequest)
+            throw new InvalidOperationException("O provedor devolveu uma PR de outro repositório; nada foi pedido.");
+        if (pr.Estado == EstadoDoPullRequestDeCodigo.Mesclado)
+            throw new InvalidOperationException($"A PR #{pullRequest} já foi mesclada; nada foi pedido.");
+        if (pr.Estado != EstadoDoPullRequestDeCodigo.Aberto || pr.DeFork)
+            throw new InvalidOperationException($"A PR #{pullRequest} não está aberta neste repositório; nada foi pedido.");
+        var ledger = await ContinuacaoDaPr.LedgerAsync(aprovacoes, anteriores, repositorio.Alias, cancellationToken);
+        var prova = await ContinuacaoDaPr.ProvarHeadAsync(ledger, EfeitoConfirmadoAsync, cancellationToken);
+        if (prova.Pendente is { } incerto)
+            throw new InvalidOperationException($"O avanço da branch da PR #{pullRequest} para " +
+                $"{PayloadDaAcao.Parametro(incerto.Payload, "commit")?[..12]} ficou incerto e o GitHub não o confirma; nada foi pedido.");
+        if (prova.Head is not { } head)
+            throw new InvalidOperationException($"O ledger não prova o commit que o D.A.N.T.E. publicou na PR #{pullRequest}; nada foi pedido.");
+        if (!string.Equals(pr.ShaDoHead, head, StringComparison.OrdinalIgnoreCase))
+            throw new RemontagemRecusadaComAvisoException(IntervencaoNaPr(pullRequest, pr.BranchDoHead, pr.ShaDoHead, head));
+        var revisoes = await provedor.ListarRevisoesAsync(repositorio, pullRequest, cancellationToken);
+        // A revisão pendente é a que esta execução nasceu para atender (gravada no ledger ao nascer), nunca uma que uma vez anterior já
+        // atendeu: a idempotência é pelo id, não pelo horário do GitHub comparado com o relógio local. Sem o ledger de eventos neste host,
+        // vale o horário da vez anterior.
+        var esperada = eventos is null ? null : await ContinuacaoDaPr.RevisaoDaExecucaoAsync(eventos, execucao.Id, cancellationToken);
+        var pedido = eventos is null
+            ? Esteira.SinalDeDevolucao.Ler(revisoes, politica.Autorizadores, head,
+                anteriores.Count == 0 ? vinculo.CriadaEm : anteriores.Max(v => v.CriadaEm))
+            : Esteira.SinalDeDevolucao.Ler(revisoes, politica.Autorizadores, head, DateTimeOffset.MinValue,
+                await ContinuacaoDaPr.RevisoesAtendidasAsync(eventos, anteriores, cancellationToken));
+        if (pedido is null)
+            throw new InvalidOperationException($"A PR #{pullRequest} não tem, no head {head[..12]}, um pedido de alterações pendente de " +
+                "quem pode autorizar; nada foi pedido.");
+        if (esperada is { } revisao && pedido.IdDaRevisao != revisao)
+            throw new InvalidOperationException($"O pedido de alterações que vale agora na PR #{pullRequest} não é o que originou a " +
+                $"execução {execucao.Codigo}; nada foi pedido.");
+        var comentario = $"Issue retomada pelo D.A.N.T.E. para a execução {execucao.Codigo}: a revisão de {pedido.Revisor.Login} pediu " +
+                         $"alterações na PR #{pullRequest} em `{head[..12]}`. A correção vai à mesma branch e à mesma PR, sem reescrever o " +
+                         "histórico; revisão e merge são humanos.";
+        return (repositorio, Json(new Dictionary<string, string>
+        {
+            ["adicionar"] = TransicoesDeStatus.EmAndamento,
+            ["base_branch"] = CodigoValidator.ExigirBranchDoDante(pr.BranchDoHead),
+            ["base_sha"] = head,
+            ["comentario"] = comentario,
+            ["issue"] = Numero(issue),
+            ["issue_id"] = Numero(lida.IdNoProvedor),
+            ["politica_hash"] = politica.Hash,
+            ["politica_versao"] = Numero(politica.Versao),
+            ["remover"] = TransicoesDeStatus.EmRevisao,
+            ["repositorio_id"] = Numero(repositorio.IdNoProvedor!.Value)
+        }));
+    }
 
     // A Issue tem de ser agora a candidata da esteira (todos os gates da AD-80, relidos), e o payload leva a identidade
     // da reavaliação: IDs, base lida no provedor e a política. Qualquer mudança até a execução muda o hash.
@@ -349,8 +516,9 @@ public sealed class MutacoesDeCodigoAppService(
         if (pr.Estado != EstadoDoPullRequestDeCodigo.Aberto || pr.DeFork)
             throw new InvalidOperationException($"A PR #{pullRequest} não está aberta neste repositório; nada foi pedido.");
         var idDoRepositorio = Numero(repositorio.IdNoProvedor!.Value);
-        // A abertura que criou esta PR (#416): "já aplicada" ou outra PR da mesma branch não contam.
-        var ledger = await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
+        // A abertura que criou esta PR (#416): "já aplicada" ou outra PR da mesma branch não contam. Na correção de uma PR devolvida pela
+        // revisão humana (#240, AD-165), a abertura e a cadeia publicada vêm também das vezes anteriores ligadas a esta PR pelo vínculo.
+        var ledger = await LedgerDaPrAsync(execucao, repositorio.Alias, issue, pullRequest, cancellationToken);
         var abertura = ledger.Any(a =>
             a.Alvo == repositorio.Alias && PayloadDaAcao.Parametro(a.Payload, "repositorio_id") == idDoRepositorio &&
             PayloadDaAcao.Parametro(a.Payload, "issue") == Numero(issue) &&
@@ -469,7 +637,7 @@ public sealed class MutacoesDeCodigoAppService(
                 "nada foi pedido.");
 
         var idDoRepositorio = Numero(repositorio.IdNoProvedor!.Value);
-        var ledger = await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
+        var ledger = await LedgerDaPrAsync(execucao, repositorio.Alias, issue, pullRequest, cancellationToken);
         var doPedido = ledger.Where(a => a.Alvo == repositorio.Alias &&
             PayloadDaAcao.Parametro(a.Payload, "repositorio_id") == idDoRepositorio &&
             PayloadDaAcao.Parametro(a.Payload, "issue") == Numero(issue) &&
@@ -550,7 +718,7 @@ public sealed class MutacoesDeCodigoAppService(
 
         (RepositorioDeCodigo Repositorio, string Parametros) fatos;
         if (ReferenceEquals(acao, CatalogoDeAcoes.ReivindicarIssue))
-            fatos = await FatosDoClaimAsync(alias, Inteiro("issue"), execucao.Codigo, cancellationToken);
+            fatos = await FatosDaReivindicacaoAsync(alias, Inteiro("issue"), execucao, cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.PublicarBranch))
         {
             var (repositorio, baseLida) = await RepositorioAsync(alias, cancellationToken);

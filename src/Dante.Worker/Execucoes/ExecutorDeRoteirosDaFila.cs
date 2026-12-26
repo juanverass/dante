@@ -239,8 +239,9 @@ public sealed class ExecutorDeRoteirosDaFila(
                     await FalharAsync(alvo, controle, roteiro, recusaDaReserva);
                     return;
                 }
+                // A worktree acabou de nascer com a PR relida (ContinuacaoDaPr.BaseAsync): a primeira sessão não a lê de novo.
                 await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
-                    PromptDeImplementacao(roteiro, participante, objetivo) + continuacao, cancellationToken);
+                    PromptDeImplementacao(roteiro, participante, objetivo) + continuacao, cancellationToken, prRelida: true);
                 break;
             case TipoDePassoDoRoteiro.Corrigir:
                 // Sem capacidade: CapacidadeDeWorktreesIndisponivelException, o processador espera sem contar tentativa.
@@ -294,10 +295,13 @@ public sealed class ExecutorDeRoteirosDaFila(
         if (texto is not null) await AvisarAsync(alvo.Canal, alvo.IdDoUsuarioNoCanal, alvo.Codigo, texto, cancellationToken);
     }
 
-    // Implementar ou corrigir: sessão de escrita confinada só nas worktrees prontas da execução.
+    // Implementar ou corrigir: sessão de escrita confinada só nas worktrees prontas da execução. Na correção de uma PR devolvida (#240,
+    // AD-165), a PR é relida antes de cada sessão de escrita (a primeira, a da continuação na worktree pronta, a do passo de correção e cada
+    // uma depois da validação reprovada): mesclada, fechada ou com commit de uma pessoa, nenhuma sessão começa sobre o head antigo, e o
+    // passo falha com o motivo. prRelida: quem chama acabou de relê-la para preparar a worktree.
     private async Task EscreverAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, RoteiroDaExecucaoDto roteiro,
         PassoExecutadoDto passo, ParticipanteDaExecucaoDto participante, VersaoDoAgenteDto versao, string prompt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool prRelida = false)
     {
         var configuracao = versao.Configuracao;
         var perfil = configuracao.PerfilPadrao;
@@ -333,7 +337,9 @@ public sealed class ExecutorDeRoteirosDaFila(
                 ? MonitorarAsync(roteiro, controle, intervaloDoMonitoramento(politica), fimDoTurno.Token) : Task.CompletedTask;
             try
             {
-                resultado = await TurnoAsync(alvo, controle, roteiro, pedido, prompt, lembrete: null, limite, cancellationToken);
+                resultado = !prRelida && await PrDaDevolucaoMudouAsync(alvo.IdExecucao, cancellationToken) is { } mudouAntes
+                    ? new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: mudouAntes)
+                    : await TurnoAsync(alvo, controle, roteiro, pedido, prompt, lembrete: null, limite, cancellationToken);
                 // Build e testes no host, com a sessão já encerrada. Reprovado, uma sessão nova do mesmo agente recebe a falha e
                 // corrige na mesma worktree. Esgotadas as correções, o passo segue, e o revisor e o gate veem a reprovação.
                 for (var tentativa = 1; resultado.EstadoFinal == EstadoDaEtapa.Concluida &&
@@ -372,6 +378,12 @@ public sealed class ExecutorDeRoteirosDaFila(
                         saturadaNaCorrecao = limite.Erro ?? $"a conta {configuracao.Driver} atingiu o limite de uso do provider " +
                             $"até {fechadaAte:u}; a sessão de correção não foi aberta.";
                         resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: saturadaNaCorrecao);
+                        break;
+                    }
+                    // A validação pode demorar: a PR é relida antes da sessão de correção, que não começa sobre um head que mudou.
+                    if (await PrDaDevolucaoMudouAsync(alvo.IdExecucao, cancellationToken) is { } mudouNaValidacao)
+                    {
+                        resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: mudouNaValidacao);
                         break;
                     }
                     resultado = await TurnoAsync(alvo, controle, roteiro, pedido, PromptDaValidacao(prompt, validado), lembrete: null,
@@ -732,7 +744,25 @@ public sealed class ExecutorDeRoteirosDaFila(
         try
         {
             var repositorio = new RepositorioCadastrado(roteiro.AliasDoRepositorio, roteiro.CheckoutDoRepositorio);
-            var baseDoClaim = await BaseDoClaimAsync(alvo.IdExecucao, roteiro, cancellationToken);
+            // A correção de uma PR devolvida pela revisão (#240, AD-165) parte da branch da PR, no último commit que o D.A.N.T.E. publicou
+            // nela, pela mesma prova da seleção, com a PR relida agora: a worktree é recriada a partir do head da PR, sem branch nova e sem
+            // reescrever o histórico. Sem essa prova, ou com a PR fechada, mesclada ou com commit de uma pessoa, a correção não começa, com
+            // o motivo: nunca cai na base do claim nem numa branch nova. A worktree de uma vez anterior que ainda monta a branch sai do disco
+            // antes, só se estiver limpa e no commit publicado; nesse commit com trabalho não publicado, a correção continua nela.
+            var continuacao = await ContinuacaoAsync(alvo.IdExecucao, cancellationToken);
+            if (continuacao is { Recusa: { } semBase }) return $"a correção da PR devolvida não começa: {semBase}";
+            var correcao = continuacao?.Base;
+            string? adotada = null;
+            if (correcao is not null)
+            {
+                var branchDaPr = await PrepararBranchDaPrAsync(correcao, roteiro.AliasDoRepositorio, cancellationToken);
+                if (branchDaPr.Recusa is { } ocupada) return $"a correção da PR devolvida não começa: {ocupada}";
+                adotada = branchDaPr.Adotada;
+                if (branchDaPr.Preservado is { } guardado)
+                    logger.LogInformation("Roteiro {Execucao}: o commit entregue e não publicado da worktree {Worktree} ficou em {Ref}; " +
+                        "a correção continua do head da PR", alvo.Codigo, adotada, guardado);
+            }
+            var baseDoClaim = correcao?.Head ?? await BaseDoClaimAsync(alvo.IdExecucao, roteiro, cancellationToken);
             try
             {
                 planejada = await gerenciador!.PlanejarAsync(repositorio, alvo.NumeroDaExecucao, participante.Handle,
@@ -748,6 +778,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                 planejada = await gerenciador!.PlanejarAsync(repositorio, alvo.NumeroDaExecucao, participante.Handle,
                     cancellationToken, baseDoClaim);
             }
+            if (correcao is not null) planejada = planejada with { Branch = correcao.Branch, Caminho = adotada ?? planejada.Caminho };
             reservas = await controle.ReservarWorktreesAsync([planejada], Maquina, cancellationToken);
         }
         catch (WorktreeInvalidaException exception)
@@ -772,6 +803,37 @@ public sealed class ExecutorDeRoteirosDaFila(
         }
         await controle.MarcarWorktreesProntasAsync(cancellationToken);
         return await ValidarWorktreesAsync(controle.Worktrees, cancellationToken);
+    }
+
+    // A branch e o head da PR que esta execução corrige, ou por que não há como prová-los; nulo quando ela não é a correção de uma PR
+    // devolvida. O avanço incerto conta com a confirmação do provedor, como na seleção e na publicação.
+    private async Task<Dante.Application.IntegracaoDeCodigo.ContinuacaoDaExecucao?> ContinuacaoAsync(Guid idExecucao,
+        CancellationToken cancellationToken, string semEscrita = "nada é preparado e nenhum agente começa")
+    {
+        await using var escopo = escopos.CreateAsyncScope();
+        // Sem a integração de código no host, nenhum efeito incerto é confirmado: a correção que dependa de um não começa.
+        var mutacoes = escopo.ServiceProvider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>();
+        // A PR é relida imediatamente antes de a worktree nascer: sem a integração de código no host, ela não é lida, e nada começa.
+        return await Dante.Application.IntegracaoDeCodigo.ContinuacaoDaPr.BaseAsync(
+            escopo.ServiceProvider.GetRequiredService<IIssueDaEsteiraRepository>(),
+            escopo.ServiceProvider.GetRequiredService<IAprovacaoDeAcaoRepository>(), idExecucao,
+            (incerta, token) => mutacoes?.EfeitoConfirmadoAsync(incerta, token) ?? Task.FromResult<bool?>(null), cancellationToken,
+            async (vinculo, token) => mutacoes is null ? null
+                : (await mutacoes.LerEntregaAsync(vinculo.Alias, vinculo.Issue, vinculo.PullRequest, token)).PullRequest, semEscrita);
+    }
+
+    // Por que a sessão de escrita da correção devolvida não pode começar agora (a PR relida mudou, ou o ledger não prova o head); nulo
+    // quando pode, ou quando a execução não é a correção de uma PR devolvida.
+    private async Task<string?> PrDaDevolucaoMudouAsync(Guid idExecucao, CancellationToken cancellationToken) =>
+        await ContinuacaoAsync(idExecucao, cancellationToken, "nenhuma sessão de escrita começa") is { Recusa: { } recusa }
+            ? $"a correção da PR devolvida não continua: {recusa}" : null;
+
+    private async Task<BranchDaPrPreparada> PrepararBranchDaPrAsync(Dante.Application.IntegracaoDeCodigo.BaseDaCorrecao correcao,
+        string alias, CancellationToken cancellationToken)
+    {
+        await using var escopo = escopos.CreateAsyncScope();
+        return await escopo.ServiceProvider.GetRequiredService<IReservasDeWorktreeAppService>().PrepararBranchDaPrAsync(
+            correcao.ExecucoesAnteriores, alias, correcao.Branch, correcao.Head, Maquina, cancellationToken);
     }
 
     // Com claim executado, a worktree parte do commit que ele congelou (#369, AD-97): o checkout cadastrado

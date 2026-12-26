@@ -64,5 +64,9 @@ public enum TipoDeEventoDeOrquestracao
     // Recuperação pela esteira sob autorização prévia (#450, AD-142); a etapa é a que continua o trabalho. Dados: autorização, rodada,
     // contagem, limite e causa, nunca texto do agente.
     RodadaAdicionalConcedida,
-    EscritaRetomada
+    EscritaRetomada,
+    // A esteira decidiu interromper a correção de uma PR devolvida pela revisão humana (#240, AD-165). Dados: o motivo, já redigido. A
+    // partir dele, a vez só devolve a Issue a status:review e termina: nada mais é escrito nem publicado, mesmo que a recusa que a parou
+    // desapareça depois. Acrescentado no fim: o tipo é gravado como número.
+    CorrecaoInterrompida
 }

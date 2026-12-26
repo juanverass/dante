@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Dante.Application.Execucoes;
 using Dante.Application.Grupos;
@@ -33,12 +34,17 @@ public sealed class EsteiraAppService(
     IValidacaoDoArtefato? validacao = null,
     IEspacoDoHost? espaco = null,
     OpcoesDaOrdemDaEsteira? ordem = null,
-    IDisparosDeCi? disparos = null) : IEsteiraAppService
+    IDisparosDeCi? disparos = null,
+    SinaisDoCiDasPrs? sinaisDoCi = null,
+    IControleDeExecucoesAppService? controle = null,
+    IEventoDeOrquestracaoRepository? eventos = null) : IEsteiraAppService
 {
     // Espera antes de repetir um passo sem efeito ou de voltar ao provedor que falhou. O CI nunca é esperado (#497, AD-163).
     private static readonly TimeSpan Reconsulta = TimeSpan.FromMinutes(1);
     // Quanto um efeito incerto é conferido no provedor antes de virar decisão do dono.
     private static readonly TimeSpan JanelaDeConferencia = TimeSpan.FromMinutes(10);
+    // Quanto vale a leitura de uma PR devolvida fechada sem merge (#240, AD-165): ela pode ser reaberta e receber outro pedido.
+    public static readonly TimeSpan ReleituraDaPrFechada = TimeSpan.FromMinutes(10);
     // Marca no motivo a Issue que já tentou continuar e não pôde: só o dono a reabre.
     private const string NaoRecuperada = "Não foi recuperada";
     private const int LimiteDaDescricao = RoteiroDaExecucao.TamanhoMaximoDoObjetivo - 1500;
@@ -97,6 +103,12 @@ public sealed class EsteiraAppService(
         // O projeto precisa de validação para a esteira aprovar sozinha: sem ela, cada Issue pararia no fim, com a cota já gasta.
         else if (autorizacao.Acoes.Contains(AutorizacaoPrevia.DecidirArtefato) && validacao?.Configurada(autorizacao.Alias) != true)
             semNovas = "o projeto não declara validação de build e testes";
+        // PRs entregues que a revisão humana devolveu (#240, AD-165): disputam a vaga pela prioridade da Issue, como qualquer trabalho, e
+        // não a ocupam enquanto esperam. A política tem de ser a autorizada: é ela que diz quem pode devolver.
+        var avisos = new List<string>();
+        var devolvidas = politicaVigente ? await DevolvidasAsync(autorizacao, politica!, avisos, cancellationToken) : [];
+        foreach (var devolvida in devolvidas.Values)
+            opcoes.Add(new(devolvida.Issue, politica!.OrdemDe(devolvida.Labels), false) { Devolvida = true });
         // Retomadas empatadas na prioridade desempatam por quem destrava mais, e isso vem da seleção, mesmo sem admitir Issue nova
         // (limite atingido ou sem validação). A mesma seleção única da volta; com a política trocada, não se lê nada e vale o número.
         var primeira = opcoes.Count == 0 ? 0 : opcoes.Min(o => o.Prioridade);
@@ -132,14 +144,16 @@ public sealed class EsteiraAppService(
                     if (anteriores is null && autorizacao.Substitui is { } anterior)
                         jaAssumidas.UnionWith((await issues.ListarDaCadeiaAsync(anterior, cancellationToken)).Select(i => i.Issue)
                             .Except(autorizacao.Refazer));
+                    // A devolvida pela revisão disputa a vaga só como correção: nunca também como Issue nova.
                     foreach (var candidata in lida.Candidatas.Where(c => autorizacao.AdmiteIssue(c.Identidade.Numero) &&
-                                 !jaAssumidas.Contains(c.Identidade.Numero) && !retomadas.ContainsKey(c.Identidade.Numero)))
+                                 !jaAssumidas.Contains(c.Identidade.Numero) && !retomadas.ContainsKey(c.Identidade.Numero) &&
+                                 !devolvidas.ContainsKey(c.Identidade.Numero)))
                         candidatas.TryAdd(candidata.Identidade.Numero, candidata);
                     if (candidatas.Count == 0) semNovas = ExplicacaoDaSelecao.SemCandidata(autorizacao, assumidas, jaAssumidas, lida);
                 }
             }
         }
-        if (opcoes.Count == 0 && semNovas is not null) return new(semNovas, RepetirApos: repetir);
+        if (opcoes.Count == 0 && semNovas is not null) return new(ComAvisos(autorizacao.Alias, semNovas, avisos), RepetirApos: repetir);
 
         var destrava = OrdemDaEsteira.Destravadas(bloqueadas, opcoes.Select(o => o.Issue).Concat(candidatas.Keys),
             ilegiveis.Union(apagadas));
@@ -150,11 +164,39 @@ public sealed class EsteiraAppService(
         }));
 
         var recusas = new List<string>();
-        var usaveis = candidatas.Count == 0 ? [] : await GruposAsync(autorizacao, emAndamento, recusas, cancellationToken);
+        var usaveis = candidatas.Count == 0 && devolvidas.Count == 0 ? [] : await GruposAsync(autorizacao, emAndamento, recusas, cancellationToken);
         foreach (var opcao in OrdemDaEsteira.Ordenar(opcoes, agora, espera))
         {
             if (opcao.Retomada) return await ReabrirAsync(retomadas[opcao.Issue], Motivo(opcao), cancellationToken);
             if (usaveis.Count == 0) continue;
+            if (opcao.Devolvida)
+            {
+                // A correção nasce na mesma PR, sem plano de Issue nova: a Issue já é do D.A.N.T.E. e está em revisão; a retomada a tira de lá.
+                var devolvida = devolvidas[opcao.Issue];
+                var (correcao, recusaDaCorrecao) = await ObjetivoDaCorrecaoAsync(autorizacao, devolvida, cancellationToken);
+                if (correcao is null)
+                {
+                    recusas.Add($"#{opcao.Issue}: {recusaDaCorrecao}");
+                    continue;
+                }
+                // O mesmo plano Sombra da escrita, sem a seleção da Issue nova: grupo, agentes, confinamento, cotas e mutações, com Claude
+                // implementando e Codex revisando. O grupo que não serve à correção pode servir a uma Issue nova: continua na lista.
+                foreach (var (autorizado, grupo) in usaveis)
+                {
+                    var plano = await planos.PlanejarCorrecaoAsync(new(autorizacao.Alias, autorizado.Nome, opcao.Issue), cancellationToken);
+                    if (plano.Situacao == SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana && plano.HashDoGrupo == autorizado.HashDaVersao)
+                        return new(ComAvisos(autorizacao.Alias, Motivo(opcao), avisos), opcao.Issue, grupo, correcao)
+                        {
+                            Tentativa = 1 + assumidas.Where(i => i.Issue == opcao.Issue).Select(i => i.Tentativa).DefaultIfEmpty().Max(),
+                            Prioridade = opcao.Prioridade,
+                            Devolucao = new(devolvida.PullRequest, devolvida.Sinal.IdDaRevisao),
+                            HeadDevolvido = devolvida.Sinal.Head
+                        };
+                    recusas.Add($"#{opcao.Issue} ({autorizado.Nome}): " +
+                        $"{plano.Bloqueadores.FirstOrDefault()?.Motivo ?? "o plano da correção mudou durante a leitura"}");
+                }
+                continue;
+            }
             var candidata = candidatas[opcao.Issue];
             var (objetivo, recusa) = await ObjetivoAsync(candidata, politica!, cancellationToken);
             if (objetivo is null)
@@ -170,7 +212,7 @@ public sealed class EsteiraAppService(
                 var plano = await planos.PlanejarAsync(new(autorizacao.Alias, autorizado.Nome, candidata.Identidade.Numero,
                     candidata.Identidade.ShaDaBase), cancellationToken);
                 if (plano.Situacao == SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana && plano.HashDoGrupo == autorizado.HashDaVersao)
-                    return new(Motivo(opcao), candidata.Identidade.Numero, grupo, objetivo)
+                    return new(ComAvisos(autorizacao.Alias, Motivo(opcao), avisos), candidata.Identidade.Numero, grupo, objetivo)
                     {
                         Tentativa = 1 + assumidas.Where(i => i.Issue == opcao.Issue).Select(i => i.Tentativa).DefaultIfEmpty().Max(),
                         Prioridade = opcao.Prioridade
@@ -180,10 +222,182 @@ public sealed class EsteiraAppService(
                 usaveis.RemoveAt(0);
             }
         }
-        return new(recusas.Count == 0 ? semNovas ?? "nenhuma Issue elegível" : string.Join("; ", recusas.Take(3)), RepetirApos: repetir);
+        return new(ComAvisos(autorizacao.Alias,
+                recusas.Count == 0 ? semNovas ?? "nenhuma Issue elegível" : string.Join("; ", recusas.Take(3)), avisos),
+            RepetirApos: repetir);
 
         string Motivo(OpcaoDaEsteira opcao) => OrdemDaEsteira.Motivo(opcao,
             politica is not null && opcao.Prioridade < politica.Prioridades.Count ? politica.Prioridades[opcao.Prioridade] : null, agora, espera);
+    }
+
+    // O resumo mostra até três avisos de impedimento da devolução. Com mais, o rodízio do registro do host (SinaisDoCiDasPrs.AvisosDaEscolha)
+    // traz primeiro os ainda não mostrados, e o resumo diz quantos ficaram para as próximas escolhas: nenhum motivo fica oculto para sempre.
+    // Sem o registro, todos aparecem.
+    private string ComAvisos(string alias, string motivo, IReadOnlyList<string> avisos)
+    {
+        if (avisos.Count == 0) return motivo;
+        var distintos = avisos.Distinct(StringComparer.Ordinal).Count();
+        var mostrados = sinaisDoCi?.AvisosDaEscolha(alias, avisos, LimiteDeAvisos) ?? avisos.Distinct(StringComparer.Ordinal).ToArray();
+        var resto = distintos - mostrados.Count;
+        return $"{motivo}; {string.Join("; ", mostrados)}" +
+               (resto > 0 ? $"; mais {resto} {(resto == 1 ? "aviso aparece" : "avisos aparecem")} nas próximas escolhas" : "");
+    }
+
+    private const int LimiteDeAvisos = 3;
+
+    // Uma PR devolvida pela revisão humana, com o que a correção precisa: as vezes da Issue nessa PR, a revisão e as labels.
+    private sealed record Devolvida(int Issue, int PullRequest, IReadOnlyList<IssueDaEsteira> Vezes, DevolucaoPelaRevisao Sinal,
+        IReadOnlyList<string> Labels);
+
+    // As PRs que a revisão humana devolveu à fila de correção (#240, AD-165), lidas só no provedor de código (nunca no CI) e sem sessão
+    // de IA. Só na operação permanente, a única que admite outra vez da mesma Issue, com a decisão do artefato e o avanço da branch
+    // concedidos e a validação declarada (a correção passa pelos mesmos controles de qualquer entrega). Só as do dono: a última vez da
+    // Issue no projeto é dele, entregou a PR (ou é uma correção dela que terminou sem publicar) e nenhuma vez da Issue está em curso.
+    // A fila de correção é a da esteira: a Issue em status:review com um pedido de alterações pendente entra nela, e sai quando a vez da
+    // correção começa; a vez termina publicada (entregue) ou com o motivo (encerrada), e a Issue fica de novo só em status:review, onde a
+    // label sempre esteve. A Issue que não está em status:review (uma pessoa a pôs de volta em status:ready, por exemplo) não é devolvida:
+    // ela volta pela fila de Issues novas, nunca pelas duas.
+    // Com um pedido pendente, o que impede a correção vai para avisos, com o motivo: PR mesclada, fechada ou de fork, Issue fechada ou
+    // fora de status:review, correção anterior ainda sem fim, head que não é o último commit que o D.A.N.T.E. publicou (pela mesma prova
+    // da worktree e da publicação, ContinuacaoDaPr.ProvarHeadAsync), ou pedido sobre um commit que já não é o head.
+    // Idempotente: a revisão que devolveu fica gravada na vez que a atende (ContinuacaoDaPr.RevisoesAtendidasAsync), e um replay dela não
+    // devolve de novo, mesmo depois de a correção terminar sem publicar.
+    private async Task<Dictionary<int, Devolvida>> DevolvidasAsync(AutorizacaoPrevia autorizacao, PoliticaDaEsteira politica,
+        List<string> avisos, CancellationToken cancellationToken)
+    {
+        var devolvidas = new Dictionary<int, Devolvida>();
+        if (!autorizacao.EhPermanente || !autorizacao.Cobre(AutorizacaoPrevia.DecidirArtefato, autorizacao.Alias, fila.Agora) ||
+            !autorizacao.Acoes.Contains(CatalogoDeAcoes.AtualizarBranch.Nome) || validacao?.Configurada(autorizacao.Alias) != true)
+            return devolvidas;
+        var doProjeto = await issues.ListarDoProjetoAsync(autorizacao.Alias, cancellationToken);
+        if (!doProjeto.Any(i => i is { Estado: EstadoDaIssueDaEsteira.Entregue or EstadoDaIssueDaEsteira.Encerrada, PullRequest: not null }))
+            return devolvidas;
+        var doDono = (await DoDonoAsync(autorizacao, cancellationToken)).Select(i => i.Id).ToHashSet();
+        foreach (var daIssue in doProjeto.GroupBy(i => i.Issue))
+        {
+            var ultima = daIssue.MaxBy(i => i.CriadaEm)!;
+            if (!doDono.Contains(ultima.Id) || ultima.PullRequest is not { } pr || daIssue.Any(EmCurso)) continue;
+            var vezes = daIssue.Where(i => i.PullRequest == pr).OrderBy(i => i.CriadaEm).ToArray();
+            if (ultima.Estado != EstadoDaIssueDaEsteira.Entregue &&
+                !(ultima.Estado == EstadoDaIssueDaEsteira.Encerrada && ContinuacaoDaPr.EhDevolucao(vezes, ultima))) continue;
+            // A PR que a devolução já viu mesclada ou de fork não é lida de novo; o motivo de não corrigir fica com ela. A fechada sem merge
+            // pode ser reaberta: a conclusão dela vale só por ReleituraDaPrFechada, e depois a PR é lida de novo. A conclusão é só desta
+            // leitura: a PR que a leitura do CI viu encerrada antes (AD-163) ainda é lida aqui, e o pedido nela aparece.
+            if (sinaisDoCi?.DevolucaoEncerrada(autorizacao.Alias, pr, fila.Agora, out var guardado) == true)
+            {
+                if (guardado is not null) avisos.Add(guardado);
+                continue;
+            }
+            var lida = await mutacoes.LerDevolucaoAsync(autorizacao.Alias, daIssue.Key, pr, cancellationToken);
+            if (lida is not { PullRequest: { } prLida, Revisoes: { } revisoes }) continue;
+            // Idempotência pelo id da revisão que cada correção atendeu (gravado no ledger ao nascer), nunca pelo horário: o da revisão é
+            // do GitHub, o da vez é local. Sem o ledger de eventos neste host, vale o horário da última vez.
+            var pedido = eventos is null ? SinalDeDevolucao.Pedido(revisoes, politica.Autorizadores, ultima.CriadaEm)
+                : SinalDeDevolucao.Pedido(revisoes, politica.Autorizadores, DateTimeOffset.MinValue,
+                    await ContinuacaoDaPr.RevisoesAtendidasAsync(eventos, vezes, cancellationToken));
+            string? Aviso(string impedimento) => pedido is null ? null
+                : $"#{daIssue.Key}: a revisão de {pedido.Revisor.Login} pediu alterações na PR #{pr}, mas {impedimento}; nada é corrigido";
+            if (prLida.Estado != EstadoDoPullRequestDeCodigo.Aberto || prLida.DeFork)
+            {
+                var aviso = Aviso(prLida switch
+                {
+                    { Estado: EstadoDoPullRequestDeCodigo.Mesclado } => "a PR já foi mesclada",
+                    { Estado: not EstadoDoPullRequestDeCodigo.Aberto } => "a PR foi fechada sem merge",
+                    _ => "a PR é de um fork"
+                });
+                sinaisDoCi?.EncerrarDevolucao(autorizacao.Alias, pr, aviso,
+                    prLida is { Estado: not EstadoDoPullRequestDeCodigo.Mesclado, DeFork: false } ? fila.Agora + ReleituraDaPrFechada : null);
+                if (aviso is not null) avisos.Add(aviso);
+                continue;
+            }
+            // Sem pedido pendente nada muda; sem leitura conclusiva da Issue, a próxima volta lê de novo.
+            if (pedido is null || lida.EstadoDaIssue is not { } estadoDaIssue) continue;
+            var impedimento = estadoDaIssue != EstadoDoItemDeCodigo.Aberto ? "a Issue não está aberta"
+                : !lida.Labels.Contains(TransicoesDeStatus.EmRevisao, StringComparer.Ordinal)
+                    ? $"a Issue não está em {TransicoesDeStatus.EmRevisao}"
+                    : await CorrecaoSemFimAsync(vezes, cancellationToken);
+            if (impedimento is null)
+            {
+                var ledger = await ContinuacaoDaPr.LedgerAsync(aprovacoes, vezes, autorizacao.Alias, cancellationToken);
+                var prova = await ContinuacaoDaPr.ProvarHeadAsync(ledger, mutacoes.EfeitoConfirmadoAsync, cancellationToken);
+                impedimento = prova.Pendente is { } incerto
+                    ? $"o avanço da branch da PR para {PayloadDaAcao.Parametro(incerto.Payload, "commit")?[..12]} ficou incerto e o GitHub " +
+                      "não o confirma"
+                    : !Igual(prova.Head, prLida.ShaDoHead) ? $"a PR tem commit que não é do D.A.N.T.E. ({prLida.ShaDoHead[..12]})"
+                    : !Igual(pedido.Head, prLida.ShaDoHead)
+                        ? $"o pedido foi feito no commit {pedido.Head[..12]}, que já não é o head da PR ({prLida.ShaDoHead[..12]}); " +
+                          "peça de novo no head atual"
+                    : null;
+            }
+            if (impedimento is not null)
+            {
+                avisos.Add(Aviso(impedimento)!);
+                continue;
+            }
+            devolvidas[daIssue.Key] = new(daIssue.Key, pr, vezes, pedido, lida.Labels);
+        }
+        return devolvidas;
+
+        static bool Igual(string? a, string? b) => a is not null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // A vez é a correção de uma PR devolvida, a retomada dela tirou a Issue de status:review e nada a devolveu ainda, sem outra ação dela
+    // em voo ou de efeito incerto: o fim dela tem de passar pelo encaminhamento.
+    private async Task<bool> RetomadaSemRetornoAsync(IssueDaEsteira issue, CancellationToken cancellationToken)
+    {
+        if (issue.PullRequest is not { } pr ||
+            !ContinuacaoDaPr.EhDevolucao(await ContinuacaoDaPr.VezesAsync(issues, issue.Alias, issue.Issue, pr, cancellationToken), issue))
+            return false;
+        var acoes = await aprovacoes.ListarDaExecucaoAsync(issue.IdExecucao, cancellationToken);
+        bool Executada(DefinicaoDeAcao acao) => acoes.Any(a => a.Acao == acao.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada);
+        return Executada(CatalogoDeAcoes.ReivindicarIssue) && !Executada(CatalogoDeAcoes.EncaminharParaRevisao) &&
+               !acoes.Any(a => a.Acao != CatalogoDeAcoes.EncaminharParaRevisao.Nome &&
+                   a.Estado is EstadoDaAprovacaoDeAcao.Incerto or EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao);
+    }
+
+    private const string ChaveDoMotivoDaInterrupcao = "motivo";
+
+    // O motivo com que a esteira interrompeu esta correção (#240, AD-165), gravado no ledger de eventos; nulo se ela não foi interrompida
+    // ou se o host não tem o ledger de eventos.
+    private async Task<string?> InterrupcaoDaCorrecaoAsync(Guid idExecucao, CancellationToken cancellationToken)
+    {
+        if (eventos is null) return null;
+        foreach (var evento in await eventos.ConsultarDoTipoAsync([idExecucao], TipoDeEventoDeOrquestracao.CorrecaoInterrompida, cancellationToken))
+        {
+            if (string.IsNullOrEmpty(evento.Dados)) return "correção interrompida";
+            try
+            {
+                using var json = JsonDocument.Parse(evento.Dados);
+                return json.RootElement.ValueKind == JsonValueKind.Object &&
+                       json.RootElement.TryGetProperty(ChaveDoMotivoDaInterrupcao, out var motivo) && motivo.ValueKind == JsonValueKind.String &&
+                       !string.IsNullOrWhiteSpace(motivo.GetString())
+                    ? motivo.GetString() : "correção interrompida";
+            }
+            catch (JsonException)
+            {
+                return "correção interrompida";
+            }
+        }
+        return null;
+    }
+
+    // A correção anterior da mesma PR que terminou sem publicar, mas cuja execução ainda não acabou (o resultado espera a decisão do dono
+    // no gate, ou a execução parou à espera dele): a worktree e a branch dela continuam em uso, e outra correção não começa por cima.
+    private async Task<string?> CorrecaoSemFimAsync(IReadOnlyList<IssueDaEsteira> vezes, CancellationToken cancellationToken)
+    {
+        foreach (var vez in vezes.Where(v => v.Estado == EstadoDaIssueDaEsteira.Encerrada))
+            if (await execucoes.ObterPorIdAsync(vez.IdExecucao, cancellationToken) is { Terminal: false } execucao)
+                return $"a correção anterior ({execucao.Codigo}) ainda não terminou; decida o resultado dela ou cancele-a";
+        return null;
+    }
+
+    // O objetivo da correção: o pedido da revisão e, como contexto, a tarefa da primeira vez da Issue (quando a redação não a alterou).
+    private async Task<(string? Objetivo, string? Recusa)> ObjetivoDaCorrecaoAsync(AutorizacaoPrevia autorizacao, Devolvida devolvida,
+        CancellationToken cancellationToken)
+    {
+        var original = await roteiros.ObterAsync(devolvida.Vezes[0].IdExecucao, cancellationToken);
+        return ObjetivoDaDevolucao.Montar(autorizacao.Alias, devolvida.Issue, devolvida.PullRequest, devolvida.Sinal,
+            original is { ObjetivoAlteradoPelaRedacao: false } ? original.ObjetivoRedigido : null);
     }
 
     private static bool EmCurso(IssueDaEsteira issue) => issue.Estado is EstadoDaIssueDaEsteira.EmAndamento or EstadoDaIssueDaEsteira.AguardandoPessoa;
@@ -233,7 +447,12 @@ public sealed class EsteiraAppService(
         foreach (var issue in (await DoDonoAsync(autorizacao, cancellationToken)).Where(i => i.Estado == EstadoDaIssueDaEsteira.AguardandoPessoa))
         {
             if ((await execucoes.ObterPorIdAsync(issue.IdExecucao, cancellationToken))?.Estado != EstadoDaExecucao.Cancelada) continue;
-            issue.EncerrarSemEntrega("execução cancelada", fila.Agora);
+            // A correção devolvida (#240, AD-165) cuja retomada tirou a Issue de status:review não termina aqui: volta à esteira, que a
+            // encaminha de volta à revisão antes de encerrar a vez com o motivo da execução (DecisaoDaEsteira.FimSemEntrega).
+            if (await RetomadaSemRetornoAsync(issue, cancellationToken))
+                issue.Retomar(fila.Agora);
+            else
+                issue.EncerrarSemEntrega("execução cancelada", fila.Agora);
             mudou = true;
         }
         if (mudou) await unidade.SalvarAlteracoesAsync(cancellationToken);
@@ -354,12 +573,31 @@ public sealed class EsteiraAppService(
             throw new InvalidOperationException("Execução não registrada.");
         var roteiro = await roteiros.ObterAsync(execucao.Id, cancellationToken) ?? throw new InvalidOperationException("Roteiro não registrado.");
         var acoes = await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
+        // A correção de uma PR devolvida pela revisão humana (#240, AD-165): o vínculo nasceu com a PR, que esta execução não abriu. O
+        // ledger das vezes anteriores nessa PR prova a publicação e a abertura; o desta execução só tem a correção.
+        IReadOnlyList<AprovacaoDeAcao> herdado = [];
+        var devolucao = false;
+        // O passo em curso é o encaminhamento que devolve a Issue a status:review: se ele mesmo não pode acontecer, a correção termina.
+        var retornando = false;
+        // A PR da correção lida nesta volta, quando foi: o motivo do fim diz a verdade sobre ela.
+        PullRequestDaEntregaDto? prLida = null;
+        if (issue.PullRequest is { } daPr && AberturaExecutada(acoes) is null)
+        {
+            var vezes = await ContinuacaoDaPr.VezesAsync(issues, issue.Alias, issue.Issue, daPr, cancellationToken);
+            if (devolucao = ContinuacaoDaPr.EhDevolucao(vezes, issue))
+                herdado = await ContinuacaoDaPr.LedgerAsync(aprovacoes,
+                    vezes.Where(v => v.Id != issue.Id && v.CriadaEm <= issue.CriadaEm), issue.Alias, cancellationToken);
+        }
+        // A interrupção que a esteira já decidiu nesta correção, gravada no ledger (PararCorrecaoAsync): dali em diante a vez só devolve a
+        // Issue a status:review e termina, com o mesmo motivo, e nada mais é escrito, recuperado ou publicado.
+        var interrompida = devolucao ? await InterrupcaoDaCorrecaoAsync(execucao.Id, cancellationToken) : null;
 
         // Pausada, a esteira só observa; revogada ou vencida, devolve a Issue ao dono. Os agentes em curso terminam o passo deles.
         if (!autorizacao.Vigente(fila.Agora) && execucao.Estado is not (EstadoDaExecucao.Falhou or EstadoDaExecucao.Cancelada))
         {
             if (autorizacao.Estado == EstadoDaAutorizacaoPrevia.Pausada && !autorizacao.Venceu(fila.Agora))
                 return await AnotarAsync(issue, "autorização pausada", cancellationToken);
+            // Sem autorização, a esteira não age mais sobre a vez, nem para encerrar a correção: a Issue fica com o dono.
             return await PararAsync(issue, IssueDaEsteira.SemAutorizacao, cancellationToken);
         }
 
@@ -367,6 +605,18 @@ public sealed class EsteiraAppService(
         var conferindo = false;
         // Publicações e avanços incertos que o provedor já confirmou nesta volta.
         var confirmadas = new HashSet<Guid>();
+        // Na correção, o head herdado das vezes anteriores com a mesma prova da seleção e da worktree (ContinuacaoDaPr.ProvarHeadAsync):
+        // só as incertas herdadas são conferidas aqui; as desta execução seguem a janela de conferência de sempre.
+        AprovacaoDeAcao? herdadoPendente = null;
+        if (devolucao)
+        {
+            var doHerdado = herdado.Select(a => a.Id).ToHashSet();
+            var prova = await ContinuacaoDaPr.ProvarHeadAsync([.. herdado, .. acoes.Where(a => a.Alvo == issue.Alias)],
+                (incerta, token) => doHerdado.Contains(incerta.Id) ? mutacoes.EfeitoConfirmadoAsync(incerta, token) : Task.FromResult<bool?>(false),
+                cancellationToken);
+            confirmadas.UnionWith(prova.Confirmadas);
+            if (prova.Pendente is { } incertoHerdado && doHerdado.Contains(incertoHerdado.Id)) herdadoPendente = incertoHerdado;
+        }
         // Aberta por uma execução manual do dono, ou o processo caiu antes de registrar: o número está no desfecho gravado.
         if (issue.PullRequest is null && AberturaExecutada(acoes) is { } aberta && NumeroDaPr(aberta.Resultado) is { } numero)
         {
@@ -375,7 +625,8 @@ public sealed class EsteiraAppService(
         }
         // O CI não é consultado (#497, AD-163): com a PR aberta e o disparo declarado no host, ele é disparado uma vez por head, e a
         // esteira segue para o encaminhamento sem esperar resultado.
-        var ciADisparar = issue.PullRequest is not null && disparos?.Obter(issue.Alias) is not null;
+        var ciADisparar = !devolucao && issue.PullRequest is not null && disparos?.Obter(issue.Alias) is not null;
+        if (interrompida is not null) return await PararCorrecaoAsync(interrompida);
         var passo = DecisaoDaEsteira.Decidir(await FatosAsync());
         if (passo is { Tipo: TipoDePassoDaEsteira.Agir } && ReferenceEquals(passo.Acao, CatalogoDeAcoes.DispararCi))
         {
@@ -386,6 +637,7 @@ public sealed class EsteiraAppService(
             acoes = await aprovacoes.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
             passo = DecisaoDaEsteira.Decidir(await FatosAsync());
         }
+        retornando = devolucao && passo is { Tipo: TipoDePassoDaEsteira.Agir } && ReferenceEquals(passo.Acao, CatalogoDeAcoes.EncaminharParaRevisao);
         // Sem disco, ler a worktree, commitar ou publicar falharia por causa do host. O que só fala com o provedor segue: é encaminhar a
         // Issue que deixa a worktree dela sair do disco (#469, AD-148).
         if (UsaDisco(passo) && espaco?.Falta() is { } falta)
@@ -398,6 +650,13 @@ public sealed class EsteiraAppService(
             if (passo is { Tipo: TipoDePassoDaEsteira.Agir } && ReferenceEquals(passo.Acao, CatalogoDeAcoes.EncaminharParaRevisao) &&
                 await HeadAlheioAsync(passo.Aprovacao) is { } alheio)
                 return alheio;
+            // Na correção devolvida, a escrita (liberar o roteiro depois da retomada), o commit e o avanço só seguem com a PR aberta e no
+            // head que o D.A.N.T.E. publicou: PR mesclada ou fechada não é corrigida, e commit de uma pessoa nunca é sobrescrito. A worktree
+            // confere de novo antes de nascer, e o avanço ao pedir, ao executar e no push.
+            if (devolucao && (passo.Tipo == TipoDePassoDaEsteira.LiberarRoteiro || passo is { Tipo: TipoDePassoDaEsteira.Agir } &&
+                    (ReferenceEquals(passo.Acao, CatalogoDeAcoes.EntregarArtefatoDoRoteiro) || ReferenceEquals(passo.Acao, CatalogoDeAcoes.AtualizarBranch))) &&
+                await PrDaCorrecaoAsync() is { } prMudou)
+                return prMudou;
             switch (passo.Tipo)
             {
                 case TipoDePassoDaEsteira.Aguardar:
@@ -407,8 +666,9 @@ public sealed class EsteiraAppService(
                     // Dura minutos: quem marca o ritmo a roda fora da volta. Aqui só aparece o motivo.
                     return (await AnotarAsync(issue, passo.Motivo, cancellationToken)) with { Passo = passo.Tipo };
                 case TipoDePassoDaEsteira.ChamarPessoa:
-                    return await PararAsync(issue, passo.Motivo, cancellationToken);
+                    return await Parar(passo.Motivo);
                 case TipoDePassoDaEsteira.Encerrar:
+                    if (devolucao) return await EncerrarCorrecaoAsync(passo.Motivo);
                     issue.EncerrarSemEntrega(passo.Motivo, fila.Agora);
                     await unidade.SalvarAlteracoesAsync(cancellationToken);
                     return new(passo.Tipo, passo.Motivo, true);
@@ -420,17 +680,19 @@ public sealed class EsteiraAppService(
                     if (await roteiros.RecuperarAsync(execucao.Id, cancellationToken) is not { } impedimento)
                         return new(passo.Tipo, passo.Motivo, true);
                     var parada = $"{execucao.Motivo ?? execucao.Erro} {NaoRecuperada}: {impedimento}.";
-                    if (execucao.Estado != EstadoDaExecucao.Falhou) return await PararAsync(issue, parada, cancellationToken);
+                    // Na correção devolvida, o fim passa pelo retorno da Issue a status:review (PararCorrecaoAsync), como qualquer outro.
+                    if (devolucao || execucao.Estado != EstadoDaExecucao.Falhou) return await Parar(parada);
                     issue.EncerrarSemEntrega(parada, fila.Agora);
                     await unidade.SalvarAlteracoesAsync(cancellationToken);
                     return new(TipoDePassoDaEsteira.Encerrar, parada, true);
                 case TipoDePassoDaEsteira.LiberarRoteiro:
                     return await liberacao.LiberarAsync(dono, execucao.Codigo, passo.Aprovacao!.Value, cancellationToken) is { } recusa
-                        ? await PararAsync(issue, recusa, cancellationToken) : new(passo.Tipo, passo.Motivo, true);
+                        ? await Parar(recusa) : new(passo.Tipo, passo.Motivo, true);
                 case TipoDePassoDaEsteira.AprovarArtefato or TipoDePassoDaEsteira.CorrigirArtefato:
-                    return await DecidirArtefatoAsync(issue, passo, dono, execucao.Codigo, pendente!.HashDoArtefato, cancellationToken);
+                    return await DecidirArtefatoAsync(issue, passo, dono, execucao.Codigo, pendente!.HashDoArtefato, cancellationToken, Parar);
                 default:
-                    return await AgirAsync(issue, passo, dono, execucao, cancellationToken);
+                    return await AgirAsync(issue, passo, dono, execucao, cancellationToken,
+                        devolucao ? PayloadDaAcao.Parametro(AberturaExecutada(herdado)?.Payload ?? "{}", "branch") : null);
             }
         }
         catch (Exception recusa) when (recusa is InvalidOperationException or ArgumentException or FalhaNoProvedorDeCodigoException)
@@ -444,7 +706,7 @@ public sealed class EsteiraAppService(
                 return new(passo.Tipo, recusa.Message, false, Reconsulta);
             // O disco acabou durante o passo: a recusa é do host, não do resultado.
             if (espaco?.Falta() is { } acabou) return (await AnotarAsync(issue, acabou, cancellationToken)) with { RepetirApos = Reconsulta };
-            return await PararAsync(issue, recusa.Message, cancellationToken);
+            return await Parar(recusa.Message);
         }
 
         async Task<FatosDaEsteira> FatosAsync()
@@ -488,6 +750,7 @@ public sealed class EsteiraAppService(
                 PodeCorrigir = pendente is not null && roteiro.Passos.Any(p => p.Tipo == TipoDePassoDoRoteiro.Corrigir) &&
                     pendente.Rodada < roteiro.RodadasDeRevisaoMaximas,
                 CiADisparar = ciADisparar,
+                Devolucao = devolucao,
                 Recuperacao = autorizacao.Cobre(AutorizacaoPrevia.DecidirArtefato, issue.Alias, fila.Agora)
                     ? await roteiros.ObterRecuperacaoAsync(execucao.Id, cancellationToken) : null
             };
@@ -515,7 +778,25 @@ public sealed class EsteiraAppService(
 
         // O último commit que esta execução publicou na branch da PR: o da publicação, seguido pelos avanços (#416). Nulo sem PR aberta;
         // ledger que não sustenta a cadeia fica no commit da abertura, e outro head chama o dono.
-        string? HeadPublicado() => CadeiaDePublicacao.HeadDaPr(acoes.Where(a => a.Alvo == issue.Alias).ToArray(), confirmadas);
+        string? HeadPublicado() => CadeiaDePublicacao.HeadDaPr([.. herdado, .. acoes.Where(a => a.Alvo == issue.Alias)], confirmadas);
+
+        // Nulo: a PR da correção está aberta no head publicado, ou não deu para lê-la (o avanço relê e recusa outro head).
+        async Task<AvancoDaEsteiraDto?> PrDaCorrecaoAsync()
+        {
+            var pr = issue.PullRequest!.Value;
+            if (herdadoPendente is not null)
+                return await Parar($"o avanço da branch da PR #{pr} para {PayloadDaAcao.Parametro(herdadoPendente.Payload, "commit")?[..12]} " +
+                    "ficou incerto e o GitHub não o confirma; a correção não é publicada por cima dele");
+            if ((await mutacoes.LerEntregaAsync(issue.Alias, issue.Issue, pr, cancellationToken)).PullRequest is not { } lida) return null;
+            prLida = lida;
+            if (lida.Estado == EstadoDoPullRequestDeCodigo.Mesclado)
+                return await Parar($"a PR #{pr} já foi mesclada; a correção pedida na revisão não é publicada");
+            if (lida.Estado != EstadoDoPullRequestDeCodigo.Aberto || lida.DeFork)
+                return await Parar($"a PR #{pr} foi fechada sem merge; a correção pedida na revisão não é publicada");
+            return string.Equals(HeadPublicado(), lida.ShaDoHead, StringComparison.OrdinalIgnoreCase) ? null
+                : await Parar($"a PR #{pr} tem commit que não é do D.A.N.T.E. ({lida.ShaDoHead[..12]}); a correção não é " +
+                    "publicada por cima dele");
+        }
 
         // Nulo: a PR está no head publicado e o pedido existente (se houver) é desse head. Sem leitura da PR aqui, segue: pedir e executar
         // releem a PR no provedor e recusam outro head (a falha do provedor tem lá a sua classificação, transitória ou não).
@@ -525,11 +806,110 @@ public sealed class EsteiraAppService(
             var publicado = HeadPublicado();
             if (pedido is { } id && acoes.FirstOrDefault(a => a.Id == id) is { } existente &&
                 !string.Equals(PayloadDaAcao.Parametro(existente.Payload, "head"), publicado, StringComparison.OrdinalIgnoreCase))
-                return await PararAsync(issue, $"o encaminhamento pedido para a PR #{pr} não é do commit que esta execução publicou",
-                    cancellationToken);
+                return await Parar($"o encaminhamento pedido para a PR #{pr} não é do commit que esta execução publicou");
             if ((await mutacoes.LerEntregaAsync(issue.Alias, issue.Issue, pr, cancellationToken)).PullRequest is not { } lida) return null;
             return publicado is not null && string.Equals(lida.ShaDoHead, publicado, StringComparison.OrdinalIgnoreCase) ? null
-                : await PararAsync(issue, $"a PR #{pr} tem commits que não são desta execução", cancellationToken);
+                : await Parar($"a PR #{pr} tem commits que não são desta execução");
+        }
+
+        // Na correção devolvida, parar termina a tentativa (PararCorrecaoAsync); nas outras, a Issue espera o dono.
+        Task<AvancoDaEsteiraDto> Parar(string motivo) =>
+            devolucao ? PararCorrecaoAsync(motivo) : PararAsync(issue, motivo, cancellationToken);
+
+        // Na correção de uma PR devolvida (#240, AD-165), o que a interrompe (rodadas esgotadas, resultado sem validação, head de uma
+        // pessoa, PR mesclada ou fechada, recusa do avanço, execução parada) termina a tentativa com o motivo visível, sem cancelamento a
+        // mais pelo dono: a esteira cancela a execução que ainda não acabou (o trabalho fica na worktree, que a próxima correção adota),
+        // devolve a Issue a status:review pelo encaminhamento, se a retomada a tirou de lá, e encerra a vez. Uma revisão nova do dono, depois
+        // desta vez, devolve de novo, com outra execução e outro limite de rodadas; o replay da revisão já atendida não devolve. Com uma ação
+        // em voo ou de efeito incerto, a decisão continua do dono: a Issue espera por ele, como em qualquer vez.
+        // A decisão de parar é gravada no ledger antes de qualquer passo (InterrupcaoDaCorrecaoAsync): a volta seguinte não decide de novo,
+        // e o avanço, a recuperação ou a escrita não voltam a ser tentados quando a recusa que parou a correção desaparece. O encaminhamento
+        // de volta a status:review tem as próprias situações (FimSemEntrega) e não segura a interrupção com o dono.
+        async Task<AvancoDaEsteiraDto> PararCorrecaoAsync(string motivo)
+        {
+            if (acoes.Any(a => a.Acao != CatalogoDeAcoes.EncaminharParaRevisao.Nome &&
+                    a.Estado is EstadoDaAprovacaoDeAcao.Incerto or EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao))
+                return await PararAsync(issue, motivo, cancellationToken);
+            if (interrompida is null && eventos is not null)
+            {
+                interrompida = ProtecaoDeSegredos.Redigir(motivo) ?? "correção interrompida";
+                await eventos.AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao, TipoDeEventoDeOrquestracao.CorrecaoInterrompida,
+                    JsonSerializer.Serialize(new Dictionary<string, string> { [ChaveDoMotivoDaInterrupcao] = interrompida }), fila.Agora),
+                    cancellationToken);
+                await unidade.SalvarAlteracoesAsync(cancellationToken);
+            }
+            if (!execucao.Terminal)
+            {
+                if (controle is null) return await EncerrarCorrecaoAsync(motivo);
+                var cancelamento = await controle.SolicitarCancelamentoAsync(dono, execucao.Codigo, $"correção interrompida: {motivo}",
+                    cancellationToken);
+                return cancelamento.Resultado switch
+                {
+                    ResultadoDoCancelamento.Cancelada or ResultadoDoCancelamento.JaEncerrada =>
+                        (await AnotarAsync(issue, $"correção interrompida: {motivo}; a execução foi cancelada", cancellationToken)) with
+                        {
+                            Mudou = true
+                        },
+                    ResultadoDoCancelamento.Solicitada or ResultadoDoCancelamento.JaSolicitada =>
+                        (await AnotarAsync(issue, $"correção interrompida: {motivo}; a execução está sendo cancelada", cancellationToken)) with
+                        {
+                            RepetirApos = Reconsulta
+                        },
+                    _ => await PararAsync(issue, motivo, cancellationToken)
+                };
+            }
+            // A execução já acabou (concluída depois da aprovação, cancelada ou falhou). Se o próprio retorno à revisão é o que não pode
+            // acontecer, a vez termina aqui; senão, um passo dele por volta, como qualquer ação.
+            if (retornando)
+                return await EncerrarCorrecaoAsync(execucao.Estado is EstadoDaExecucao.Falhou or EstadoDaExecucao.Cancelada
+                    ? $"execução {(execucao.Estado == EstadoDaExecucao.Falhou ? "falhou" : "cancelada")}" +
+                      $"{((execucao.Motivo ?? execucao.Erro) is { } daExecucao ? $": {daExecucao}" : "")}; " +
+                      $"a Issue não voltou a {TransicoesDeStatus.EmRevisao} ({motivo})"
+                    : interrompida is not null && interrompida != motivo
+                        ? $"{interrompida}; a Issue não voltou a {TransicoesDeStatus.EmRevisao} ({motivo})"
+                        : motivo);
+            var fim = DecisaoDaEsteira.FimSemEntrega(await FatosAsync(), motivo);
+            switch (fim.Tipo)
+            {
+                case TipoDePassoDaEsteira.Agir:
+                    try
+                    {
+                        return await AgirAsync(issue, fim, dono, execucao, cancellationToken);
+                    }
+                    catch (Exception recusa) when (recusa is InvalidOperationException or ArgumentException or FalhaNoProvedorDeCodigoException)
+                    {
+                        if (recusa is FalhaNoProvedorDeCodigoException { RepetirApos: { } espera })
+                            return new(fim.Tipo, recusa.Message, false, espera);
+                        if (recusa is FalhaNoProvedorDeCodigoException { Motivo: MotivoDaFalhaDeCodigo.Indisponivel or MotivoDaFalhaDeCodigo.LimiteDeTaxa })
+                            return new(fim.Tipo, recusa.Message, false, Reconsulta);
+                        return await EncerrarCorrecaoAsync($"{motivo}; a Issue não voltou a {TransicoesDeStatus.EmRevisao} ({recusa.Message})");
+                    }
+                case TipoDePassoDaEsteira.Aguardar:
+                    return await AnotarAsync(issue, fim.Motivo, cancellationToken);
+                default:
+                    return await EncerrarCorrecaoAsync(fim.Motivo);
+            }
+        }
+
+        // O fim da tentativa de correção, com o que aconteceu com a Issue e a PR: só o que o ledger e a leitura desta volta provam.
+        async Task<AvancoDaEsteiraDto> EncerrarCorrecaoAsync(string motivo)
+        {
+            var pr = issue.PullRequest;
+            bool Executada(DefinicaoDeAcao acao) => acoes.Any(a => a.Acao == acao.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada);
+            var semRetorno = $"a Issue não voltou a {TransicoesDeStatus.EmRevisao}";
+            var situacao = Executada(CatalogoDeAcoes.EncaminharParaRevisao)
+                    ? Executada(CatalogoDeAcoes.AtualizarBranch) ? $"a correção foi publicada na PR #{pr}, e a Issue voltou a {TransicoesDeStatus.EmRevisao}"
+                    : $"a Issue voltou a {TransicoesDeStatus.EmRevisao}, e a PR #{pr} segue na sua revisão sem esta correção"
+                : Executada(CatalogoDeAcoes.AtualizarBranch) ? $"a correção foi publicada na PR #{pr}, mas {semRetorno}"
+                : motivo.Contains(semRetorno, StringComparison.Ordinal) ? null
+                : Executada(CatalogoDeAcoes.ReivindicarIssue) ? semRetorno
+                : prLida is { Estado: EstadoDoPullRequestDeCodigo.Aberto, DeFork: false }
+                    ? $"nada foi publicado, e a PR #{pr} segue na sua revisão sem esta correção"
+                    : $"nada foi publicado na PR #{pr}";
+            var texto = situacao is null ? motivo : $"{motivo}; {situacao}";
+            issue.EncerrarSemEntrega(ProtecaoDeSegredos.Redigir(texto) ?? "correção interrompida", fila.Agora);
+            await unidade.SalvarAlteracoesAsync(cancellationToken);
+            return new(TipoDePassoDaEsteira.Encerrar, texto, true);
         }
 
         ConferenciaDoEfeito Janela(AprovacaoDeAcao acao) => fila.Agora - (acao.EncerradaEm ?? acao.CriadaEm) >= JanelaDeConferencia
@@ -587,7 +967,7 @@ public sealed class EsteiraAppService(
     };
 
     private async Task<AvancoDaEsteiraDto> DecidirArtefatoAsync(IssueDaEsteira issue, PassoDaEsteira passo, ProprietarioDaExecucao dono,
-        string codigo, string hash, CancellationToken cancellationToken)
+        string codigo, string hash, CancellationToken cancellationToken, Func<string, Task<AvancoDaEsteiraDto>>? parar = null)
     {
         var aprovar = passo.Tipo == TipoDePassoDaEsteira.AprovarArtefato;
         var decisao = await roteiros.DecidirAsync(dono, codigo, new DecisaoHumanaDto(
@@ -598,17 +978,19 @@ public sealed class EsteiraAppService(
         if (decisao.Resultado == ResultadoDaDecisao.SemPedidoPendente) return new(TipoDePassoDaEsteira.Aguardar, "fim da revisão", false);
         return decisao.Resultado is ResultadoDaDecisao.Aprovada or ResultadoDaDecisao.CorrecaoAgendada
             ? new(passo.Tipo, passo.Motivo, true)
+            : parar is not null ? await parar($"a decisão do resultado não foi aceita ({decisao.Resultado})")
             : await PararAsync(issue, $"a decisão do resultado não foi aceita ({decisao.Resultado})", cancellationToken);
     }
 
     // Um efeito por chamada: pedir, ou aprovar e executar. Entre uma coisa e outra o ledger já diz onde parou.
+    // branchDaPr: na correção de uma PR devolvida, a branch que a vez anterior abriu na PR (a mesma da worktree da correção).
     private async Task<AvancoDaEsteiraDto> AgirAsync(IssueDaEsteira issue, PassoDaEsteira passo, ProprietarioDaExecucao dono, Execucao execucao,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? branchDaPr = null)
     {
         var acao = passo.Acao!;
         if (passo.Aprovacao is not { } id)
         {
-            await PedirAsync(issue, acao, dono, execucao, cancellationToken);
+            await PedirAsync(issue, acao, dono, execucao, cancellationToken, branchDaPr);
             return new(passo.Tipo, $"{acao.Nome} pedida", true);
         }
         if ((await aprovacoes.ObterPorIdAsync(id, cancellationToken))?.Estado == EstadoDaAprovacaoDeAcao.Pendente &&
@@ -654,7 +1036,7 @@ public sealed class EsteiraAppService(
     }
 
     private async Task PedirAsync(IssueDaEsteira issue, DefinicaoDeAcao acao, ProprietarioDaExecucao dono, Execucao execucao,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? branchDaPr = null)
     {
         if (ReferenceEquals(acao, CatalogoDeAcoes.ReivindicarIssue))
             await mutacoes.SolicitarReivindicacaoAsync(dono, execucao.Id, issue.Alias, issue.Issue, cancellationToken);
@@ -667,6 +1049,10 @@ public sealed class EsteiraAppService(
         else if (ReferenceEquals(acao, CatalogoDeAcoes.EncaminharParaRevisao))
             await mutacoes.SolicitarEncaminhamentoParaRevisaoAsync(dono, execucao.Id, issue.Alias, issue.Issue,
                 issue.PullRequest ?? throw new InvalidOperationException("A PR da execução não está registrada."), cancellationToken);
+        else if (ReferenceEquals(acao, CatalogoDeAcoes.AtualizarBranch))
+            await mutacoes.SolicitarAtualizacaoAsync(dono, execucao.Id, issue.Alias, issue.Issue,
+                issue.PullRequest ?? throw new InvalidOperationException("A PR da execução não está registrada."),
+                branchDaPr ?? throw new InvalidOperationException("A branch da PR devolvida não está no ledger."), cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.DispararCi))
             await mutacoes.SolicitarDisparoDeCiAsync(dono, execucao.Id, issue.Alias,
                 issue.PullRequest ?? throw new InvalidOperationException("A PR da execução não está registrada."), cancellationToken);

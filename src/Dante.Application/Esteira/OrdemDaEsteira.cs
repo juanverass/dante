@@ -8,6 +8,8 @@ public sealed record OpcaoDaEsteira(int Issue, int Prioridade, bool Retomada, Da
 {
     // Issues abertas e autorizadas que dependem desta, direta ou indiretamente.
     public int Destrava { get; init; }
+    // PR entregue que a revisão humana devolveu à fila de correção (#240, AD-165): disputa a vaga pela prioridade, como Issue nova.
+    public bool Devolvida { get; init; }
 }
 
 // Orquestracao:Esteira:EsperaMaximaDaRetomadaMinutos (#464, AD-147): quanto uma retomada espera na fila antes de passar à frente de
@@ -97,6 +99,7 @@ public static class OrdemDaEsteira
     {
         ArgumentNullException.ThrowIfNull(opcao);
         var partes = new List<string> { prioridade ?? "sem prioridade" };
+        if (opcao.Devolvida) partes.Add("devolvida pela revisão");
         if (opcao.Retomada)
             partes.Add(EsperouOMaximo(opcao, agora, esperaMaxima)
                 ? $"retomada, esperou {Horas(agora - opcao.NaFilaDesde!.Value)}" : "retomada");

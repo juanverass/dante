@@ -338,8 +338,36 @@ public sealed class GerenciadorDeWorktreesGitTests : IDisposable
     [InlineData(false, "branch", "-D", "x")]
     [InlineData(false, "clean", "-fdx")]
     [InlineData(false, "commit", "-m", "x")]
+    [InlineData(true, "ls-files", "--unmerged")]
+    [InlineData(true, "diff-index", "--cached", "--quiet", "dddddddddddddddddddddddddddddddddddddddd", "--")]
+    [InlineData(false, "diff-index", "--cached", "--quiet", "HEAD~1", "--")]
+    [InlineData(false, "diff-index", "--quiet", "dddddddddddddddddddddddddddddddddddddddd", "--")]
     public void SoOConjuntoFechadoDeComandosGitERodado(bool permitido, params string[] argumentos) =>
         Assert.Equal(permitido, GerenciadorDeWorktreesGit.Permitido(argumentos));
+
+    // O recuo da worktree de uma PR devolvida (#240, AD-165): só a ref de preservação nova (valor antigo zero, nome com a branch e o próprio
+    // commit) e a branch da execução por compare-and-swap, com a mensagem do recuo.
+    [Theory]
+    [InlineData(true, "refs/dante/preservados/dante/dev/e1/" + Dd, Dd, Zero)]
+    [InlineData(true, "refs/heads/dante/dev/e1", Cc, Dd)]
+    [InlineData(false, "refs/dante/preservados/dante/dev/e1/" + Cc, Dd, Zero)]
+    [InlineData(false, "refs/dante/preservados/dante/dev/e1/" + Dd, Dd, Cc)]
+    [InlineData(false, "refs/dante/preservados//" + Dd, Dd, Zero)]
+    [InlineData(false, "refs/dante/preservados/main/" + Dd, Dd, Zero)]
+    [InlineData(false, "refs/heads/dante/dev/e1", Cc, Zero)]
+    [InlineData(false, "refs/heads/main", Cc, Dd)]
+    [InlineData(false, "refs/tags/x", Cc, Dd)]
+    public void ORecuoSoMoveARefDePreservacaoNovaEABranchDaExecucao(bool permitido, string referencia, string novo, string antigo)
+    {
+        Assert.Equal(permitido, GerenciadorDeWorktreesGit.Permitido(
+            ["update-ref", "-m", GerenciadorDeWorktreesGit.MensagemDoRecuo, referencia, novo, antigo]));
+        Assert.False(GerenciadorDeWorktreesGit.Permitido(["update-ref", "-m", "outra", referencia, novo, antigo]) &&
+                     referencia.StartsWith("refs/dante/", StringComparison.Ordinal));
+    }
+
+    private const string Cc = "cccccccccccccccccccccccccccccccccccccccc";
+    private const string Dd = "dddddddddddddddddddddddddddddddddddddddd";
+    private const string Zero = "0000000000000000000000000000000000000000";
 
     private GerenciadorDeWorktreesGit Gerenciador(params RepositorioCadastrado[] repositorios) =>
         new(new OpcoesDeWorktrees { Raiz = temp.RaizDasWorktrees }, new CatalogoFixo(repositorios));

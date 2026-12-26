@@ -449,12 +449,15 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref chamadas);
+            AoValidar?.Invoke();
             return Task.FromResult(new ResultadoDaValidacaoDto(Situacao, hashDoArtefato));
         }
 
         private int chamadas;
         public int Chamadas => Volatile.Read(ref chamadas);
         public volatile SituacaoDaValidacao Situacao = SituacaoDaValidacao.Aprovada;
+        // Chamado durante a validação: o que muda no mundo enquanto build e testes rodam.
+        public volatile Action? AoValidar;
     }
 
     private sealed class EspacoFalso : IEspacoDoHost
@@ -477,12 +480,15 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
 
         public EstadoDoCheckDeCi Estado { get; set; } = EstadoDoCheckDeCi.EmAndamento;
         public GitHubSimulado GitHub { get; set; } = null!;
+        // #240 (AD-165): com o CI inacessível, toda leitura dele falha. A correção devolvida não depende dele para voltar à revisão.
+        public volatile bool Inacessivel;
 
         public RepositorioDeCi Resolver(string alias) => new(alias, "dono/app", null, Conexao);
 
         public Task<SituacaoDoCiDoPullRequestDto> ConsultarPullRequestAsync(PedidoDeCiDoPullRequestDto pedido,
             CancellationToken cancellationToken = default)
         {
+            if (Inacessivel) throw new HttpRequestException("CI inacessível no teste.");
             var pr = GitHub.Prs.Single(p => p.Numero == pedido.NumeroDoPr);
             var consulta = new ConsultaDeCi(new RepositorioDeCi(pedido.AliasExplicito!, "dono/app", 42, Conexao), pr.Head, pr.Numero);
             return Task.FromResult(new SituacaoDoCiDoPullRequestDto

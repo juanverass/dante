@@ -135,6 +135,20 @@ internal sealed class ProvedorDeCodigoGitHub(ConexoesDeCodigoAutorizadas conexoe
         return MapeamentoDeCodigoDoGitHub.PullRequest(repositorio, numero, dados);
     }
 
+    public async Task<ListaDeRevisoesDto> ListarRevisoesAsync(RepositorioDeCodigo repositorio, int pullRequest,
+        CancellationToken cancellationToken = default)
+    {
+        var confirmado = ExigirConfirmado(repositorio);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pullRequest);
+        var acesso = await AutorizarAsync(confirmado, cancellationToken);
+        var (itens, completa) = await ListarAsync(acesso, $"{acesso.Caminho}/pulls/{pullRequest}/reviews",
+            politica.PaginasMaximasDeEventos, cancellationToken, Rota.Item);
+        var revisoes = itens.Select(MapeamentoDeCodigoDoGitHub.Revisao).ToArray();
+        if (revisoes.GroupBy(r => r.Id).Any(g => g.Count() > 1 && g.Distinct().Count() > 1))
+            throw MapeamentoDeCodigoDoGitHub.Inconsistente("O GitHub devolveu a mesma revisão com conteúdos diferentes.");
+        return new ListaDeRevisoesDto(revisoes.DistinctBy(r => r.Id).ToArray(), completa);
+    }
+
     // Portas 1 e 2 do comentário da classe, depois a chave e o token. Nada de rede antes da emissão do token.
     private async Task<Acesso> AutorizarAsync(RepositorioDeCodigo repositorio, CancellationToken cancellationToken)
     {

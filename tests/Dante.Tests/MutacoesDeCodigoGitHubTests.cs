@@ -595,6 +595,14 @@ public sealed partial class MutacoesDeCodigoGitHubTests : IDisposable
             "status:review", "x", "main", GitHubSimulado.Base, 1, Politica));
         Assert.Throws<ArgumentException>(() => new EncaminhamentoParaRevisao(Repo, autorizacao, 7, 7007, 500, 5000, Head,
             "status:ready", "status:in-progress", "x"));
+        // A retomada da PR devolvida pela revisão humana (#240, AD-165) é do claim (review → in-progress), nunca do encaminhamento, e o claim
+        // não leva a Issue de volta a ready nem de review a outro status.
+        Assert.Equal("status:review", new ReivindicacaoDeIssue(Repo, autorizacao, 7, 7007, "status:review", "status:in-progress", "x", "main",
+            GitHubSimulado.Base, 1, Politica).Remover);
+        Assert.Throws<ArgumentException>(() => new EncaminhamentoParaRevisao(Repo, autorizacao, 7, 7007, 500, 5000, Head,
+            "status:review", "status:in-progress", "x"));
+        Assert.Throws<ArgumentException>(() => new ReivindicacaoDeIssue(Repo, autorizacao, 7, 7007, "status:review",
+            "status:ready", "x", "main", GitHubSimulado.Base, 1, Politica));
         Assert.Throws<ArgumentException>(() => new EncaminhamentoParaRevisao(Repo, autorizacao, 7, 7007, 500, 5000, Head,
             "status:in-progress", "status:done", "x"));
         Assert.Throws<ArgumentException>(() => new PublicacaoDeBranch(Repo, autorizacao, 7, "main", Head, GitHubSimulado.Base,

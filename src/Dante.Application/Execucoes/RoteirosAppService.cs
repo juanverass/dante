@@ -89,6 +89,12 @@ public sealed partial class RoteirosAppService(
         };
         // A prioridade da Issue fica no ledger com a execução (#500, AD-166): a fila a lê da raiz a cada passo, sem o GitHub.
         if (novo.Origem?.Prioridade is { } prioridade) criada[PrioridadeDaIssue.Chave] = PrioridadeDaIssue.Formatar(prioridade);
+        // A correção de uma PR devolvida (#240, AD-165): qual PR e qual revisão, para quem audita.
+        if (novo.Origem?.Devolucao is { } devolucao)
+        {
+            criada["devolucaoDaPr"] = Numero(devolucao.PullRequest);
+            criada[Dante.Application.IntegracaoDeCodigo.ContinuacaoDaPr.ChaveDaRevisaoQueDevolveu] = devolucao.IdDaRevisao.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         await eventos.AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao, TipoDeEventoDeOrquestracao.ExecucaoCriada,
             Json(criada), agora), cancellationToken);
         await fila.EnfileirarAsync(TrabalhoDaFila.AvancarExecucao(execucao, primeira, novo.ChaveDeDeduplicacao, agora,
@@ -103,7 +109,10 @@ public sealed partial class RoteirosAppService(
             if (!string.Equals(novo.Contexto.RepositoryAlias, autorizacao.Alias, StringComparison.OrdinalIgnoreCase) ||
                 !autorizacao.GruposAutorizados.Contains(new GrupoAutorizado(roteiro.NomeDoGrupo, roteiro.HashDaVersaoDoGrupo)))
                 throw new InvalidOperationException("O repositório ou a versão do grupo não é a da autorização prévia.");
-            await issuesDaEsteira.AdicionarAsync(new IssueDaEsteira(autorizacao, execucao, origem.Issue, agora, origem.Tentativa), cancellationToken);
+            var vinculo = new IssueDaEsteira(autorizacao, execucao, origem.Issue, agora, origem.Tentativa);
+            // A correção continua a PR devolvida: o vínculo nasce com ela, e é por ela que a vez herda a branch e o que foi publicado.
+            if (origem.Devolucao is { } daPr) vinculo.RegistrarPullRequest(daPr.PullRequest, agora);
+            await issuesDaEsteira.AdicionarAsync(vinculo, cancellationToken);
         }
         await unidade.SalvarAlteracoesAsync(cancellationToken);
         return new RoteiroCriadoDto(new ExecucaoNaFilaDto(execucao.Numero, execucao.Codigo, execucao.Id, true), alterado);

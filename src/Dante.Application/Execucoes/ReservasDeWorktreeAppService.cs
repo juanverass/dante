@@ -174,9 +174,14 @@ public sealed class ReservasDeWorktreeAppService(
                 }, cancellationToken)) liberadas++;
         }
         var (removidas, preservadas, falhas) = (0, 0, 0);
+        // O diretório que uma reserva ativa usa não sai do disco por outra reserva dele: a correção de uma PR devolvida adota a worktree que
+        // a tentativa anterior deixou com trabalho não publicado (#240, AD-165).
+        var emUso = (await reservas.ListarDoHostAsync(maquina, [EstadoDaReservaDeWorktree.Reservada, EstadoDaReservaDeWorktree.Pronta,
+            EstadoDaReservaDeWorktree.AguardandoDecisao], cancellationToken)).Select(r => r.Caminho).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var reserva in await reservas.ListarDoHostAsync(maquina, [EstadoDaReservaDeWorktree.Liberada],
                      cancellationToken))
         {
+            if (emUso.Contains(reserva.Caminho)) continue;
             DesfechoDaLimpeza desfecho;
             try
             {
@@ -207,7 +212,7 @@ public sealed class ReservasDeWorktreeAppService(
         // As que já tinham sido preservadas antes de a PR abrir (#469, AD-148).
         foreach (var reserva in await reservas.ListarDoHostAsync(maquina, [EstadoDaReservaDeWorktree.Preservada], cancellationToken))
         {
-            if (await CommitEntregueAsync(reserva, cancellationToken) is not { } commit) continue;
+            if (emUso.Contains(reserva.Caminho) || await CommitEntregueAsync(reserva, cancellationToken) is not { } commit) continue;
             DesfechoDaLimpeza desfecho;
             try
             {
@@ -228,6 +233,119 @@ public sealed class ReservasDeWorktreeAppService(
         return new RelatorioDeWorktreesDto(liberadas, removidas, preservadas, falhas, desconhecidos);
     }
 
+    public async Task<BranchDaPrPreparada> PrepararBranchDaPrAsync(IReadOnlyList<Guid> execucoesAnteriores, string alias, string branch,
+        string commitPublicado, string maquina, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(execucoesAnteriores);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+        ArgumentException.ThrowIfNullOrWhiteSpace(commitPublicado);
+        ArgumentException.ThrowIfNullOrWhiteSpace(maquina);
+        string? adotada = null;
+        string? preservado = null;
+        var ativas = await reservas.ListarDoHostAsync(maquina, [EstadoDaReservaDeWorktree.Reservada, EstadoDaReservaDeWorktree.Pronta,
+            EstadoDaReservaDeWorktree.AguardandoDecisao], cancellationToken);
+        var execucoesDaBranch = execucoesAnteriores.Distinct().ToArray();
+        var candidatas = new List<ReservaDeWorktree>();
+        foreach (var idExecucao in execucoesDaBranch)
+            candidatas.AddRange((await reservas.ListarDaExecucaoAsync(idExecucao, cancellationToken)).Where(r =>
+                r.Branch == branch && string.Equals(r.Alias, alias, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(r.MaquinaDoWorker, maquina, StringComparison.Ordinal) &&
+                r.Estado is not (EstadoDaReservaDeWorktree.Removida or EstadoDaReservaDeWorktree.Falhou)));
+        // Primeiro as reservas ainda ativas das vezes anteriores: em curso, nada é tocado; encerradas, são liberadas antes de qualquer
+        // decisão sobre o diretório, para que uma delas nunca pareça a worktree da própria correção.
+        var liberadas = new HashSet<Guid>();
+        foreach (var reserva in candidatas.Where(r => r.Ativa))
+        {
+            var execucao = await ExecucaoAsync(reserva.IdExecucao, cancellationToken);
+            if (!execucao.Terminal)
+                return new($"a worktree {reserva.Caminho} da execução {execucao.Codigo} ainda está em uso na branch {branch}");
+            await GravarAsync(() =>
+            {
+                reserva.Liberar(fila.Agora);
+                return eventos.AdicionarAsync(LiberacaoDeWorktrees.Evento(execucao, reserva, TipoDeEventoDeOrquestracao.WorktreeLiberada,
+                    fila.Agora), cancellationToken);
+            }, cancellationToken);
+            liberadas.Add(reserva.Id);
+        }
+        // O diretório que uma reserva ativa de fora dessas vezes já usa (a própria correção, numa nova tentativa de preparar a worktree que
+        // ela adotou) nunca sai do disco aqui.
+        var emUso = ativas.Where(r => !liberadas.Contains(r.Id)).Select(r => r.Caminho).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Cada diretório é decidido uma vez, com todas as reservas que passaram por ele: uma correção que adotou a worktree de outra vez
+        // tem reserva própria no mesmo caminho, e a prova do que está nele pode estar no ledger de qualquer uma delas.
+        foreach (var diretorio in candidatas.GroupBy(r => r.Caminho, StringComparer.OrdinalIgnoreCase))
+        {
+            var doDiretorio = diretorio.ToArray();
+            var reserva = doDiretorio[^1];
+            if (emUso.Contains(diretorio.Key))
+            {
+                adotada ??= reserva.Caminho;
+                continue;
+            }
+            var execucao = await ExecucaoAsync(reserva.IdExecucao, cancellationToken);
+            var desfecho = await gerenciador.RemoverEntregueAsync(Planejada(reserva), commitPublicado, cancellationToken);
+            if (desfecho.Removida)
+            {
+                // A remoção física já aconteceu: um conflito aqui é outra passada que gravou o mesmo desfecho.
+                foreach (var removida in doDiretorio)
+                    await RemoverEntregueAsync(removida, await ExecucaoAsync(removida.IdExecucao, cancellationToken), cancellationToken);
+                continue;
+            }
+            // Exatamente no commit publicado, com o trabalho que a tentativa anterior não publicou: a correção continua nele, na mesma
+            // worktree, sem remover nem descartar nada. O Git só monta a branch numa worktree, então nunca há duas a adotar.
+            var head = adotada is null ? await gerenciador.LerHeadAsync(Planejada(reserva), cancellationToken) : null;
+            if (head is not null && string.Equals(head, commitPublicado, StringComparison.OrdinalIgnoreCase))
+            {
+                adotada = reserva.Caminho;
+                continue;
+            }
+            // Num commit que a entrega de uma das vezes que usaram este diretório gravou sobre o publicado e que nenhum avanço da branch levou
+            // (nem pode levar) à PR, como depois da recusa do avanço: o ledger prova que ele é do D.A.N.T.E. e não está na PR. Ele fica
+            // guardado numa ref própria, a branch volta ao commit publicado (o conteúdo entregue continua na worktree, como alteração) e a
+            // correção continua nela. Nada é publicado nem apagado; qualquer outro commit continua recusando.
+            var motivo = desfecho.MotivoDaPreservacao;
+            if (head is not null && await EntregaNaoPublicadaAsync(doDiretorio, execucoesDaBranch, head, commitPublicado, cancellationToken))
+            {
+                var recuo = await gerenciador.RecuarAoPublicadoAsync(Planejada(reserva), head, commitPublicado, cancellationToken);
+                if (recuo.Recusa is null)
+                {
+                    adotada = reserva.Caminho;
+                    preservado = recuo.Preservado;
+                    continue;
+                }
+                motivo = $"o commit entregue {head[..12]} não publicado não pôde ser guardado: {recuo.Recusa}";
+            }
+            return new($"a worktree {reserva.Caminho} da execução {execucao.Codigo} tem a branch {branch} e não foi removida " +
+                $"({motivo}); nada foi sobrescrito");
+        }
+        return new(null, adotada) { Preservado = preservado };
+    }
+
+    // O commit em que a worktree está foi gravado pela entrega executada de uma das reservas deste diretório, como filho do commit publicado,
+    // e nenhuma publicação ou avanço da branch dele foi executado, está em curso, pendente ou ficou incerto em nenhuma das vezes da Issue:
+    // só existe nesta worktree.
+    private async Task<bool> EntregaNaoPublicadaAsync(IReadOnlyList<ReservaDeWorktree> doDiretorio, IReadOnlyList<Guid> execucoesDaBranch,
+        string head, string commitPublicado, CancellationToken cancellationToken)
+    {
+        if (aprovacoes is null) return false;
+        static bool Igual(string? a, string? b) => a is not null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        var provada = false;
+        foreach (var reserva in doDiretorio.Where(r => r.Principal))
+        {
+            var entrega = (await aprovacoes.ListarDaExecucaoAsync(reserva.IdExecucao, cancellationToken)).LastOrDefault(a =>
+                a.Alvo == reserva.Alias && Igual(EntregaDoArtefatoAppService.CommitEntregue(a), head) &&
+                PayloadDaAcao.Parametro(a.Payload, "branch") == reserva.Branch);
+            if (entrega is not null && Igual(PayloadDaAcao.Parametro(entrega.Payload, "base"), commitPublicado)) provada = true;
+        }
+        if (!provada) return false;
+        foreach (var idExecucao in execucoesDaBranch.Union(doDiretorio.Select(r => r.IdExecucao)))
+            if ((await aprovacoes.ListarDaExecucaoAsync(idExecucao, cancellationToken)).Any(a =>
+                    (a.Acao == CatalogoDeAcoes.AtualizarBranch.Nome || a.Acao == CatalogoDeAcoes.PublicarBranch.Nome) &&
+                    Igual(PayloadDaAcao.Parametro(a.Payload, "commit"), head) && a.Estado is not (EstadoDaAprovacaoDeAcao.Recusada or
+                        EstadoDaAprovacaoDeAcao.Expirada or EstadoDaAprovacaoDeAcao.Cancelada or EstadoDaAprovacaoDeAcao.Falhou)))
+                return false;
+        return true;
+    }
+
     private static WorktreePlanejada Planejada(ReservaDeWorktree r) => new(r.Alias, r.CaminhoDoRepositorio, r.Caminho, r.Branch, r.ShaBase);
 
     private Task<bool> RemoverEntregueAsync(ReservaDeWorktree reserva, Execucao execucao, CancellationToken cancellationToken) =>
@@ -245,8 +363,14 @@ public sealed class ReservasDeWorktreeAppService(
     {
         if (aprovacoes is null || !reserva.Principal) return null;
         var acoes = await aprovacoes.ListarDaExecucaoAsync(reserva.IdExecucao, cancellationToken);
-        if (acoes.Any(a => a.Estado is EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao) ||
-            !acoes.Any(a => a.Acao == CatalogoDeAcoes.EncaminharParaRevisao.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada)) return null;
+        if (acoes.Any(a => a.Estado is EstadoDaAprovacaoDeAcao.Aprovada or EstadoDaAprovacaoDeAcao.EmExecucao)) return null;
+        // A correção de uma PR devolvida (#240, AD-165) não abre PR nem encaminha: o que ela entregou é o commit do avanço executado da
+        // branch da PR, e é nele que a worktree tem de estar para sair do disco.
+        if (!acoes.Any(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome) &&
+            acoes.LastOrDefault(a => a.Acao == CatalogoDeAcoes.AtualizarBranch.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
+                a.Alvo == reserva.Alias && PayloadDaAcao.Parametro(a.Payload, "branch") == reserva.Branch) is { } avanco)
+            return PayloadDaAcao.Parametro(avanco.Payload, "commit");
+        if (!acoes.Any(a => a.Acao == CatalogoDeAcoes.EncaminharParaRevisao.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada)) return null;
         return acoes.LastOrDefault(a => a.Acao == CatalogoDeAcoes.AbrirPullRequest.Nome && a.Estado == EstadoDaAprovacaoDeAcao.Executada &&
             a.Alvo == reserva.Alias) is { } abertura ? PayloadDaAcao.Parametro(abertura.Payload, "commit") : null;
     }

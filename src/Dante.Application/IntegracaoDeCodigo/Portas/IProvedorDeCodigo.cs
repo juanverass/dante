@@ -34,4 +34,9 @@ public interface IProvedorDeCodigo
     // Um PR agora, com head e base SHA completos. PR de outro repositório de destino é Inconsistente.
     Task<PullRequestDeCodigoDto> ObterPullRequestAsync(RepositorioDeCodigo repositorio, int numero,
         CancellationToken cancellationToken = default);
+
+    // As revisões enviadas numa PR, paginadas até o limite da política (#240, AD-165): o sinal de devolução é lido daqui, sem sessão
+    // de IA. Só lê.
+    Task<ListaDeRevisoesDto> ListarRevisoesAsync(RepositorioDeCodigo repositorio, int pullRequest,
+        CancellationToken cancellationToken = default);
 }

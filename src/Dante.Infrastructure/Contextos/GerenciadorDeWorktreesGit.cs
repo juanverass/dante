@@ -171,6 +171,74 @@ public sealed partial class GerenciadorDeWorktreesGit(
             : new DesfechoDaLimpeza(false, "Preservada: o Git recusou remover a worktree" + Detalhe(remocao.Erro) + ".");
     }
 
+    public async Task<string?> LerHeadAsync(WorktreePlanejada worktree, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(worktree);
+        ConferirForma(worktree);
+        if (!Directory.Exists(worktree.Caminho)) return null;
+        try
+        {
+            await ValidarAsync(worktree, cancellationToken);
+        }
+        catch (WorktreeInvalidaException)
+        {
+            return null;
+        }
+        var head = await ConsultarAsync(worktree.Caminho, cancellationToken, "rev-parse", "--verify", "--quiet", "HEAD");
+        return head is { Length: 40 } && head.All(Uri.IsHexDigit) ? head.ToLowerInvariant() : null;
+    }
+
+    public async Task<DesfechoDoRecuo> RecuarAoPublicadoAsync(WorktreePlanejada worktree, string commitLocal, string commitPublicado,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(worktree);
+        ConferirForma(worktree);
+        commitLocal = commitLocal?.ToLowerInvariant() ?? "";
+        commitPublicado = commitPublicado?.ToLowerInvariant() ?? "";
+        if (!Sha1().IsMatch(commitLocal) || !Sha1().IsMatch(commitPublicado) || commitLocal == commitPublicado)
+            return new(null, "os commits informados não são SHAs completos e distintos");
+        try
+        {
+            await ValidarAsync(worktree, cancellationToken);
+        }
+        catch (WorktreeInvalidaException exception)
+        {
+            return new(null, exception.Message);
+        }
+        var referencia = $"refs/dante/preservados/{worktree.Branch}/{commitLocal}";
+        var guardado = await ConsultarAsync(worktree.Caminho, cancellationToken, "rev-parse", "--verify", "--quiet", referencia);
+        var head = await ConsultarAsync(worktree.Caminho, cancellationToken, "rev-parse", "--verify", "--quiet", "HEAD");
+        // Já recuada por uma preparação anterior que não chegou a gravar a reserva: o mesmo desfecho.
+        if (head == commitPublicado && guardado == commitLocal) return new(referencia, null);
+        if (head != commitLocal) return new(null, "a branch não está no commit que a entrega gravou");
+        var pai = await ConsultarAsync(worktree.Caminho, cancellationToken, "rev-parse", "--verify", "--quiet", $"{commitLocal}^1");
+        var outroPai = await ConsultarAsync(worktree.Caminho, cancellationToken, "rev-parse", "--verify", "--quiet", $"{commitLocal}^2");
+        if (pai != commitPublicado || outroPai is not null) return new(null, "o commit entregue não é filho direto do commit publicado na PR");
+        // O recuo reescreve o index com o commit publicado. Uma versão preparada (git add) que não é a do commit entregue só existe no index:
+        // nem a ref do commit entregue nem os arquivos da worktree a guardam. Com ela, ou com conflito em aberto, nada é movido.
+        var naoMesclados = await GitAsync(worktree.Caminho, cancellationToken, "ls-files", "--unmerged");
+        if (naoMesclados.Codigo != 0) return new(null, "não foi possível ler o index da worktree" + Detalhe(naoMesclados.Erro));
+        if (naoMesclados.Saida.Length > 0) return new(null, "o index da worktree tem conflitos não resolvidos");
+        var index = await GitAsync(worktree.Caminho, cancellationToken, "diff-index", "--cached", "--quiet", commitLocal, "--");
+        if (index.Codigo == 1)
+            return new(null, "o index da worktree tem alterações preparadas que não estão no commit entregue e seriam descartadas");
+        if (index.Codigo != 0) return new(null, "não foi possível comparar o index da worktree com o commit entregue" + Detalhe(index.Erro));
+        if (guardado is null)
+        {
+            var criada = await GitAsync(worktree.Caminho, cancellationToken, "update-ref", "-m", MensagemDoRecuo, referencia, commitLocal,
+                SemValor);
+            if (criada.Codigo != 0) return new(null, "o Git recusou guardar o commit entregue" + Detalhe(criada.Erro));
+        }
+        else if (guardado != commitLocal) return new(null, $"a ref {referencia} já existe em outro commit");
+        var movida = await GitAsync(worktree.Caminho, cancellationToken, "update-ref", "-m", MensagemDoRecuo,
+            $"refs/heads/{worktree.Branch}", commitPublicado, commitLocal);
+        if (movida.Codigo != 0) return new(null, "o Git recusou voltar a branch ao commit publicado" + Detalhe(movida.Erro));
+        // Só o index (sem -u): os arquivos entregues ficam na worktree como alterações. Se falhar, ficam como alterações preparadas.
+        await GitAsync(worktree.Caminho, cancellationToken, "read-tree", commitPublicado);
+        return await ConsultarAsync(worktree.Caminho, cancellationToken, "rev-parse", "--verify", "--quiet", "HEAD") == commitPublicado
+            ? new(referencia, null) : new(null, "a branch não ficou no commit publicado depois do recuo");
+    }
+
     public async Task<AlteracoesDaWorktreeDto> ResumirAlteracoesAsync(WorktreePlanejada worktree, int limiteDoDiff,
         CancellationToken cancellationToken = default)
     {
@@ -873,6 +941,9 @@ public sealed partial class GerenciadorDeWorktreesGit(
         ["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=A", var b, var t] =>
             Sha1().IsMatch(b) && Sha1().IsMatch(t),
         ["diff-index", "--cached", "--name-only", "-z", "HEAD"] => true,
+        // Só leitura do index, antes do recuo de uma correção devolvida (#240, AD-165): conflitos em aberto e se o index é o commit entregue.
+        ["ls-files", "--unmerged"] => true,
+        ["diff-index", "--cached", "--quiet", var entregue, "--"] => Sha1().IsMatch(entregue),
         // Só leitura: quais drivers de filtro de conteúdo estão configurados (a entrega recusa com o motivo).
         ["config", "--null", "--get-regexp", ExpressaoDosFiltros] => true,
         ["cat-file", "blob", var oid] => Sha1().IsMatch(oid),
@@ -884,6 +955,13 @@ public sealed partial class GerenciadorDeWorktreesGit(
         ["update-ref", "-m", MensagemDoReflog, var referencia, var novo, var antigo] =>
             referencia.StartsWith("refs/heads/", StringComparison.Ordinal) &&
             BranchValida().IsMatch(referencia["refs/heads/".Length..]) && Sha1().IsMatch(novo) && Sha1().IsMatch(antigo),
+        // O recuo da worktree de uma correção devolvida (#240, AD-165): a ref que guarda o commit entregue nasce só se não existe, e a
+        // branch volta ao commit publicado por compare-and-swap.
+        ["update-ref", "-m", MensagemDoRecuo, var referencia, var novo, var antigo] => Sha1().IsMatch(novo) && Sha1().IsMatch(antigo) &&
+            (referencia.StartsWith("refs/heads/", StringComparison.Ordinal) && BranchValida().IsMatch(referencia["refs/heads/".Length..]) &&
+             antigo != SemValor ||
+             BranchDaPreservada(referencia) is { Length: > 0 } preservada &&
+             referencia == $"refs/dante/preservados/{preservada}/{novo}" && antigo == SemValor),
         _ => false
     };
 
@@ -905,6 +983,19 @@ public sealed partial class GerenciadorDeWorktreesGit(
     };
 
     internal const string MensagemDoReflog = "dante: entrega do artefato aprovado";
+    internal const string MensagemDoRecuo = "dante: recuo ao commit publicado na PR devolvida";
+    private const string SemValor = "0000000000000000000000000000000000000000";
+
+    // A branch da execução dentro de refs/dante/preservados/<branch>/<sha>, ou vazio quando não há uma branch válida ali.
+    private static string BranchDaPreservada(string referencia)
+    {
+        const string prefixo = "refs/dante/preservados/";
+        if (!referencia.StartsWith(prefixo, StringComparison.Ordinal)) return "";
+        var fim = referencia.LastIndexOf('/');
+        if (fim <= prefixo.Length) return "";
+        var branch = referencia[prefixo.Length..fim];
+        return BranchValida().IsMatch(branch) ? branch : "";
+    }
     internal const string ExpressaoDosFiltros = "^filter\\..*\\.(clean|smudge|process)$";
 
     private Task<(int Codigo, string Saida, string Erro)> GitAsync(string cwd, CancellationToken cancellationToken,

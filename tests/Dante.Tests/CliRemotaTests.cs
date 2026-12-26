@@ -793,6 +793,9 @@ public sealed partial class CliRemotaTests : IDisposable
             pedidos.Enqueue(pedido);
             return Task.FromResult(Responder(pedido));
         }
+
+        public Task<PlanoDaEsteiraDto> PlanejarCorrecaoAsync(PedidoDoPlanoDaEsteiraDto pedido, CancellationToken cancellationToken = default) =>
+            PlanejarAsync(pedido, cancellationToken);
     }
 
     private sealed class FonteDeDto(Func<PedidoDoPlanoDaEsteiraDto, PlanoDaEsteiraDto> responder) : IFonteDoPlanoDaEsteira

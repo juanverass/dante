@@ -454,6 +454,61 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
         Assert.Equal(0, lancador.Chamadas);
     }
 
+    // #240 (AD-165): o plano da correção de uma PR devolvida tem os gates de agentes da escrita, sem a seleção da Issue nova (a devolvida
+    // está em status:review, não pronta), com Claude em todo passo que escreve e Codex revisando. Outro implementador, outro corretor ou
+    // outro implementador da continuidade por cota (que pode receber a escrita no meio do passo) bloqueia, com o motivo.
+    [PostgreSqlFact]
+    public async Task OPlanoDaCorrecaoExigeClaudeImplementandoECodexRevisando()
+    {
+        cotas.Definir(AgentKind.Claude, 10);
+        cotas.Definir(AgentKind.Codex, 10);
+        await using var banco = await FilaDuravelPostgreSqlTests.FilaAsync();
+        await using var provider = Provider(banco, new ConfinamentoDeEscrita([AgentKind.Claude]));
+        await GrupoAsync(provider, "claude", "dev=claude-dev");
+        await GrupoAsync(provider, "codex", "dev=codex-dev");
+        var retrato = await RetratoAsync(banco);
+
+        PlanoDaEsteiraDto plano;
+        await using (var escopo = provider.CreateAsyncScope())
+            plano = await escopo.ServiceProvider.GetRequiredService<IPlanoDaEsteiraAppService>().PlanejarCorrecaoAsync(new("@app", "claude", 7));
+        Assert.Equal(SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana, plano.Situacao);
+        Assert.Equal(("dev", "rev"), (plano.Implementador, plano.Revisor));
+        Assert.Null(plano.Issue);
+
+        await using (var escopo = provider.CreateAsyncScope())
+            plano = await escopo.ServiceProvider.GetRequiredService<IPlanoDaEsteiraAppService>().PlanejarCorrecaoAsync(new("@app", "codex", 7));
+        Assert.Equal(SituacaoDoPlanoDaEsteira.Bloqueado, plano.Situacao);
+        Assert.Contains("A correção devolvida pela revisão é do Claude", plano.Gate(GateDaEsteira.AgenteEscritor).Motivo);
+        // Só leitura: nada foi gravado.
+        Assert.Equal(retrato, await RetratoAsync(banco));
+    }
+
+    // Os dois caminhos em que a escrita da correção sairia do Claude mesmo com o Claude implementando no início: o passo de corrigir de
+    // outro papel, e a continuidade por cota que pode passar a escrita ao Codex. Os dois bloqueiam, com o papel e o driver no motivo.
+    [PostgreSqlFact]
+    public async Task OPlanoDaCorrecaoExigeClaudeEmTodoPassoDeEscritaENaContinuidade()
+    {
+        cotas.Definir(AgentKind.Claude, 10);
+        cotas.Definir(AgentKind.Codex, 10);
+        await using var banco = await FilaDuravelPostgreSqlTests.FilaAsync();
+        await using var provider = Provider(banco, ClaudeAutorizado);
+        await GrupoAsync(provider, "corretor", ["dev=claude-dev", "fix=codex-dev"], null, "dev", corrigir: "fix");
+        await GrupoAsync(provider, "dupla", "impl-claude=claude-dev", "impl-codex=codex-dev", continuidade: ["impl-claude", "impl-codex"]);
+        var retrato = await RetratoAsync(banco);
+
+        foreach (var (grupo, papel) in new[] { ("corretor", "fix"), ("dupla", "impl-codex") })
+        {
+            PlanoDaEsteiraDto plano;
+            await using (var escopo = provider.CreateAsyncScope())
+                plano = await escopo.ServiceProvider.GetRequiredService<IPlanoDaEsteiraAppService>().PlanejarCorrecaoAsync(new("@app", grupo, 7));
+            Assert.Equal(SituacaoDoPlanoDaEsteira.Bloqueado, plano.Situacao);
+            Assert.Null(plano.Implementador);
+            Assert.Contains($"A correção devolvida pela revisão é do Claude; o papel {papel} (codex-dev, Codex) escreveria nela.",
+                plano.Gate(GateDaEsteira.AgenteEscritor).Motivo);
+        }
+        Assert.Equal(retrato, await RetratoAsync(banco));
+    }
+
     // ---- apoio ----
 
     // cotaReal: mantém o UsageQuotaReader da composição (o da WebApi), que chega ao lançador falso (#369).
@@ -509,7 +564,7 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
         await GrupoAsync(provider, nome, [implementador1, implementador2], continuidade, implementar);
 
     private static async Task GrupoAsync(IServiceProvider provider, string nome, string[] implementadores,
-        string[]? continuidade, string? implementar)
+        string[]? continuidade, string? implementar, string? corrigir = null)
     {
         await using var escopo = provider.CreateAsyncScope();
         var agentes = escopo.ServiceProvider.GetRequiredService<ICadastroDeAgentesAppService>();
@@ -541,7 +596,7 @@ public sealed partial class PlanoDaEsteiraPostgreSqlTests : IDisposable
             Roteiro =
             [
                 new(TipoDePassoDoRoteiro.Implementar, papel), new(TipoDePassoDoRoteiro.Revisar, "rev"),
-                new(TipoDePassoDoRoteiro.Corrigir, papel), new(TipoDePassoDoRoteiro.AprovacaoHumana)
+                new(TipoDePassoDoRoteiro.Corrigir, corrigir ?? papel), new(TipoDePassoDoRoteiro.AprovacaoHumana)
             ],
             RodadasDeRevisaoMaximas = 1,
             Repositorios = ["@app"],

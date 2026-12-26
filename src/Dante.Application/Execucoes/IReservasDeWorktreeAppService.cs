@@ -35,4 +35,22 @@ public interface IReservasDeWorktreeAppService
     // Reservas ativas de execuções já encerradas são liberadas; liberadas deste host são removidas se limpas ou
     // preservadas com motivo; diretórios desconhecidos sob a raiz são só relatados.
     Task<RelatorioDeWorktreesDto> LimparAsync(string maquina, CancellationToken cancellationToken = default);
+
+    // A correção de uma PR devolvida (#240, AD-165) monta a branch da PR, que uma vez anterior da Issue pode ainda ter montada numa worktree
+    // deste host, e o Git não monta a mesma branch em duas. Cada worktree das execuções anteriores com essa branch, de execução encerrada,
+    // é removida só com a prova de que nada nela se perde (limpa e exatamente no commit que o D.A.N.T.E. publicou na PR); a que está
+    // nesse commit com trabalho não publicado (a tentativa anterior interrompida) é adotada pela correção, que continua nela. A que está no
+    // commit que a entrega dela gravou sobre o publicado e nunca chegou à PR (o avanço recusado), provado pelo ledger, também é adotada:
+    // esse commit fica guardado numa ref (Preservado), a branch volta ao publicado e o conteúdo entregue continua na worktree. Recusa: o
+    // motivo, e nada foi removido à força nem sobrescrito (execução em curso, commit que não é o publicado nem o entregue, worktree ilegível).
+    Task<BranchDaPrPreparada> PrepararBranchDaPrAsync(IReadOnlyList<Guid> execucoesAnteriores, string alias, string branch,
+        string commitPublicado, string maquina, CancellationToken cancellationToken = default);
+}
+
+// A branch da PR livre para a worktree da correção (#240, AD-165): Adotada é o caminho da worktree anterior que a correção continua (nulo:
+// uma worktree nova); Recusa, por que a correção não pode começar; Preservado, a ref que guarda o commit entregue e não publicado que a
+// worktree adotada tinha antes de a branch voltar ao commit publicado.
+public sealed record BranchDaPrPreparada(string? Recusa, string? Adotada = null)
+{
+    public string? Preservado { get; init; }
 }

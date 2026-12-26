@@ -8,4 +8,8 @@ namespace Dante.Application.IntegracaoDeCodigo;
 public interface IPlanoDaEsteiraAppService
 {
     Task<PlanoDaEsteiraDto> PlanejarAsync(PedidoDoPlanoDaEsteiraDto pedido, CancellationToken cancellationToken = default);
+
+    // A correção de uma PR devolvida pela revisão humana (#240, AD-165): os gates de agentes e mutações da escrita, sem a seleção da Issue
+    // nova, com Claude implementando, Codex revisando e o roteiro terminando na aprovação do resultado. Nada é gravado, pedido ou iniciado.
+    Task<PlanoDaEsteiraDto> PlanejarCorrecaoAsync(PedidoDoPlanoDaEsteiraDto pedido, CancellationToken cancellationToken = default);
 }
