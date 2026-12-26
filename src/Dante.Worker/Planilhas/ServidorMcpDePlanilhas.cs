@@ -15,6 +15,20 @@ namespace Dante.Worker.Planilhas;
 // aprovação; escritas seguem o modo de aprovação da sessão (as CLIs pedem aprovação ao D.A.N.T.E.).
 public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDaSolicitacao origem)
 {
+    // Execução automática (#430, AD-130): o canal da sessão isolada de uma demanda. Só as planilhas do projeto existem, a leitura é livre e
+    // a escrita vira pedido no gateway. As sessões interativas não têm escopo e não mudam.
+    public const string ArgumentoDaExecucao = "--execucao";
+    public const string EscritaPorPedido = "atualizar_celulas";
+    private readonly EscopoDePlanilhasDaExecucao? escopo;
+    private readonly bool execucaoAutomatica;
+
+    public ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDaSolicitacao origem, EscopoDePlanilhasDaExecucao escopo)
+        : this(scopes, origem)
+    {
+        this.escopo = escopo;
+        execucaoAutomatica = true;
+    }
+
     public const string Argumento = "--mcp-planilhas";
     public const string Nome = "dante_planilhas";
     // Canal por sessão da leitura isolada (#401, AD-105): o processo stdio encaminha só tools/call ao Worker por este pipe.
@@ -24,8 +38,12 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
     private readonly Func<string?, JsonObject, CancellationToken, Task<JsonObject>>? encaminhar;
 
     // Servidor do processo no modo --pipe: sem DI, banco, credencial nem rede; cada tools/call vai ao Worker.
-    internal ServidorMcpDePlanilhas(Func<string?, JsonObject, CancellationToken, Task<JsonObject>> encaminhar)
-        : this(null!, new OrigemDaSolicitacao("mcp", null, null)) => this.encaminhar = encaminhar;
+    internal ServidorMcpDePlanilhas(Func<string?, JsonObject, CancellationToken, Task<JsonObject>> encaminhar, bool execucaoAutomatica = false)
+        : this(null!, new OrigemDaSolicitacao("mcp", null, null))
+    {
+        this.encaminhar = encaminhar;
+        this.execucaoAutomatica = execucaoAutomatica;
+    }
     private const string Protocolo = "2025-06-18";
     private const int MaximoDaResposta = 60_000;
 
@@ -48,7 +66,7 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
     // JSON-RPC no stdout (logs ficam fora dele).
     public static async Task<int> ExecutarProcessoAsync(string[] args)
     {
-        if (Opcao(args, "--pipe") is { } nomeDoPipe) return await ExecutarPeloPipeAsync(nomeDoPipe);
+        if (Opcao(args, "--pipe") is { } nomeDoPipe) return await ExecutarPeloPipeAsync(nomeDoPipe, args.Contains(ArgumentoDaExecucao));
         var configuration = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
             .AddJsonFile("appsettings.json", optional: true).AddEnvironmentVariables().Build();
         await using var provider = new ServiceCollection().AddLogging().AddApplication().AddInfrastructure(configuration)
@@ -64,7 +82,7 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
     // Leitura isolada (#401, AD-105): o processo roda num sandbox sem o ambiente do Worker, sem home, banco, credencial
     // nem rede. Interpreta o MCP aqui e manda ao Worker, pelo pipe exclusivo da sessão, só {nome, argumentos} de cada
     // tools/call; o Worker executa com a origem que ele mesmo fixou para o canal.
-    private static async Task<int> ExecutarPeloPipeAsync(string nome)
+    private static async Task<int> ExecutarPeloPipeAsync(string nome, bool execucaoAutomatica)
     {
         if (!nome.StartsWith(PrefixoDoPipe, StringComparison.Ordinal)) return 1;
         await using var pipe = new NamedPipeClientStream(".", nome, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -85,7 +103,7 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
             await escritor.WriteLineAsync(chamada.AsMemory(), ct);
             var resposta = await Brain.ServidorMcpDoBrain.LerLinhaAsync(leitor, MaximoDaRespostaDoPipe, ct) ?? throw new IOException();
             return JsonNode.Parse(resposta) as JsonObject ?? throw new IOException();
-        }).ExecutarAsync(entrada, saida, CancellationToken.None);
+        }, execucaoAutomatica).ExecutarAsync(entrada, saida, CancellationToken.None);
         return 0;
     }
 
@@ -127,10 +145,10 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
                 ["protocolVersion"] = Texto(parametros, "protocolVersion") ?? Protocolo,
                 ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = false } },
                 ["serverInfo"] = new JsonObject { ["name"] = Nome, ["version"] = "1.0" },
-                ["instructions"] = Instrucoes
+                ["instructions"] = execucaoAutomatica ? Instrucoes + "\n" + InstrucoesDaExecucao : Instrucoes
             }),
             "ping" => Resultado(id, []),
-            "tools/list" => Resultado(id, new JsonObject { ["tools"] = Ferramentas() }),
+            "tools/list" => Resultado(id, new JsonObject { ["tools"] = execucaoAutomatica ? FerramentasDaExecucao() : Ferramentas() }),
             "tools/call" => Resultado(id, encaminhar is not null
                 ? await encaminhar(Texto(parametros, "name"), parametros["arguments"] as JsonObject ?? [], cancellationToken)
                 : await ChamarAsync(Texto(parametros, "name"), parametros["arguments"] as JsonObject ?? [], cancellationToken)),
@@ -140,6 +158,7 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
 
     internal async Task<JsonObject> ChamarAsync(string? ferramenta, JsonObject argumentos, CancellationToken cancellationToken)
     {
+        if (escopo is not null) return await ChamarNaExecucaoAsync(escopo, ferramenta, argumentos, cancellationToken);
         await using var scope = scopes.CreateAsyncScope();
         var planilhas = scope.ServiceProvider.GetRequiredService<PlanilhasAppService>();
         try
@@ -189,6 +208,87 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
         {
             return Conteudo("Falha local ao acessar o cadastro ou a credencial de planilhas.", erro: true);
         }
+    }
+
+    private const string InstrucoesDaExecucao =
+        "Esta é uma execução automática, sem pessoa presente: só as planilhas concedidas ao projeto existem. Ler é livre. A escrita " +
+        "(atualizar_celulas, um retângulo por pedido) não é aplicada na hora: vira um pedido de aprovação com o valor anterior e o novo de " +
+        "cada célula, e só é escrita se o dono ou a autorização do projeto aprovar e as células não tiverem mudado desde o pedido. " +
+        "Fórmulas não são sobrescritas. Relate o pedido e o desfecho na resposta; não repita um pedido que aguarda o dono.";
+
+    // Execução automática (#430, AD-130): cada chamada vai ao caso de uso das execuções, com o escopo do canal; nenhuma ferramenta de
+    // cadastro, anotação ou escrita direta existe aqui.
+    private async Task<JsonObject> ChamarNaExecucaoAsync(EscopoDePlanilhasDaExecucao escopoDaSessao, string? ferramenta, JsonObject argumentos,
+        CancellationToken cancellationToken)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var planilhas = scope.ServiceProvider.GetRequiredService<IPlanilhasDaExecucaoAppService>();
+        try
+        {
+            JsonObject resultado = ferramenta switch
+            {
+                "listar_planilhas" => Conteudo(FormatarListaDaExecucao(await planilhas.ListarAsync(escopoDaSessao, cancellationToken)), erro: false),
+                "descrever_planilha" => Conteudo(FormatarDescricao(await planilhas.DescreverAsync(escopoDaSessao, Exigir(argumentos, "planilha"),
+                    cancellationToken)), erro: false),
+                "ler_intervalo" => Conteudo(FormatarLeitura(await planilhas.LerAsync(escopoDaSessao, Exigir(argumentos, "planilha"),
+                    Exigir(argumentos, "intervalo"), Inteiro(argumentos, "limite_de_celulas"), cancellationToken)), erro: false),
+                "buscar_na_planilha" => Conteudo(FormatarBusca(await planilhas.BuscarAsync(escopoDaSessao, Exigir(argumentos, "planilha"),
+                    Exigir(argumentos, "texto"), Texto(argumentos, "aba"), Texto(argumentos, "intervalo"), Inteiro(argumentos, "limite"),
+                    cancellationToken)), erro: false),
+                "atualizar_celulas" => FormatarPedido(await PedirEscritaAsync(planilhas, escopoDaSessao, argumentos, cancellationToken)),
+                _ => Conteudo($"Ferramenta indisponível nesta execução: {ferramenta}.", erro: true)
+            };
+            return resultado;
+        }
+        catch (FalhaDePlanilhaException exception)
+        {
+            return Conteudo(exception.Message, erro: true);
+        }
+        catch (ArgumentException exception)
+        {
+            return Conteudo("Pedido inválido: " + exception.Message, erro: true);
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return Conteudo("Falha local ao acessar o cadastro ou a credencial de planilhas.", erro: true);
+        }
+    }
+
+    private static Task<PedidoDeEscritaNaPlanilhaDto> PedirEscritaAsync(IPlanilhasDaExecucaoAppService planilhas,
+        EscopoDePlanilhasDaExecucao escopoDaSessao, JsonObject argumentos, CancellationToken cancellationToken)
+    {
+        var escrita = Escrita(argumentos);
+        if (escrita.Alteracoes.Count != 1)
+            throw new ArgumentException("Nesta execução, cada pedido de escrita tem exatamente um retângulo.");
+        // Os valores esperados seguem para o pedido: o caso de uso os confere contra a leitura do pedido antes de criar a aprovação.
+        return planilhas.SolicitarEscritaAsync(escopoDaSessao, escrita.Planilha, escrita.Alteracoes[0].Intervalo,
+            escrita.Alteracoes[0].Valores, escrita.Alteracoes[0].ValoresEsperados, cancellationToken);
+    }
+
+    private static string FormatarListaDaExecucao(IReadOnlyList<PlanilhaCadastradaDto> planilhas)
+    {
+        if (planilhas.Count == 0) return "Nenhuma planilha disponível nesta execução.";
+        var texto = new StringBuilder("Planilhas disponíveis nesta execução:");
+        foreach (var planilha in planilhas) texto.Append('\n').Append(FormatarCadastro(planilha, null));
+        return Limitar(texto.ToString());
+    }
+
+    internal static JsonObject FormatarPedido(PedidoDeEscritaNaPlanilhaDto pedido)
+    {
+        var hash = pedido.Aprovacao is { } aprovacao ? $" (pedido {aprovacao.HashCurto})" : "";
+        var texto = new StringBuilder(pedido.Situacao switch
+        {
+            SituacaoDaEscritaPedida.AguardandoDono =>
+                $"Pedido de escrita em {pedido.Planilha} {pedido.Intervalo}{hash} aguarda a aprovação do dono. Nada foi escrito ainda.",
+            SituacaoDaEscritaPedida.Executada => $"Escrita aprovada e aplicada em {pedido.Planilha} {pedido.Intervalo}{hash}.",
+            SituacaoDaEscritaPedida.Incerta =>
+                $"A escrita em {pedido.Planilha} {pedido.Intervalo}{hash} começou e o resultado não é conhecido; não repita o pedido.",
+            _ => $"Nada foi escrito em {pedido.Planilha} {pedido.Intervalo}{hash}: {pedido.Motivo ?? "o pedido não foi aprovado"}"
+        });
+        foreach (var celula in pedido.Celulas)
+            texto.Append("\n'").Append(celula.Aba).Append("'!").Append(celula.Endereco).Append(": ")
+                .Append(Citar(celula.ValorAnterior)).Append(" → ").Append(Citar(celula.ValorNovo));
+        return Conteudo(Limitar(texto.ToString()), erro: pedido.Situacao == SituacaoDaEscritaPedida.NaoEscrita);
     }
 
     private static async Task<string> ListarAsync(PlanilhasAppService planilhas, CancellationToken cancellationToken)
@@ -453,6 +553,26 @@ public sealed class ServidorMcpDePlanilhas(IServiceScopeFactory scopes, OrigemDa
                  ("intervalo", Propriedade("string", "Intervalo A1 com aba.")), ("descricao", Propriedade("string", "O que há nela."))],
                 ["planilha", "nome", "intervalo"], leitura: false)
         ];
+    }
+
+    // As ferramentas da execução automática: as de leitura e a escrita por pedido, com a descrição do pedido.
+    private static JsonArray FerramentasDaExecucao()
+    {
+        var ferramentas = new JsonArray();
+        foreach (var ferramenta in Ferramentas().OfType<JsonObject>().Where(f => f["name"]!.GetValue<string>() is var nome &&
+                                                                               (FerramentasDeLeitura.Contains(nome) || nome == "atualizar_celulas")))
+        {
+            var copia = ferramenta.DeepClone().AsObject();
+            if (copia["name"]!.GetValue<string>() == "atualizar_celulas")
+            {
+                copia["description"] = "Pede a escrita de valores num retângulo exato (até 200 células), com a aba. Não escreve na hora: " +
+                    "o pedido leva o valor anterior e o novo de cada célula e só é aplicado se for aprovado e as células não tiverem " +
+                    "mudado desde o pedido. Um retângulo por pedido; fórmulas não são sobrescritas.";
+                copia["inputSchema"]!["properties"]!.AsObject().Remove("permitir_sobrescrever_formulas");
+            }
+            ferramentas.Add(copia);
+        }
+        return ferramentas;
     }
 
     private static JsonObject Propriedade(string tipo, string descricao) => new() { ["type"] = tipo, ["description"] = descricao };

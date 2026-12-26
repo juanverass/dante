@@ -166,6 +166,15 @@ do alvo ficam intactas.
   célula interna de mesclagem; limpar mais de 20 células preenchidas; mais de 200 células.
 - **Não suportado no MVP**: excluir linhas/abas, limpar grandes intervalos, mudar estrutura,
   formatação, gráficos, Apps Script e descoberta pelo Google Drive.
+- **Execução automática** (#430, [AD-130](../context/decisoes/AD-130.md)): uma demanda sem pessoa
+  presente só vê as planilhas concedidas ao projeto dela (`Projetos` no cadastro), e só pelo canal
+  da leitura isolada. Ler é livre; `atualizar_celulas` vira um pedido `planilha.escrever` no
+  gateway, preso pelo hash a um instantâneo local (ID da planilha, estado tipado das células e
+  mesclagens que tocam o alvo, em `pedidos/`), que a autorização do projeto só aprova quando
+  declara limites de planilha (pelo ID estável), intervalo e células e a escrita cabe neles;
+  senão, fica com o dono. Na execução, as células
+  são relidas até a última leitura antes da escrita: se mudaram desde o pedido, ou o alias
+  aponta para outra planilha, nada é escrito. As sessões interativas não mudam.
 
 ## Armazenamento local
 
@@ -175,6 +184,7 @@ do alvo ficam intactas.
 | `~/.dante/google/chave` (0600) | chave da credencial; o diretório é 0700 |
 | `~/.dante/planilhas/cadastro.json` (0600) | aliases, IDs, descrições e regiões |
 | `~/.dante/planilhas/auditoria.jsonl` (0600) | uma linha por célula escrita |
+| `~/.dante/planilhas/pedidos/<sha256>.json` (0600) | instantâneo de cada pedido de escrita de execução automática (AD-130) |
 
 `DANTE_GOOGLE_DIR` e `DANTE_PLANILHAS_DIR` trocam os diretórios. O refresh token nunca fica em
 texto puro em `appsettings.json`, `.env`, logs ou Telegram; o access token vive só em memória.

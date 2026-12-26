@@ -7,6 +7,19 @@ namespace Dante.Application;
 // com banco configurado, e o host decide usá-lo pela chave Orquestracao:Habilitada.
 internal static class ServicosDeExecucoes
 {
+    // Sem as portas de planilhas ou do ledger, o caso de uso não se compõe: a escrita aprovada fica sem quem a execute, e nada roda.
+    private static Dante.Application.Planilhas.IPlanilhasDaExecucaoAppService? PlanilhasDaExecucao(IServiceProvider provider)
+    {
+        try
+        {
+            return provider.GetService<Dante.Application.Planilhas.IPlanilhasDaExecucaoAppService>();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     internal static void Registrar(IServiceCollection services)
     {
         services.TryAddScoped<Dante.Application.Execucoes.ILedgerDeExecucoesAppService>(provider =>
@@ -73,7 +86,12 @@ internal static class ServicosDeExecucoes
             new Dante.Application.Execucoes.ConsumidorDeAcoesAprovadas(
                 provider.GetRequiredService<Dante.Application.Execucoes.IAprovacaoDeAcaoRepository>(),
                 () => provider.GetService<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>(),
-                () => provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>()));
+                () => provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>(),
+                () => PlanilhasDaExecucao(provider)));
+        // Planilhas em execuções automáticas (#430, AD-130): concessão do projeto, leitura e escrita pelo gateway. As portas de planilhas e
+        // do ledger são exigidas ao resolver; sem elas, nenhuma execução automática recebe planilhas.
+        services.TryAddScoped<Dante.Application.Planilhas.IPlanilhasDaExecucaoAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Planilhas.PlanilhasDaExecucaoAppService>(provider));
         // O estado real de uma ação que ficou Incerta, para o gateway: a entrega (sem o Git fechado, não observa nada) e
         // as mutações do provedor de código (#350; sem as portas de código, nada), num único observador composto.
         if (!services.Any(s => s.ServiceType == typeof(Dante.Application.Execucoes.IObservadorDeAcaoProtegida)))
@@ -83,7 +101,8 @@ internal static class ServicosDeExecucoes
                     ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.ObservadorDaEntregaDoArtefato>(provider),
                     new Dante.Application.IntegracaoDeCodigo.ObservadorDasMutacoesDeCodigo(
                         provider.GetService<Dante.Application.IntegracaoDeCodigo.IRepositoriosDeCodigo>(),
-                        provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigo>())
+                        provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigo>()),
+                    new Dante.Application.Planilhas.ObservadorDaEscritaEmPlanilha(() => PlanilhasDaExecucao(provider))
                 ]));
     }
 }

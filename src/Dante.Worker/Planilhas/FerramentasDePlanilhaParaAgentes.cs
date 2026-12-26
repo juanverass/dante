@@ -32,6 +32,11 @@ public sealed class FerramentasDePlanilhaParaAgentes(
     public async Task<IReadOnlyList<AgentToolServer>> ForSessionAsync(string sessionId, SessionStartRequest request,
         CancellationToken cancellationToken = default)
     {
+        // Execução automática (#430, AD-130): só pelo canal da sessão isolada, e só com o caso de uso das execuções respondendo para a
+        // execução do escopo. Fora disso, nenhuma planilha: sem o servidor, a leitura isolada que o concede é recusada (AD-105).
+        var execucao = request.RegisteredAgent?.PlanilhasDaExecucao;
+        if (execucao is not null && (request.RegisteredAgent!.LeituraIsolada != true || !await ExecucaoDisponivelAsync(execucao, cancellationToken)))
+            return [];
         var servidores = await ForAsync(request.OwnerUserId, request.Agent, cancellationToken);
         if (servidores.Count == 0 || request.RegisteredAgent?.LeituraIsolada != true) return servidores;
         if (descartado) return [];
@@ -46,11 +51,34 @@ public sealed class FerramentasDePlanilhaParaAgentes(
             return [];
         }
         var agente = request.Agent.ToString().ToLowerInvariant();
-        _ = AtenderAsync(canal, new OrigemDaSolicitacao("mcp", $"telegram:{request.OwnerUserId}", agente));
+        _ = AtenderAsync(canal, new OrigemDaSolicitacao("mcp", $"telegram:{request.OwnerUserId}", agente), execucao);
+        string[] argumentos = execucao is null
+            ? [ServidorMcpDePlanilhas.Argumento, "--pipe", nome]
+            : [ServidorMcpDePlanilhas.Argumento, "--pipe", nome, ServidorMcpDePlanilhas.ArgumentoDaExecucao];
+        // Na execução automática, o pedido de escrita roda sem aprovação da CLI (também em plan): ele não escreve, só pede ao gateway,
+        // que é quem decide pelo dono.
         return servidores.Select(servidor => servidor with
         {
-            Confinado = ServidorConfinadoDoWorker.Para(comando, [ServidorMcpDePlanilhas.Argumento, "--pipe", nome], [nome])
+            PreAuthorizedTools = execucao is null ? servidor.PreAuthorizedTools : [ServidorMcpDePlanilhas.EscritaPorPedido],
+            Confinado = ServidorConfinadoDoWorker.Para(comando, argumentos, [nome])
         }).ToArray();
+    }
+
+    // Sem banco, sem orquestração ou com a execução fora de uma demanda de projeto ativo, a execução não recebe planilhas.
+    private async Task<bool> ExecucaoDisponivelAsync(Dante.Application.Planilhas.EscopoDePlanilhasDaExecucao execucao,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            return scope.ServiceProvider.GetService<IPlanilhasDaExecucaoAppService>() is { } planilhas &&
+                   await planilhas.ConferirAsync(execucao, cancellationToken) is null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning("Planilhas indisponíveis para a execução automática ({ErrorType}).", exception.GetType().Name);
+            return false;
+        }
     }
 
     public void EndSession(string sessionId)
@@ -68,7 +96,7 @@ public sealed class FerramentasDePlanilhaParaAgentes(
 
     // Lado do Worker do canal: cada linha é {nome, argumentos}; a resposta é o resultado MCP da ferramenta, executada com a
     // origem do canal. Linha acima do limite é descartada sem acumular e respondida com erro.
-    private async Task AtenderAsync(Canal canal, OrigemDaSolicitacao origem)
+    private async Task AtenderAsync(Canal canal, OrigemDaSolicitacao origem, EscopoDePlanilhasDaExecucao? execucao = null)
     {
         var ct = canal.Cancelamento.Token;
         try
@@ -80,7 +108,7 @@ public sealed class FerramentasDePlanilhaParaAgentes(
             }
             using var leitor = new StreamReader(canal.Pipe, Encoding.UTF8, false, 4096, true);
             await using var escritor = new StreamWriter(canal.Pipe, new UTF8Encoding(false), 4096, true) { AutoFlush = true };
-            var servidor = new ServidorMcpDePlanilhas(scopes, origem);
+            var servidor = execucao is null ? new ServidorMcpDePlanilhas(scopes, origem) : new ServidorMcpDePlanilhas(scopes, origem, execucao);
             while (await Brain.ServidorMcpDoBrain.LerOuDescartarLinhaAsync(leitor, ServidorMcpDePlanilhas.MaximoDaChamada, ct) is { } lida)
             {
                 JsonObject resultado;

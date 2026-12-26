@@ -174,7 +174,27 @@ public sealed class AprovacoesDeAcaoAppService(
     // Execução de uma demanda (#419, AD-112): responde a autorização por projeto em vigor do projeto dela, e só se cobre o pedido inteiro.
     // Os fatos vêm do ledger; os usos são contados com a autorização travada, então pedidos simultâneos não passam do limite. O que ela não
     // cobre fica pendente para o dono.
-    private async Task<DecisaoDeAcaoDto> AprovarPeloProjetoAsync(AprovacaoDeAcao aprovacao, CancellationToken cancellationToken)
+    // Escrita em planilha numa execução automática (#430, AD-130): responde só a autorização que o chamador conferiu (não a que estiver em
+    // vigor quando o pedido chega aqui), e, com ela travada, a escrita precisa caber num limite dela pela planilha do ID que o pedido viu.
+    // Revogada, pausada ou trocada por outra entre a conferência e a decisão, ou fora dos limites: o pedido fica com o dono, sem uso
+    // contado. Não segue o vínculo da esteira: a cobertura conferida é a do projeto.
+    public async Task<DecisaoDeAcaoDto> AprovarEscritaEmPlanilhaPorAutorizacaoAsync(Guid id, Guid idAutorizacaoConferida, string idDaPlanilha,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(idDaPlanilha);
+        if (await aprovacoes.ObterPorIdAsync(id, cancellationToken) is not { } aprovacao)
+            return new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.NaoEncontrada, null);
+        if (aprovacao.Estado != EstadoDaAprovacaoDeAcao.Pendente)
+            return new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.JaDecidida, await DtoAsync(aprovacao, cancellationToken));
+        if (aprovacao.Acao != CatalogoDeAcoes.EscreverPlanilha.Nome)
+            return await ForaDaAutorizacaoAsync(aprovacao, "o pedido não é de escrita em planilha", cancellationToken);
+        return await AprovarPeloProjetoAsync(aprovacao, cancellationToken, idAutorizacaoConferida,
+            autorizacao => autorizacao.CobreEscritaEmPlanilha(aprovacao.Payload, idDaPlanilha) ? null
+                : "a planilha, o intervalo ou a quantidade de células não está nos limites da autorização conferida");
+    }
+
+    private async Task<DecisaoDeAcaoDto> AprovarPeloProjetoAsync(AprovacaoDeAcao aprovacao, CancellationToken cancellationToken,
+        Guid? idAutorizacaoConferida = null, Func<AutorizacaoPrevia, string?>? faltaSobTrava = null)
     {
         var fatos = await autorizacoes.LerFatosDoPedidoAsync(aprovacao, cancellationToken);
         if (fatos.IdProjeto is not { } idProjeto)
@@ -192,7 +212,7 @@ public sealed class AprovacoesDeAcaoAppService(
             aprovacao.Cancelar(revogada, agora);
             return await GravarDecisaoAsync(aprovacao, DesfechoDaDecisaoDeAcao.Cancelada, cancellationToken);
         }
-        if (await autorizacoes.ObterIdEmVigorDoProjetoAsync(idProjeto, cancellationToken) is not { } idAutorizacao)
+        if ((idAutorizacaoConferida ?? await autorizacoes.ObterIdEmVigorDoProjetoAsync(idProjeto, cancellationToken)) is not { } idAutorizacao)
             return await ForaDaAutorizacaoAsync(aprovacao, "o projeto não tem autorização em vigor", cancellationToken);
         string? falta = null;
         try
@@ -203,7 +223,8 @@ public sealed class AprovacoesDeAcaoAppService(
                     throw new InvalidOperationException("Autorização prévia não encontrada.");
                 var quando = relogio.GetUtcNow();
                 var (usos, naJanela) = await autorizacoes.ContarUsosAsync(autorizacao.Id, quando - AutorizacaoPrevia.JanelaDoLimiteDiario, token);
-                if ((falta = autorizacao.FaltaParaAprovar(aprovacao, fatos, usos, naJanela, quando)) is not null) return;
+                if ((falta = autorizacao.FaltaParaAprovar(aprovacao, fatos, usos, naJanela, quando) ?? faltaSobTrava?.Invoke(autorizacao))
+                    is not null) return;
                 aprovacao.AprovarPorAutorizacaoDoProjeto(autorizacao, fatos, usos, naJanela, quando);
                 await unidade.SalvarAlteracoesAsync(token);
             }, cancellationToken);
