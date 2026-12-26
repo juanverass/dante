@@ -231,7 +231,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                     return;
                 }
                 await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
-                    PromptDeImplementacao(roteiro, participante, objetivo) + continuacao, cancellationToken);
+                    PromptDeImplementacao(roteiro, participante, objetivo) + continuacao, vaga, cancellationToken);
                 break;
             case TipoDePassoDoRoteiro.Implementar:
                 if (await PrepararWorktreeAsync(alvo, controle, roteiro, participante, cancellationToken) is { } recusaDaReserva)
@@ -240,7 +240,7 @@ public sealed class ExecutorDeRoteirosDaFila(
                     return;
                 }
                 await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
-                    PromptDeImplementacao(roteiro, participante, objetivo) + continuacao, cancellationToken);
+                    PromptDeImplementacao(roteiro, participante, objetivo) + continuacao, vaga, cancellationToken);
                 break;
             case TipoDePassoDoRoteiro.Corrigir:
                 // Sem capacidade: CapacidadeDeWorktreesIndisponivelException, o processador espera sem contar tentativa.
@@ -253,10 +253,10 @@ public sealed class ExecutorDeRoteirosDaFila(
                 var revisoes = await VereditosAsync(roteiro, cancellationToken);
                 await EscreverAsync(alvo, controle, roteiro, passo, participante, versao,
                     PromptDeCorrecao(roteiro, participante, objetivo, passo.Rodada, revisoes, roteiro.UltimaInstrucaoDeCorrecao) +
-                    continuacao, cancellationToken, revisoes.Count > 0 ? revisoes[^1].HashDoArtefato : null);
+                    continuacao, vaga, cancellationToken, revisoes.Count > 0 ? revisoes[^1].HashDoArtefato : null);
                 break;
             default:
-                await RevisarAsync(alvo, controle, roteiro, passo, participante, versao, objetivo, cancellationToken);
+                await RevisarAsync(alvo, controle, roteiro, passo, participante, versao, objetivo, vaga, cancellationToken);
                 break;
         }
     }
@@ -297,7 +297,7 @@ public sealed class ExecutorDeRoteirosDaFila(
     // Implementar ou corrigir: sessão de escrita confinada só nas worktrees prontas da execução.
     private async Task EscreverAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, RoteiroDaExecucaoDto roteiro,
         PassoExecutadoDto passo, ParticipanteDaExecucaoDto participante, VersaoDoAgenteDto versao, string prompt,
-        CancellationToken cancellationToken, string? hashRevisado = null)
+        IDisposable? vaga, CancellationToken cancellationToken, string? hashRevisado = null)
     {
         var configuracao = versao.Configuracao;
         var perfil = configuracao.PerfilPadrao;
@@ -323,7 +323,8 @@ public sealed class ExecutorDeRoteirosDaFila(
                 CheckoutsDaEscrita = [principal.CaminhoDoRepositorio]
             });
         ResultadoDaEtapaDto resultado;
-        var limite = new LimiteDaConta(contas, configuracao.Driver);
+        // A marca da credencial é da admissão deste passo (#511, AD-168), não do instante em que a sessão abre.
+        var limite = new LimiteDaConta(contas, configuracao.Driver, vaga);
         string? saturadaNaCorrecao = null;
         // A vaga cobriu a credencial para uma sessão; a próxima do mesmo passo pode já não caber nela. A causa fica no ledger em vez de
         // uma recusa genérica de abertura, e a esteira sabe que o passo pode continuar (AD-142). O limite do provider, recebido por esta
@@ -412,6 +413,11 @@ public sealed class ExecutorDeRoteirosDaFila(
                 await monitor;
             }
         }
+        // Recusa de credencial do provider na sessão deste passo (#511, AD-168), mesmo com fim genérico e depois de um limite no mesmo
+        // turno: o passo não falha nem gasta rodada; volta à fila em espera da conta, com a worktree reservada para a retomada.
+        if (saturadaNaCorrecao is null && resultado.EstadoFinal == EstadoDaEtapa.Falhou &&
+            limite.EsperaPorCredencial(resultado.Erro) is { } espera)
+            await AguardarCredencialAsync(roteiro, controle, passo.Passo, espera);
         // A conta já parou de admitir quando o limite chegou (#403); aqui só se espera a leitura do reset. O limite visto em
         // qualquer evento do passo decide o desfecho, mesmo que o fim do turno traga só uma mensagem genérica.
         string? erroDeLimite = saturadaNaCorrecao;
@@ -575,7 +581,7 @@ public sealed class ExecutorDeRoteirosDaFila(
     // Revisar: diff e hash da worktree, sessão Codex somente leitura com o dante_coordenacao no escopo, veredito.
     private async Task RevisarAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, RoteiroDaExecucaoDto roteiro,
         PassoExecutadoDto passo, ParticipanteDaExecucaoDto participante, VersaoDoAgenteDto versao, string objetivo,
-        CancellationToken cancellationToken)
+        IDisposable? vaga, CancellationToken cancellationToken)
     {
         IReadOnlyList<WorktreeDaExecucaoDto> worktrees;
         await using (var escopo = escopos.CreateAsyncScope())
@@ -622,7 +628,8 @@ public sealed class ExecutorDeRoteirosDaFila(
             validado = await escopo.ServiceProvider.GetRequiredService<IRoteirosAppService>()
                 .ObterValidacaoAsync(alvo.IdExecucao, alteracoes.Hash, cancellationToken);
         ObservadorDoRoteiro? observado = null;
-        var limite = new LimiteDaConta(contas, configuracao.Driver);
+        // A marca da credencial é da admissão deste passo (#511, AD-168), não do instante em que a sessão abre.
+        var limite = new LimiteDaConta(contas, configuracao.Driver, vaga);
         var resultado = await TurnoAsync(alvo, controle, roteiro, pedido,
             PromptDeRevisao(roteiro, participante, objetivo, passo.Rodada, alteracoes, anteriores) + DescricaoDaValidacao(validado),
             lembrete: async token => await VereditoAsync(alvo.IdEtapa, token) is null
@@ -633,6 +640,15 @@ public sealed class ExecutorDeRoteirosDaFila(
         // Limite real durante a revisão (#369, AD-96): a revisão só lê, então o passo volta à fila e recomeça, em sessão nova,
         // quando a conta voltar. Um veredito já registrado no turno do limite vale (#403): o passo segue como uma revisão
         // concluída, pela mesma conferência do hash e pelo veredito, e a conta continua fechada pelo limite.
+        // Recusa de credencial na revisão (#511, AD-168): a espera da conta é registrada sempre (diagnóstico, contagem e aviso ao dono),
+        // com ou sem veredito. Como no limite, um veredito já registrado vale e o passo segue concluído; sem ele, o passo espera a conta.
+        if (resultado.EstadoFinal == EstadoDaEtapa.Falhou && limite.EsperaPorCredencial(resultado.Erro) is { } espera)
+        {
+            if (await VereditoAsync(alvo.IdEtapa, CancellationToken.None) is null)
+                await AguardarCredencialAsync(roteiro, controle, passo.Passo, espera);
+            await CredencialRecusadaComVereditoAsync(roteiro, passo.Passo, espera);
+            resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Concluida);
+        }
         if (resultado.EstadoFinal == EstadoDaEtapa.Falhou && limite.Registrar(resultado.Erro) is { } registro)
         {
             if (await VereditoAsync(alvo.IdEtapa, CancellationToken.None) is null)
@@ -697,7 +713,11 @@ public sealed class ExecutorDeRoteirosDaFila(
         await controle.IniciarAsync(cancellationToken);
         var observador = new ObservadorDoRoteiro(Sessoes, roteiro.IdDoUsuarioNoCanal, limite);
         observar?.Invoke(observador);
+        limite.AbrindoSessao();
         var iniciada = await Sessoes.StartAsync(pedido with { Observer = observador }, cancellationToken);
+        // A recusa de credencial é desta sessão, e o motivo da espera diz qual (#511, AD-168). Também na abertura recusada:
+        // o registro devolve a sessão que recebeu o erro; só sem sessão alguma o motivo fica "em abertura".
+        limite.Sessao = iniciada.Session?.Id;
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
         {
             limite.Receber(iniciada.Error);
@@ -994,6 +1014,48 @@ public sealed class ExecutorDeRoteirosDaFila(
     };
 
     private string Maquina => identidade?.Host ?? Environment.MachineName;
+
+    // Recusa de credencial do provider (#511, AD-168): grava a volta do passo à fila em espera e só depois avisa o dono do motivo (e,
+    // uma vez, das recusas seguidas); sempre lança ContaIndisponivelException, mesmo que o aviso falhe ou expire. O motivo só tem
+    // conta, sessão e instantes, nunca texto do provider.
+    private async Task AguardarCredencialAsync(RoteiroDaExecucaoDto roteiro, ExecucaoSobPosse controle, TipoDePassoDoRoteiro passo,
+        EsperaPorCredencialDto espera)
+    {
+        logger.LogWarning("Roteiro {Execucao}: credencial recusada pelo provider em {Passo}; o passo espera a conta ({Recusas} recusa(s)).",
+            roteiro.Codigo, Nome(passo), espera.Recusas);
+        await controle.AguardarCredencialAsync(espera, CancellationToken.None, async () =>
+        {
+            await AvisarSemFalharAsync(roteiro, $"Roteiro {roteiro.Codigo}: {Nome(passo)} em espera. {espera.Motivo}. Nada falhou: a " +
+                "worktree continua reservada e o passo retoma sozinho quando a credencial voltar a valer.");
+            if (espera.AvisoAoDono is { } aviso) await AvisarSemFalharAsync(roteiro, aviso);
+        });
+    }
+
+    // A revisão já tinha o veredito quando a credencial foi recusada: o veredito vale, e a conta espera do mesmo jeito. O dono sabe
+    // da espera da conta (e, uma vez, das recusas seguidas), sem nenhum desfecho mudar.
+    private async Task CredencialRecusadaComVereditoAsync(RoteiroDaExecucaoDto roteiro, TipoDePassoDoRoteiro passo,
+        EsperaPorCredencialDto espera)
+    {
+        logger.LogWarning("Roteiro {Execucao}: credencial recusada pelo provider em {Passo}, com o veredito já registrado; a conta espera " +
+            "({Recusas} recusa(s)).", roteiro.Codigo, Nome(passo), espera.Recusas);
+        await AvisarSemFalharAsync(roteiro, $"Roteiro {roteiro.Codigo}: {Nome(passo)} registrou o veredito, e a conta ficou em espera. " +
+            $"{espera.Motivo}.");
+        if (espera.AvisoAoDono is { } aviso) await AvisarSemFalharAsync(roteiro, aviso);
+    }
+
+    // Aviso de melhor esforço depois de uma gravação: nenhuma falha do envio (nem timeout do HTTP, que chega como
+    // TaskCanceledException mesmo sem cancelamento pedido) chega a quem grava o desfecho.
+    private async Task AvisarSemFalharAsync(RoteiroDaExecucaoDto roteiro, string texto)
+    {
+        try
+        {
+            await AvisarAsync(roteiro, texto);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning("Falha ao avisar sobre o roteiro {Execucao} ({ErrorType}).", roteiro.Codigo, exception.GetType().Name);
+        }
+    }
 
     private Task AvisarAsync(RoteiroDaExecucaoDto roteiro, string texto) =>
         AvisarAsync(roteiro.Canal, roteiro.IdDoUsuarioNoCanal, roteiro.Codigo, texto, CancellationToken.None);

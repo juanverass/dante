@@ -87,7 +87,7 @@ public sealed class ObservadorDoRoteiro(SessionRegistry sessoes, long idDoDono, 
                 // Limite do provider fecha a conta antes de o executor ver o desfecho (#403). Turno concluído encerra a causa:
                 // um 429 com nova tentativa dentro dele não torna limite a próxima falha comum do passo (a conta segue fechada).
                 if (fim.Outcome != AgentTurnOutcome.Completed) limite?.Receber(fim.Error);
-                else limite?.IniciarTurno();
+                else limite?.TurnoConcluido();
                 lock (gate) turno.TrySetResult((fim.Outcome, fim.Error));
                 break;
             case ErrorEvent erro:

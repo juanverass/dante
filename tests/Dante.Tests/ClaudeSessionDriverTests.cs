@@ -774,6 +774,101 @@ public sealed class ClaudeSessionDriverTests
         }
     }
 
+    // #511 (AD-168): a credential refusal of the provider (HTTP 401 with error unknown, "OAuth token revoked" with error rate_limit
+    // after a rejected window, authentication_failed with a text that does not name it, a 401 only in errors or the revoked token in
+    // the result) is reported once, even with a generic result, and is never a limit. The limit of the rejected window stays a limit.
+    [Theory]
+    [InlineData("auth-unknown", false)]
+    [InlineData("auth-after-limit", true)]
+    [InlineData("auth-failed", false)]
+    [InlineData("auth-errors", false)]
+    [InlineData("auth-result", false)]
+    // Two envelopes "HTTP 401 OAuth token revoked" with error rate_limit and no rejected window: the repeated envelope is the same
+    // credential refusal, classified before the deduplication, never a limit that saturates the account.
+    [InlineData("auth-revoked-twice", false)]
+    public async Task CredentialRefusalIsReportedOnceEvenWithAGenericResultAndAfterALimit(string scenario, bool limitToo)
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(AgentKind.Claude);
+        var recusas = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var driver = new ClaudeSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: message =>
+        {
+            recusas.Enqueue(message);
+            limite.Recusa(message);
+        }));
+
+        await driver.StartTurnAsync(scenario);
+        await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+        var completed = await NextOfTypeAsync<TurnCompletedEvent>(events);
+
+        Assert.Equal(AgentTurnOutcome.Failed, completed.Outcome);
+        Assert.Single(recusas, Dante.Application.Execucoes.ErroDeCredencialDoProvedor.Parece);
+        Assert.DoesNotContain(recusas, r => Dante.Application.Execucoes.ErroDeCredencialDoProvedor.Parece(r) &&
+                                            Dante.Application.Execucoes.ErroDeLimiteDoProvedor.Parece(r));
+        Assert.True(limite.CredencialRecusada(completed.Error));
+        Assert.Equal(limitToo, recusas.Any(Dante.Application.Execucoes.ErroDeLimiteDoProvedor.Parece));
+        Assert.Equal(limitToo, limite.Erro is not null);
+    }
+
+    // #511 (AD-168): a 401 and a 429 in the same text are two signals, classified and deduplicated on their own: one credential
+    // refusal and one limit, so the account records the saturation and the step its credential refusal. Neither hides the other,
+    // the limit's refusal never carries the credential's text, and a limit already reported by a rejected window is not repeated.
+    [Theory]
+    [InlineData("auth-limit-mixed-errors")]
+    [InlineData("auth-limit-mixed-assistant")]
+    [InlineData("auth-limit-mixed-after-limit")]
+    public async Task CredentialAndLimitInTheSameTextAreBothReportedOnce(string scenario)
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(AgentKind.Claude);
+        var recusas = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var driver = new ClaudeSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: message =>
+        {
+            recusas.Enqueue(message);
+            limite.Recusa(message);
+        }));
+
+        await driver.StartTurnAsync(scenario);
+        await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+        var completed = await NextOfTypeAsync<TurnCompletedEvent>(events);
+
+        Assert.Equal(AgentTurnOutcome.Failed, completed.Outcome);
+        Assert.Single(recusas, Dante.Application.Execucoes.ErroDeCredencialDoProvedor.Parece);
+        Assert.Single(recusas, Dante.Application.Execucoes.ErroDeLimiteDoProvedor.Parece);
+        Assert.DoesNotContain(recusas, r => Dante.Application.Execucoes.ErroDeCredencialDoProvedor.Parece(r) &&
+                                            Dante.Application.Execucoes.ErroDeLimiteDoProvedor.Parece(r));
+        Assert.True(limite.CredencialRecusada(completed.Error));
+        Assert.NotNull(limite.Erro);
+        Assert.NotNull(conta.RecusaImediata(AgentKind.Claude));
+    }
+
+    // #511 (AD-168): the real limit signals keep their outcome: no credential refusal is reported for them.
+    [Theory]
+    [InlineData("limit")]
+    [InlineData("limit-errors")]
+    public async Task RealLimitIsNotACredentialRefusal(string scenario)
+    {
+        using var conta = new ContaComResetPreso();
+        var limite = conta.Limite(AgentKind.Claude);
+        var recusas = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var driver = new ClaudeSessionDriver(new ProbeLauncher());
+        await driver.StartAsync(new AgentSessionStartOptions(AppContext.BaseDirectory, ProviderError: message =>
+        {
+            recusas.Enqueue(message);
+            limite.Recusa(message);
+        }));
+
+        await driver.StartTurnAsync(scenario);
+        await using var events = driver.ReadEventsAsync().GetAsyncEnumerator();
+        var completed = await NextOfTypeAsync<TurnCompletedEvent>(events);
+
+        Assert.True(Dante.Application.Execucoes.ErroDeLimiteDoProvedor.Parece(Assert.Single(recusas)));
+        Assert.NotNull(limite.Erro);
+        Assert.False(limite.CredencialRecusada(completed.Error));
+    }
+
     // #403 (AD-133): allowed states of rate_limit_event are not refusals: the account stays open and the turn completes.
     [Fact]
     public async Task AllowedRateLimitStatesDoNotCloseTheAccount()

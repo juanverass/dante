@@ -93,7 +93,7 @@ public sealed class ExecutorDeDelegacoesDaFila(
         else duracao.CancelAfter(restante);
         try
         {
-            await ExecutarSessaoAsync(alvo, controle, delegada, contexto, entrega, duracao.Token);
+            await ExecutarSessaoAsync(alvo, controle, delegada, contexto, entrega, vaga, duracao.Token);
         }
         catch (OperationCanceledException) when (duracao.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -104,11 +104,11 @@ public sealed class ExecutorDeDelegacoesDaFila(
     }
 
     private async Task ExecutarSessaoAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, ExecucaoDelegadaDto delegada,
-        JobExecutionContext contexto, EntregaPelaFerramenta entrega, CancellationToken cancellationToken)
+        JobExecutionContext contexto, EntregaPelaFerramenta entrega, IDisposable? vaga, CancellationToken cancellationToken)
     {
         var configuracao = delegada.Versao.Configuracao;
         // Limite do provider fecha a conta assim que chega, também quando a entrega já foi gravada no turno (#403).
-        var limiteDaConta = new LimiteDaConta(contas, configuracao.Driver);
+        var limiteDaConta = new LimiteDaConta(contas, configuracao.Driver, vaga);
         var observador = new ObservadorDoRoteiro(Sessoes, delegada.IdDoUsuarioNoCanal, limiteDaConta);
         // Só leitura: plan com teto plan, como a /tarefa de leitura; nada a delegação amplia. O dante_coordenacao vem no
         // perfil delegacao, com o escopo desta etapa: a única forma de entregar o resultado.

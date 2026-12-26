@@ -225,8 +225,8 @@ internal static class WorkerComposition
             provider.GetService<TimeProvider>())));
     }
 
-    // Orquestracao:Contas:<Claude|Codex>:{SessoesSimultaneas, LimiarPercentual, ReservaParaPessoas}; ausentes ficam no padrão (1 sessão,
-    // 95% e nenhuma vaga reservada).
+    // Orquestracao:Contas:<Claude|Codex>:{SessoesSimultaneas, LimiarPercentual, ReservaParaPessoas, RecusasDeCredencialAteOAviso};
+    // ausentes ficam no padrão (1 sessão, 95%, nenhuma vaga reservada e 3 recusas de credencial seguidas).
     internal static IReadOnlyDictionary<Dante.Domain.Agentes.AgentKind, OpcoesDaConta> OpcoesDasContas(IConfiguration configuration)
     {
         var contas = Enum.GetValues<Dante.Domain.Agentes.AgentKind>().ToDictionary(agente => agente, _ => new OpcoesDaConta());
@@ -236,7 +236,8 @@ internal static class WorkerComposition
                 !Enum.IsDefined(agente) || agente.ToString() != secao.Key)
                 throw new ArgumentException($"Conta desconhecida em Orquestracao:Contas: {secao.Key}.");
             var opcoes = new OpcoesDaConta(Inteiro(secao["SessoesSimultaneas"]) ?? 1,
-                Inteiro(secao["LimiarPercentual"]) ?? OpcoesDaConta.LimiarPadrao, Inteiro(secao["ReservaParaPessoas"]) ?? 0);
+                Inteiro(secao["LimiarPercentual"]) ?? OpcoesDaConta.LimiarPadrao, Inteiro(secao["ReservaParaPessoas"]) ?? 0,
+                Inteiro(secao["RecusasDeCredencialAteOAviso"]) ?? OpcoesDaConta.RecusasDeCredencialPadrao);
             opcoes.Validar();
             contas[agente] = opcoes;
         }

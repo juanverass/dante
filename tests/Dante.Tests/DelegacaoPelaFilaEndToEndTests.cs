@@ -29,7 +29,7 @@ namespace Dante.Tests;
 // sessão nova → resposta ao dono. O mesmo fluxo é repetido parando o Worker no meio da filha e no meio da retomada:
 // nada é perdido nem gravado duas vezes.
 [Collection("FilaDuravel")]
-public sealed class DelegacaoPelaFilaEndToEndTests
+public sealed partial class DelegacaoPelaFilaEndToEndTests
 {
     private const string Json = """{"resposta":"Sim: ix_estado cobre a consulta.","confianca":"alta","evidencias":[{"tipo":"arquivo","referencia":"README.md:1"}]}""";
 
@@ -358,6 +358,7 @@ public sealed class DelegacaoPelaFilaEndToEndTests
         }
 
         public Task<long> Escalar(string sql) => FilaDuravelPostgreSqlTests.Escalar(banco, sql);
+        public Banco Banco => banco;
 
         // O turno da origem: o agente pede ao revisor pela ferramenta e termina.
         public async Task OrigemDelegaAsync()

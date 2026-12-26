@@ -22,7 +22,7 @@ namespace Dante.Tests;
 // Tarefa confere guarda, versão congelada, agente e catálogo, a sessão reservada roda em plan fora de transação e o
 // resultado é gravado sob posse antes de chegar ao Telegram. Sessões usam drivers falsos; nenhuma CLI real roda.
 [Collection("FilaDuravel")]
-public sealed class TarefaPelaFilaEndToEndTests
+public sealed partial class TarefaPelaFilaEndToEndTests
 {
     private const string CriarDev =
         "/agente criar dev driver=claude model=opus modo=auto maximo=auto escrita=sim capacidades=implementar repos=@first\nImplemente.";
@@ -531,6 +531,8 @@ public sealed class TarefaPelaFilaEndToEndTests
         public SinalDaFila Sinal { get; } = new();
         public BotDeTeste Api { get; } = new();
         public FakeSessionDriverFactory Drivers { get; } = new();
+        // #511: tudo o que o Telegram, o executor de tarefas, o processador e o registro de sessões registram em log.
+        public LogsDeTeste Logs { get; } = new();
         public CatalogoDeModelosFixo Catalogo { get; } = new();
         public SessionRegistry Sessoes { get; private set; } = null!;
         public string Primeiro { get; private set; } = "";
@@ -562,7 +564,7 @@ public sealed class TarefaPelaFilaEndToEndTests
             });
             ambiente.Espelho = new EspelhoDoLedger(ambiente.Escopos, NullLogger<EspelhoDoLedger>.Instance);
             ambiente.Jobs = new JobRegistry(ambiente.Espelho);
-            ambiente.Sessoes = new SessionRegistry(ambiente.Drivers, NullLogger<SessionRegistry>.Instance,
+            ambiente.Sessoes = new SessionRegistry(ambiente.Drivers, ambiente.Logs.Para<SessionRegistry>(),
                 new TelegramDeliveryService(ambiente.Api, NullLogger<TelegramDeliveryService>.Instance), ledger: ambiente.Espelho,
                 confinamento: ambiente.confinamentoDaExecucao);
             await Task.CompletedTask;
@@ -578,11 +580,11 @@ public sealed class TarefaPelaFilaEndToEndTests
             executorDeJobs = new ExecutorDeJobsDaFila(Escopos, Jobs, Espelho, Sinal, metricas,
                 NullLogger<ExecutorDeJobsDaFila>.Instance, Api, identidade);
             executorDeTarefas = new ExecutorDeTarefasDaFila(Escopos, Jobs, Espelho, Sinal,
-                NullLogger<ExecutorDeTarefasDaFila>.Instance, Api, identidade,
+                Logs.Para<ExecutorDeTarefasDaFila>(), Api, identidade,
                 Provider.GetRequiredService<IGerenciadorDeWorktrees>(), confinamento: confinamentoDaExecucao);
             var runner = new RunnerDeTeste();
             servico = new TelegramPollingService(Api, options, new TelegramUserAuthorizer(options), runner, runner, Jobs,
-                NullLogger<TelegramPollingService>.Instance, registro, new GeneralWorkspace(Path.Combine(raiz, "general")),
+                Logs.Para<TelegramPollingService>(), registro, new GeneralWorkspace(Path.Combine(raiz, "general")),
                 new AssistantSettingsStore(Path.Combine(raiz, "settings.json")), Sessoes, delivery, Catalogo,
                 filaDeJobs: executorDeJobs, agentes: new TelegramAgentes(Escopos), filaDeTarefas: executorDeTarefas,
                 execucoes: new TelegramExecucoes(Escopos, NullLogger<TelegramExecucoes>.Instance),
@@ -594,7 +596,7 @@ public sealed class TarefaPelaFilaEndToEndTests
         public async Task IniciarProcessadorAsync(int slots = 1)
         {
             processador = new ProcessadorDaFila(Escopos, identidade, Rapidas with { Slots = slots }, Sinal, [executorDeJobs!, executorDeTarefas!],
-                new MetricasDaFila(), NullLogger<ProcessadorDaFila>.Instance, worktrees: OpcoesDeWorktrees);
+                new MetricasDaFila(), Logs.Para<ProcessadorDaFila>(), worktrees: OpcoesDeWorktrees);
             await processador.StartAsync(CancellationToken.None);
         }
 
@@ -670,14 +672,46 @@ public sealed class TarefaPelaFilaEndToEndTests
         public async Task<IReadOnlyList<TelegramUpdate>> GetUpdatesAsync(long offset, CancellationToken cancellationToken) =>
             [await updates.Reader.ReadAsync(cancellationToken)];
 
+        // #511: mensagens que o envio deixa expirar, como o timeout do HTTP (TaskCanceledException sem cancelamento pedido). Ficam
+        // em Expiradas, não na fila de mensagens.
+        public Func<string, bool>? ExpirarEnvio { get; set; }
+        public System.Collections.Concurrent.ConcurrentQueue<string> Expiradas { get; } = new();
+
         public Task SendMessageAsync(long chatId, string text, CancellationToken cancellationToken)
         {
             Assert.Equal(123, chatId);
+            if (ExpirarEnvio?.Invoke(text) == true)
+            {
+                Expiradas.Enqueue(text);
+                throw new TaskCanceledException("O envio ao Telegram expirou.");
+            }
             mensagens.Writer.TryWrite(text);
             return Task.CompletedTask;
         }
 
         public Task SendChatActionAsync(long chatId, string action, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    // Logs de teste: a mensagem formatada e a exceção, se houver, de cada registro.
+    internal sealed class LogsDeTeste
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> registros = new();
+
+        public IReadOnlyList<string> Registros => registros.ToArray();
+
+        public Microsoft.Extensions.Logging.ILogger<T> Para<T>() => new Registro<T>(registros);
+
+        private sealed class Registro<T>(System.Collections.Concurrent.ConcurrentQueue<string> registros)
+            : Microsoft.Extensions.Logging.ILogger<T>
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+            public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId,
+                TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+                registros.Enqueue(formatter(state, exception) + (exception is null ? "" : " " + exception));
+        }
     }
 
     private sealed class RunnerDeTeste : ICodexRunner, IClaudeRunner

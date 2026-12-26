@@ -16,27 +16,89 @@ namespace Dante.Worker.Execucoes;
 // * a causa da falha do turno atual: só um limite visto NESTE turno decide o desfecho por limite. IniciarTurno marca o começo
 //   de cada turno e o fim bem-sucedido de um turno também encerra a causa: um 429 com nova tentativa num turno concluído não
 //   faz de uma falha comum seguinte (lembrete, validação, credencial) um limite. A conta segue fechada pelo prazo dele.
-public sealed class LimiteDaConta(ControleDeContas? contas, AgentKind conta)
+//
+// Recusa de credencial (#511, AD-168): HTTP 401, authentication_failed ou token OAuth revogado, vista por qualquer um desses caminhos,
+// marca o turno atual, independente do limite (um não apaga o outro). Como o LimiteDaConta é de uma sessão de um passo, a recusa só
+// muda o desfecho desse passo: quem o executa pede EsperaPorCredencial e devolve o trabalho à fila em espera, sem falhar. Um turno
+// concluído (TurnoConcluido) diz à conta que a credencial serve de novo, mas só libera a espera quando a admissão deste passo (a vaga
+// da OcuparAsync) é a de teste da conferência ou veio depois da renovação: a marca é a da admissão, nunca a do instante em que a
+// sessão abre. Um passo admitido antes da recusa de outro, que prepara a worktree e só abre a sessão depois, conclui com sucesso para
+// si, sem reabrir a conta. Sem admissão (sem controle de contas), nada libera.
+public sealed class LimiteDaConta(ControleDeContas? contas, AgentKind conta, IDisposable? admissao = null)
 {
     private readonly object gate = new();
     private Task<DateTimeOffset>? registro;
     private string? texto;
+    private bool credencialRecusada;
+    private string? sessao;
+    private readonly long? marca = contas?.MarcaDaAdmissao(conta, admissao);
 
     // Recusa nova vista pelo driver: fecha a conta e relê o reset, mesmo depois de um limite anterior do passo.
     public void Recusa(string? erro)
     {
+        Credencial(erro);
         if (!ErroDeLimiteDoProvedor.Parece(erro)) return;
         lock (gate) Novo(erro!);
     }
 
     // Repetição possível de uma recusa (evento, registro, desfecho): fecha a conta sem esperar a leitura do reset. A leitura
     // segue sozinha e nunca lança.
-    public void Receber(string? erro) => _ = Registrar(erro);
+    public void Receber(string? erro)
+    {
+        Credencial(erro);
+        _ = Registrar(erro);
+    }
 
-    // Começo de um turno (ou fim bem-sucedido do anterior): a causa da próxima falha é só o que este turno trouxer.
+    // Começo de um turno: a causa da próxima falha é só o que este turno trouxer.
     public void IniciarTurno()
     {
-        lock (gate) texto = null;
+        lock (gate)
+        {
+            texto = null;
+            credencialRecusada = false;
+        }
+    }
+
+    // Fim bem-sucedido de um turno: encerra a causa, como no começo de um turno, e a credencial da conta serviu (#511, AD-168).
+    public void TurnoConcluido()
+    {
+        IniciarTurno();
+        if (marca is { } admitida) contas?.CredencialAceita(conta, admitida);
+    }
+
+    // Uma sessão deste passo vai abrir agora: ainda sem identificador. A marca da credencial continua a da admissão.
+    public void AbrindoSessao()
+    {
+        lock (gate) sessao = null;
+    }
+
+    // O turno atual viu a credencial recusada pelo provider, ou o erro final é essa recusa.
+    public bool CredencialRecusada(string? erroFinal = null)
+    {
+        lock (gate) return credencialRecusada || ErroDeCredencialDoProvedor.Parece(erroFinal);
+    }
+
+    // A sessão (S…) deste passo que está aberta agora: quem abre a sessão a informa, para o motivo dizer qual recebeu a recusa.
+    public string? Sessao
+    {
+        get { lock (gate) return sessao; }
+        set { lock (gate) sessao = value; }
+    }
+
+    // A espera do passo cuja sessão recebeu a recusa (#511, AD-168): registrada na conta, com a sessão, o instante e a próxima
+    // conferência. Nulo quando a falha atual não é recusa de credencial. Sem sessão informada, a recusa veio na abertura.
+    public EsperaPorCredencialDto? EsperaPorCredencial(string? erroFinal = null)
+    {
+        if (!CredencialRecusada(erroFinal)) return null;
+        var recebeu = Sessao ?? "em abertura";
+        return contas?.RegistrarRecusaDeCredencial(conta, recebeu) ??
+               ControleDeContas.EsperaSemControle(conta, recebeu, DateTimeOffset.UtcNow);
+    }
+
+    private void Credencial(string? erro)
+    {
+        if (!ErroDeCredencialDoProvedor.Parece(erro)) return;
+        lock (gate) credencialRecusada = true;
     }
 
     // O registro deste passo, com o prazo da conta ao fim de todas as leituras de reset do passo, quando a falha atual é de

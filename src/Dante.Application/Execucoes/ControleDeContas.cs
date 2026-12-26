@@ -9,9 +9,13 @@ namespace Dante.Application.Execucoes;
 // escolha explícita do host.
 // ReservaParaPessoas (#490, AD-157): vagas que a distribuição justa da fila mantém livres para pedidos de pessoas; o contínuo só usa as
 // demais. Nunca todas: com a conta livre e sem pedido de pessoa, o contínuo sempre tem vaga.
+// RecusasDeCredencialAteOAviso (#511, AD-168): recusas seguidas da credencial pelo provider, com a mesma credencial do host, antes de
+// avisar o dono e parar de testar a conta.
 public sealed record OpcoesDaConta(int SessoesSimultaneas = 1, int LimiarPercentual = OpcoesDaConta.LimiarPadrao,
-    int ReservaParaPessoas = 0)
+    int ReservaParaPessoas = 0, int RecusasDeCredencialAteOAviso = OpcoesDaConta.RecusasDeCredencialPadrao)
 {
+    public const int RecusasDeCredencialPadrao = 3;
+
     // Abaixo do limiar da continuidade (98%): várias sessões gastam a mesma conta ao mesmo tempo.
     public const int LimiarPadrao = 95;
     public const int MaximoDeSessoes = 16;
@@ -23,6 +27,8 @@ public sealed record OpcoesDaConta(int SessoesSimultaneas = 1, int LimiarPercent
         if (LimiarPercentual is < 50 or > 100) throw new ArgumentException("LimiarPercentual da conta precisa ser de 50 a 100.");
         if (ReservaParaPessoas < 0 || ReservaParaPessoas >= SessoesSimultaneas)
             throw new ArgumentException("ReservaParaPessoas da conta precisa ser de 0 a SessoesSimultaneas - 1.");
+        if (RecusasDeCredencialAteOAviso is < 1 or > 100)
+            throw new ArgumentException("RecusasDeCredencialAteOAviso da conta precisa ser de 1 a 100.");
     }
 }
 
@@ -106,6 +112,8 @@ public sealed partial class ControleDeContas(
             if (conferirCota) await ConferirCotaAsync(conta, limites, cancellationToken);
             // Só a escrita recebe credencial do host (sandbox de SO, AD-78).
             if (escrita) await ReservarEscritaAsync(conta, vaga, cancellationToken);
+            // Credencial recusada pelo provider (#511, AD-168): depois da reserva da escrita, para a renovação da AD-141 seguir igual.
+            vaga.MarcaDaCredencial = await ConferirCredencialRecusadaAsync(conta, cancellationToken);
             // Um limite recebido durante a leitura da cota ou a renovação também vale para esta admissão (#403).
             ConferirSaturacao(conta);
             return vaga;
@@ -187,6 +195,11 @@ public sealed partial class ControleDeContas(
     {
         var leitura = await LerAsync(conta, cancellationToken);
         if (leitura.Situacao == SituacaoDaCota.Disponivel) return;
+        // Com a credencial da conta recusada pelo provider (#511, AD-168), a leitura que não passa é uma reconferência recusada: o
+        // motivo continua o da espera (conta, sessão, instante e próxima conferência), com o prazo atualizado. A cota saturada é
+        // limite real e mantém o motivo da cota.
+        if (leitura.Situacao != SituacaoDaCota.Saturada &&
+            EsperaComODiagnosticoDaRecusa(conta, prazo: null, motivoDoHost: null) is { } espera) throw espera;
         throw new ContaIndisponivelException($"conta {conta}: {leitura.Motivo}", leitura.Situacao == SituacaoDaCota.Saturada
             ? Limitada(leitura.LiberaEm ?? relogio.GetUtcNow() + EsperaSemReset)
             : relogio.GetUtcNow() + Reconsulta);
@@ -208,7 +221,10 @@ public sealed partial class ControleDeContas(
         await renovacao.WaitAsync(cancellationToken);
         try
         {
-            if (await ConferirOuRenovarAsync(credencial, conta, cancellationToken) is { } espera) throw espera;
+            // Com a credencial da conta recusada pelo provider (#511, AD-168), a espera da AD-141 (renovação frustrada, adiada ou
+            // esperando as escritas) mantém o diagnóstico da recusa, com o prazo efetivo: o maior entre o da AD-141 e a conferência.
+            if (await ConferirOuRenovarAsync(credencial, conta, cancellationToken) is { } espera)
+                throw EsperaComODiagnosticoDaRecusa(conta, espera.DisponivelEm, MotivoDoHost(espera.Message)) ?? espera;
             vaga.ComEscrita();
         }
         finally
@@ -293,8 +309,13 @@ public sealed partial class ControleDeContas(
             ? motivosDaSaturacao.GetValueOrDefault(conta)
             : limitesPendentes.GetValueOrDefault(conta) > 0 ? "leitura do reset em andamento" : null;
 
-    private Task<LeituraDeCota> LerAsync(AgentKind conta, CancellationToken cancellationToken) =>
-        LeituraDeCotaDoAgente.LerAsync(cotas, conta, opcoes[conta].LimiarPercentual, relogio.GetUtcNow, cancellationToken);
+    // Toda leitura da conta é anotada na espera por credencial recusada (#511, AD-168), com a geração de quando ela começou.
+    private Task<LeituraDeCota> LerAsync(AgentKind conta, CancellationToken cancellationToken)
+    {
+        var geracao = MarcaDaCredencial(conta);
+        return LeituraDeCotaDoAgente.LerAsync(cotas, conta, opcoes[conta].LimiarPercentual, relogio.GetUtcNow, cancellationToken,
+            falha => AnotarLeitura(conta, falha, geracao));
+    }
 
     // Com o reset ainda em leitura, a conta está fechada: o prazo conhecido, ou uma reconsulta curta enquanto não há prazo.
     private DateTimeOffset? SaturadaAte(AgentKind conta)
@@ -322,6 +343,8 @@ public sealed partial class ControleDeContas(
 
         public AgentKind Conta => conta;
         public string? Projeto { get; set; }
+        // A geração da credencial na conferência desta admissão (#511, AD-168); a de uma vaga adotada é a da última admissão.
+        public long MarcaDaCredencial { get; set; } = -1;
         public bool Tentativa { get; set; } = tentativa;
 
         // Só uma vez: a primeira OcuparAsync do trabalho na mesma conta a usa; as seguintes ocupam vaga própria.

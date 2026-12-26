@@ -91,10 +91,14 @@ public sealed partial class RoteirosAppService
         return recusa;
     }
 
+    // Também a etapa que voltou à fila porque o provider recusou a credencial na sessão anterior (#511, AD-168): a worktree tem o
+    // que aquela sessão escreveu.
     public async Task<bool> EscritaRetomadaAsync(Guid idEtapa, CancellationToken cancellationToken = default) =>
         await etapas.ObterPorIdAsync(idEtapa, cancellationToken) is { } etapa &&
-        (await eventos.ConsultarDoTipoAsync([etapa.IdExecucao], TipoDeEventoDeOrquestracao.EscritaRetomada, cancellationToken))
-        .Any(e => e.IdEtapa == idEtapa);
+        ((await eventos.ConsultarDoTipoAsync([etapa.IdExecucao], TipoDeEventoDeOrquestracao.EscritaRetomada, cancellationToken))
+         .Any(e => e.IdEtapa == idEtapa) ||
+         (await eventos.ConsultarDoTipoAsync([etapa.IdExecucao], TipoDeEventoDeOrquestracao.CredencialRecusada, cancellationToken))
+         .Any(e => e.IdEtapa == idEtapa));
 
     // O estado diz o que parou; a última etapa, por quê. Pedido de cancelamento do dono encerra o assunto.
     private async Task<(RecuperacaoPossivelDto Possivel, EtapaDaExecucao Etapa, VereditoRegistrado? Veredito)?> AvaliarRecuperacaoAsync(

@@ -259,6 +259,15 @@ public sealed class EtapaDaExecucao : EntidadeBase
         AtualizarChave();
     }
 
+    // Volta à fila de uma etapa interrompida sem nova tentativa (#511, AD-168): o provider recusou a credencial da sessão, o que não
+    // é desfecho da etapa, então a tentativa e a chave de idempotência continuam as mesmas.
+    public void VoltarAFila()
+    {
+        if (Estado != EstadoDaEtapa.Interrompida) throw Invalida(EstadoDaEtapa.Pronta);
+        Transitar(EstadoDaEtapa.Pronta);
+        IdTurno = null;
+    }
+
     private void Transitar(EstadoDaEtapa para, string? motivo = null)
     {
         if (!PodeTransitar(Estado, para)) throw Invalida(para);

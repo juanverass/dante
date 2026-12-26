@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Dante.Application.Anexos;
+using Dante.Application.Execucoes;
 using Dante.Infrastructure.Agentes;
 using Dante.Infrastructure.Agentes.Sandbox;
 
@@ -54,6 +55,9 @@ public sealed class ClaudeSessionDriver(
     // The assistant error rate_limit and the failed result carry no window: they repeat whatever was already reported and only
     // count when nothing was. The result ends the turn and clears the set; an allowed status closes the rejection of its window.
     private readonly HashSet<string> reportedRefusals = new(StringComparer.Ordinal);
+    // A credential refusal already reported in the active turn (#511, AD-168): the API error envelope and the failed result that
+    // follows are the same refusal. Separate from the limits: a credential refusal after a rejected window is still reported.
+    private bool credentialReported;
 
     public AgentDriverCapabilities Capabilities => AgentDriverCapabilities.Claude;
 
@@ -610,7 +614,12 @@ public sealed class ClaudeSessionDriver(
         lock (gate) current = operation;
         if (current is not null && HandleOperation(current, message))
         {
-            if (GetString(message, "type") == "result") lock (gate) reportedRefusals.Clear();
+            if (GetString(message, "type") == "result")
+                lock (gate)
+                {
+                    reportedRefusals.Clear();
+                    credentialReported = false;
+                }
             return;
         }
         switch (GetString(message, "type"))
@@ -653,7 +662,7 @@ public sealed class ClaudeSessionDriver(
     // failed result that follows are the same refusal and are not reported again.
     private void ReportLimitSignal(JsonObject message)
     {
-        string? refused = null;
+        var refused = new List<string>(2);
         lock (gate)
         {
             switch (GetString(message, "type"))
@@ -666,9 +675,9 @@ public sealed class ClaudeSessionDriver(
                     {
                         if (reportedRefusals.Add(RefusalKey(window, info?["resetsAt"]?.ToJsonString())))
                         {
-                            refused = AgentProviderRefusal.Limit(
+                            refused.Add(AgentProviderRefusal.Limit(
                                 "O Claude recusou o turno pelo limite de uso" + (window is not null ? $" ({window})" : "") + ".",
-                                "rate_limit_event rejected");
+                                "rate_limit_event rejected"));
                         }
                     }
                     else if (status is not null)
@@ -680,18 +689,51 @@ public sealed class ClaudeSessionDriver(
                     }
 
                     break;
-                case "assistant" when GetString(message, "error") == "rate_limit" && reportedRefusals.Count == 0:
-                    reportedRefusals.Add(AssistantRefusal);
-                    refused = AgentProviderRefusal.Limit(AssistantText(message["message"] as JsonObject),
-                        "assistant error rate_limit");
+                // The API error envelope (#511, AD-168): the credential refusal (HTTP 401, authentication_failed or the revoked OAuth
+                // token, whatever the error field says) and the limit are two signals, classified and deduplicated on their own. A
+                // repeated credential envelope is the same credential refusal, and its error field rate_limit alone is not a limit
+                // (the CLI labels it so after a rejected window); a limit already reported does not hide the credential. A limit that
+                // the text itself names (429 in the same envelope as the 401) is still a limit, reported once per turn like the
+                // other limit signals, so the credential never hides it either.
+                case "assistant" when ApiError(message):
+                    var text = AssistantText(message["message"] as JsonObject);
+                    var error = GetString(message, "error");
+                    var credential = error == "authentication_failed" || ErroDeCredencialDoProvedor.Parece(text);
+                    if (credential && !credentialReported)
+                    {
+                        credentialReported = true;
+                        // The indicator never repeats a limit's error field (rate_limit): the credential's refusal must not read as a limit.
+                        refused.Add(CredentialOnly(text,
+                            $"assistant error {(error == "authentication_failed" ? error : "api")}"));
+                    }
+
+                    if ((ErroDeLimiteDoProvedor.Parece(text) || (error == "rate_limit" && !credential)) &&
+                        reportedRefusals.Count == 0)
+                    {
+                        reportedRefusals.Add(AssistantRefusal);
+                        refused.Add(LimitOnly(text, $"assistant error {error ?? "api"}"));
+                    }
+
                     break;
             }
         }
 
-        AgentProviderRefusal.Report(providerError, refused);
+        foreach (var refusal in refused) AgentProviderRefusal.Report(providerError, refusal);
     }
 
     private const string AssistantRefusal = "assistant";
+
+    // Each signal's own refusal (#511, AD-168): a text that carries both (a 401 and a 429 together) goes on as each one by its
+    // indicator, without the other's text, so the credential's refusal is only a credential refusal and the limit's only a limit.
+    private static string CredentialOnly(string? text, string indicator) =>
+        ErroDeLimiteDoProvedor.Parece(text) ? AgentProviderRefusal.Credential(null, indicator) : AgentProviderRefusal.Credential(text, indicator);
+
+    private static string LimitOnly(string? text, string indicator) =>
+        ErroDeCredencialDoProvedor.Parece(text) ? AgentProviderRefusal.Limit(null, indicator) : AgentProviderRefusal.Limit(text, indicator);
+
+    // An assistant message the CLI made from a provider error: the error field or the isApiErrorMessage flag. Never the model's text.
+    private static bool ApiError(JsonObject message) =>
+        GetString(message, "error") is not null || message["isApiErrorMessage"]?.GetValueKind() == JsonValueKind.True;
 
     private static string RefusalKey(string? window, string? resetsAt) => $"{window ?? "?"}|{resetsAt ?? "?"}";
 
@@ -891,12 +933,15 @@ public sealed class ClaudeSessionDriver(
     {
         bool interrupted;
         bool alreadyReported;
+        bool credentialAlreadyReported;
         lock (gate)
         {
             interrupted = interruptRequested;
             interruptRequested = false;
             alreadyReported = reportedRefusals.Count > 0;
+            credentialAlreadyReported = credentialReported;
             reportedRefusals.Clear();
+            credentialReported = false;
             pendingControls.Clear();
             tools.Clear();
         }
@@ -909,9 +954,19 @@ public sealed class ClaudeSessionDriver(
         // before the outcome is chosen: a generic result with the 429 only in errors, or an interrupt already requested, still
         // closes the account, and before the bounded channel, whose consumer may be late. A limit already reported in this turn
         // by an explicit signal is the same refusal and is not reported again.
+        // #511 (AD-168): the credential refusal and the limit are two signals, classified and deduplicated on their own, field by
+        // field. A credential refusal in the result or in errors is reported once, even with a generic result and after a limit.
+        // The limit's refusal carries every field except those that are only a credential refusal: a field with both (a 401 and
+        // a 429 in the same text) goes on as the limit too, so neither hides the other. The credential already reported in the
+        // turn does not suppress the limit, nor the limit the credential.
+        var fields = new[] { GetString(result, "result") }.Concat(errors).Where(text => !string.IsNullOrWhiteSpace(text))
+            .Select(text => text!).ToArray();
+        if (!succeeded && !credentialAlreadyReported && fields.FirstOrDefault(ErroDeCredencialDoProvedor.Parece) is { } credential)
+            AgentProviderRefusal.Report(providerError, CredentialOnly(credential, "result"));
         if (!succeeded && !alreadyReported)
-            AgentProviderRefusal.Report(providerError, string.Join("; ",
-                new[] { GetString(result, "result") }.Concat(errors).Where(text => !string.IsNullOrWhiteSpace(text))));
+            AgentProviderRefusal.Report(providerError, string.Join("; ", fields
+                .Where(text => ErroDeLimiteDoProvedor.Parece(text) || !ErroDeCredencialDoProvedor.Parece(text))
+                .Select(text => ErroDeCredencialDoProvedor.Parece(text) ? LimitOnly(text, "result") : text)));
         if (succeeded)
         {
             await EmitAsync(new TurnCompletedEvent(AgentTurnOutcome.Completed, Usage: Usage(result["usage"] as JsonObject)));
