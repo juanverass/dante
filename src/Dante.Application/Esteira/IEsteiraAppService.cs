@@ -1,5 +1,7 @@
 using Dante.Application.Execucoes;
 using Dante.Application.Grupos;
+using Dante.Domain.Agentes;
+using Dante.Domain.Execucoes;
 
 namespace Dante.Application.Esteira;
 
@@ -14,10 +16,42 @@ public sealed record EscolhaDaEsteiraDto(string Motivo, int? Issue = null, Resol
     public int? Prioridade { get; init; }
     // A autorização deixou de valer entre a listagem e a escolha (troca ou pausa): nada a dizer sobre o projeto, que já é de outra.
     public bool ForaDeVigor { get; init; }
+    // Por que nenhuma Issue foi assumida, para o marco da seleção (#478, AD-153), por provedor; vazio (Nenhum) quando uma foi escolhida
+    // ou reaberta.
+    public IReadOnlyList<CausaDaSelecao> Causas { get; init; } = [];
+}
+
+// Uma causa da seleção sem Issue assumida. ComTrabalho: havia Issue elegível, e só as vagas dos Provedores (vazio é todos) poderiam
+// assumi-la. Causas de provedores diferentes vão juntas, no mesmo instante: a cota do Claude num grupo e a do Codex em outro são duas.
+public sealed record CausaDaSelecao(MotivoDaOciosidade Motivo, bool ComTrabalho, IReadOnlyList<AgentKind> Provedores)
+{
+    public static CausaDaSelecao Sem(MotivoDaOciosidade motivo) => new(motivo, false, []);
+
+    // Os provedores que um grupo usa; vazio quando o grupo não foi resolvido (nenhum provedor conhecido é apto).
+    public static IReadOnlyList<AgentKind> ProvedoresDo(ResolucaoDeGrupoDto? grupo) =>
+        grupo?.Participantes.Select(p => p.VersaoDoAgente?.Configuracao?.Driver).OfType<AgentKind>().Distinct().Order().ToArray() ?? [];
+
+    // A Issue elegível que só o grupo poderia assumir: com trabalho para os provedores dele; sem nenhum conhecido, sem trabalho.
+    public static CausaDaSelecao DoGrupo(MotivoDaOciosidade motivo, ResolucaoDeGrupoDto? grupo) =>
+        ProvedoresDo(grupo) is { Count: > 0 } provedores ? new(motivo, true, provedores) : Sem(motivo);
+}
+
+// A espera de uma Issue vista no avanço e ainda não gravada no ledger (#478, AD-153): quem marca o ritmo a grava na volta seguinte, com
+// o instante em que foi vista. Provedores: os aptos ao trabalho da Issue; vazio, nenhum conhecido.
+public sealed record EsperaObservada(Guid IdIssueDaEsteira, MotivoDaOciosidade Motivo, IReadOnlyList<AgentKind> Provedores, DateTimeOffset Quando)
+{
+    // O andamento em que foi vista (a última transição gravada da Issue até ali, Guid.Empty sem nenhuma); nulo quando não se soube. A
+    // mesma espera em outro andamento (a Issue parou e foi retomada entre as duas) é outra mudança: a de antes não vale depois.
+    public Guid? Andamento { get; init; }
 }
 
 // Mudou: houve efeito e vale avaliar de novo logo. RepetirApos: antes disso não adianta (CI em andamento, provedor limitado).
-public sealed record AvancoDaEsteiraDto(TipoDePassoDaEsteira Passo, string Motivo, bool Mudou, TimeSpan? RepetirApos = null);
+public sealed record AvancoDaEsteiraDto(TipoDePassoDaEsteira Passo, string Motivo, bool Mudou, TimeSpan? RepetirApos = null)
+{
+    // As mudanças de espera que a gravação não aceitou nesta volta, na ordem em que foram vistas. A falha do relatório não é falha do
+    // passo: o avanço segue no ritmo dele.
+    public IReadOnlyList<EsperaObservada> EsperasPorGravar { get; init; } = [];
+}
 
 // Execução contínua sob autorização prévia (#369, AD-99), neutra de host: quem chama só marca o ritmo e cria o roteiro escolhido.
 public interface IEsteiraAppService
@@ -38,7 +72,13 @@ public interface IEsteiraAppService
     Task EncerrarEsperasAsync(Guid idAutorizacao, CancellationToken cancellationToken = default);
 
     // Um passo da Issue assumida: decide pelo ledger e executa no máximo um efeito.
-    Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default);
+    Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default) =>
+        AvancarAsync(idIssueDaEsteira, esperasPendentes: false, cancellationToken);
+
+    // Com esperas da Issue ainda por gravar (quem marca o ritmo as guarda), a espera vista neste passo não vai direto ao banco: volta em
+    // EsperasPorGravar, para entrar na fila atrás delas. Gravada antes, seria comparada com um banco sem as anteriores, e o fim de uma
+    // espera ainda não gravada seria descartado como redundante (#478, AD-153).
+    Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, bool esperasPendentes, CancellationToken cancellationToken = default);
 
     // O que validar de novo numa Issue em Revalidar; nulo quando ainda não é hora. Conteúdo que mudou para a Issue e chama o dono.
     Task<RevalidacaoDto?> PrepararRevalidacaoAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default);

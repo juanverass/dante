@@ -27,7 +27,7 @@ public sealed record OpcoesDaConta(int SessoesSimultaneas = 1, int LimiarPercent
 }
 
 public sealed record SituacaoDaContaDto(AgentKind Conta, int SessoesAtivas, int SessoesSimultaneas, int LimiarPercentual,
-    DateTimeOffset? SaturadaAte);
+    DateTimeOffset? SaturadaAte, int ReservaParaPessoas = 0);
 
 // Controle compartilhado das contas dos providers (#369, AD-96). Cada CLI tem um login neste Worker, então todas as
 // execuções, de todos os projetos, disputam as mesmas vagas e a mesma cota:
@@ -180,7 +180,7 @@ public sealed partial class ControleDeContas(
     {
         lock (gate)
             return opcoes.OrderBy(par => par.Key).Select(par => new SituacaoDaContaDto(par.Key, ativas.GetValueOrDefault(par.Key),
-                par.Value.SessoesSimultaneas, par.Value.LimiarPercentual, SaturadaAte(par.Key))).ToArray();
+                par.Value.SessoesSimultaneas, par.Value.LimiarPercentual, SaturadaAte(par.Key), par.Value.ReservaParaPessoas)).ToArray();
     }
 
     private async Task ConferirCotaAsync(AgentKind conta, OpcoesDaConta limites, CancellationToken cancellationToken)
@@ -260,8 +260,9 @@ public sealed partial class ControleDeContas(
         return Espera(recusa.Motivo, recusa.VenceEm is { } em && em - JanelaDeRenovacao > instante
             ? Limitada(em - JanelaDeRenovacao) : instante + Reconsulta);
 
-        static ContaIndisponivelException Espera(string motivo, DateTimeOffset disponivelEm) =>
-            new($"{AguardandoRenovacao}: {motivo}", disponivelEm);
+        // A conta vai no motivo: a espera de um provedor não torna ociosa a vaga do outro no relatório da esteira (#478, AD-153).
+        ContaIndisponivelException Espera(string motivo, DateTimeOffset disponivelEm) =>
+            new($"{AguardandoRenovacao} da conta {conta}: {motivo}", disponivelEm);
     }
 
     // Última conferência antes de o passo iniciar a etapa e abrir a primeira sessão, com a vaga já ocupada: entre a admissão e a

@@ -22,7 +22,7 @@ namespace Dante.Tests;
 // em diretório temporário. O executor do roteiro é da entrega seguinte; aqui os passos são conduzidos pelos casos de
 // uso, com a posse real da fila, como o executor fará.
 [Collection("FilaDuravel")]
-public sealed class GateDoRoteiroPostgreSqlTests : IDisposable
+public sealed partial class GateDoRoteiroPostgreSqlTests : IDisposable
 {
     private const long Dono = 1001;
     private readonly RepositorioGitDeTeste temp = new();
@@ -441,8 +441,8 @@ public sealed class GateDoRoteiroPostgreSqlTests : IDisposable
         await contexto.GetService<IMigrator>().MigrateAsync("20261117200148_GruposDeAgentes");
         // As 3 funções do gate, a dos vereditos, as 3 das delegações (#309), as 8 da coordenação, a da síntese (#310) e a
         // das aprovações de ação (#311) e a dos checkpoints de continuidade (#344), as 3 da autorização prévia (AD-97), a dos eventos
-        // dela (#480) e as 6 das demandas (#399, AD-103): migrations seguintes, desfeitas junto.
-        Assert.Equal(antes - 28, await Escalar(banco, funcoes));
+        // dela (#480), as 6 das demandas (#399, AD-103) e a dos marcos da esteira (#478, AD-153): migrations seguintes, desfeitas junto.
+        Assert.Equal(antes - 29, await Escalar(banco, funcoes));
         Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'orquestracao' " +
             "AND table_name IN ('roteiros_da_execucao', 'participantes_da_execucao', 'pedidos_de_aprovacao')"));
         await contexto.Database.MigrateAsync();
@@ -547,7 +547,7 @@ public sealed class GateDoRoteiroPostgreSqlTests : IDisposable
 
     // Implementar (com worktree real alterada) e revisar aprovado: o roteiro para no gate.
     private static async Task<RoteiroNoGate> RoteiroNoGateAsync(IServiceProvider provider, RepositorioCadastrado dante,
-        int rodadas = 2)
+        int rodadas = 2, bool registrarVeredito = false)
     {
         var criado = await CriarRoteiroAsync(provider, dante, "implemente o endpoint de saúde", rodadas);
         var gerenciador = provider.GetRequiredService<IGerenciadorDeWorktrees>();
@@ -566,6 +566,11 @@ public sealed class GateDoRoteiroPostgreSqlTests : IDisposable
         await AppAsync(provider, f => f.IniciarEtapaAsync(revisar.Posse, revisar.IdEtapa!.Value));
         // O hash do artefato é o do conteúdo real da worktree: o gate só abre para ele.
         var hash = (await gerenciador.ResumirAlteracoesAsync(pronta.Planejada, 0)).Hash;
+        // #478: o revisor pode registrar o veredito no ledger, como faz pela ferramenta de coordenação.
+        if (registrarVeredito)
+            await RoteirosAsync(provider, r => r.RegistrarVereditoAsync(new EscopoDaRevisaoDto(criado.Execucao.IdExecucao,
+                criado.Execucao.Codigo, revisar.IdEtapa!.Value, 0, hash), new VereditoInformadoDto(VereditoDeRevisao.Aprovado, "ok", []),
+                null));
         var gate = await RoteirosAsync(provider, r => r.ConcluirPassoAsync(revisar.Posse, revisar.IdEtapa!.Value,
             new ConclusaoDoPassoDto(new ResultadoDaEtapaDto(EstadoDaEtapa.Concluida), VereditoDeRevisao.Aprovado, hash)));
         Assert.True(gate.GateAberto);

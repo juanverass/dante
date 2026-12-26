@@ -237,7 +237,7 @@ public sealed class AutorizacoesPreviasAppService(
             // A falta de autorização acabou com esta confirmação. Quem parou por outro motivo continua esperando a resposta dele.
             if (!nova.EhPermanente) return;
             foreach (var issue in seguem.Concat(orfas.Select(o => o.Issue)))
-                if (issue is { Estado: EstadoDaIssueDaEsteira.AguardandoPessoa, Motivo: IssueDaEsteira.SemAutorizacao }) issue.Retomar(agora);
+                if (issue is { Estado: EstadoDaIssueDaEsteira.AguardandoPessoa, Motivo: IssueDaEsteira.SemAutorizacao }) issue.Retomar(agora, OrigemDaTransicao.TrocaDeAutorizacao);
             await unidade.SalvarAlteracoesAsync(token);
         }, cancellationToken);
 

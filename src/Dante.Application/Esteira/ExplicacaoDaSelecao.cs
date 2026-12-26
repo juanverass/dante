@@ -43,6 +43,44 @@ public static class ExplicacaoDaSelecao
         }
     }
 
+    // A mesma explicação como causa fechada, para o marco da seleção (#478, AD-153): a que pede ação do dono vem antes da que só espera.
+    // Sem nenhuma causa, nenhuma Issue elegível.
+    public static MotivoDaOciosidade Causa(AutorizacaoPrevia autorizacao, IReadOnlyCollection<IssueDaEsteira> assumidas,
+        IReadOnlySet<int> jaAssumidas, SelecaoDeCandidatasDto lida)
+    {
+        ArgumentNullException.ThrowIfNull(autorizacao);
+        ArgumentNullException.ThrowIfNull(assumidas);
+        ArgumentNullException.ThrowIfNull(jaAssumidas);
+        ArgumentNullException.ThrowIfNull(lida);
+        var causas = lida.Excluidas.Where(e => autorizacao.AdmiteIssue(e.Numero) && !jaAssumidas.Contains(e.Numero))
+            .Select(e => Causa(e.Motivo)).ToHashSet();
+        if (lida.Candidatas.Any(c => autorizacao.AdmiteIssue(c.Identidade.Numero) && jaAssumidas.Contains(c.Identidade.Numero)))
+            causas.Add(MotivoDaOciosidade.JaTeveAVez);
+        var ultimas = assumidas.GroupBy(i => i.Issue).Select(g => g.MaxBy(i => (i.CriadaEm, i.Tentativa))!).ToArray();
+        if (ultimas.Any(i => i.Estado == EstadoDaIssueDaEsteira.AguardandoPessoa)) causas.Add(MotivoDaOciosidade.IssuesParadas);
+        if (ultimas.Any(i => i.Estado == EstadoDaIssueDaEsteira.Encerrada)) causas.Add(MotivoDaOciosidade.IssuesEncerradas);
+        return OrdemDasCausas.FirstOrDefault(causas.Contains, MotivoDaOciosidade.SemIssueElegivel);
+    }
+
+    private static readonly MotivoDaOciosidade[] OrdemDasCausas =
+    [
+        MotivoDaOciosidade.SemAutorizacaoHumana, MotivoDaOciosidade.MarcacoesImpeditivas, MotivoDaOciosidade.DependenciaInvalida,
+        MotivoDaOciosidade.JaTeveAVez, MotivoDaOciosidade.IssuesParadas, MotivoDaOciosidade.IssuesEncerradas,
+        MotivoDaOciosidade.NaoAvaliadas, MotivoDaOciosidade.DependenciaPendente
+    ];
+
+    private static MotivoDaOciosidade Causa(MotivoDaExclusaoDaCandidata motivo) => motivo switch
+    {
+        MotivoDaExclusaoDaCandidata.DependenciaNaoConcluida => MotivoDaOciosidade.DependenciaPendente,
+        MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp or MotivoDaExclusaoDaCandidata.NaoAutorizadaPorHumano or
+            MotivoDaExclusaoDaCandidata.ProvenienciaDaAutorizacaoIndeterminada or MotivoDaExclusaoDaCandidata.HistoricoIncompleto =>
+            MotivoDaOciosidade.SemAutorizacaoHumana,
+        MotivoDaExclusaoDaCandidata.LabelExigidaAusente or MotivoDaExclusaoDaCandidata.LabelBloqueante or
+            MotivoDaExclusaoDaCandidata.StatusAmbiguo => MotivoDaOciosidade.MarcacoesImpeditivas,
+        MotivoDaExclusaoDaCandidata.MudouDuranteALeitura or MotivoDaExclusaoDaCandidata.NaoAvaliada => MotivoDaOciosidade.NaoAvaliadas,
+        _ => MotivoDaOciosidade.DependenciaInvalida
+    };
+
     private static string Texto(MotivoDaExclusaoDaCandidata motivo) => motivo switch
     {
         MotivoDaExclusaoDaCandidata.AutorizacaoDelegadaPorApp => "label aplicada por um app, reaplique pela sua conta",

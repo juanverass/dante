@@ -509,6 +509,114 @@ public sealed class EntregaSemEsperarOCiTests
         Assert.Equal($"em revisão humana · {ClassificacaoDoCi.Texto(esperado)}", DadosDoPainel.Andamento(json, false));
     }
 
+    // #478 (AD-153): a PR conta com CI verde no instante em que o CI confirma, não quando vai à revisão; reler não duplica, e a falha ao
+    // gravar não segura a leitura.
+    [Fact]
+    public async Task OVerdeConfirmadoVaiAoLedgerUmaVezPorHead()
+    {
+        var c = new Cenario { Depois = TimeSpan.FromHours(3) };
+        c.Issue.RegistrarPullRequest(12, DateTimeOffset.UtcNow);
+        c.Issue.Entregar(DateTimeOffset.UtcNow);
+        var ledger = new RegistroDaEsteiraTests.LedgerDeMarcos();
+        var ci = new CiLido { Estado = EstadoDoCheckDeCi.EmAndamento };
+        var leitura = c.Leitura(ci, new SinaisDoCiDasPrs(), registro: new RegistroDaEsteira(ledger, ledger));
+
+        await leitura.LerAsync();
+        Assert.Empty(ledger.Gravados);
+        ci.Estado = EstadoDoCheckDeCi.Sucesso;
+        ledger.Falhas = 1;
+        await leitura.LerAsync();
+        Assert.Empty(ledger.Gravados);
+        await leitura.LerAsync();
+        await leitura.LerAsync();
+        var verde = Assert.Single(ledger.Gravados);
+        Assert.Equal((TipoDeMarcoDaEsteira.CiVerde, 12, Head, c.Issue.Id), (verde.Tipo, verde.PullRequest!.Value, verde.Head!, verde.IdIssueDaEsteira!.Value));
+        Assert.True(verde.Quando > DateTimeOffset.UtcNow.AddHours(2));
+        // O verde de um head que a esteira não publicou não conta.
+        ci.Head = Outro;
+        await leitura.LerAsync();
+        Assert.Equal([Head], ledger.Gravados.Select(m => m.Head));
+    }
+
+    // #478, revisão 4: o verde confirmado às 23h59 cuja gravação falha conta às 23h59, não na reconsulta da 0h01, e fica pendente até ser
+    // gravado, mesmo que a PR seja mesclada antes (a leitura a encerra sem reler o verde) ou que a gravação falhe de novo. Nunca duplica.
+    [Theory]
+    [InlineData(EstadoDoPullRequestDeCi.Aberto, 1)]
+    [InlineData(EstadoDoPullRequestDeCi.Aberto, 2)]
+    [InlineData(EstadoDoPullRequestDeCi.Mesclado, 1)]
+    [InlineData(EstadoDoPullRequestDeCi.Mesclado, 2)]
+    public async Task OVerdeQueFalhouAoGravarContaNoInstanteDaConfirmacao(EstadoDoPullRequestDeCi depois, int falhas)
+    {
+        var c = new Cenario();
+        c.Issue.RegistrarPullRequest(12, DateTimeOffset.UtcNow);
+        c.Issue.Entregar(DateTimeOffset.UtcNow);
+        var ledger = new RegistroDaEsteiraTests.LedgerDeMarcos();
+        var ci = new CiLido { Estado = EstadoDoCheckDeCi.Sucesso };
+        var sinais = new SinaisDoCiDasPrs();
+        // Cada leitura num escopo próprio, como no Worker; o que vive entre elas é o do host.
+        LeituraDoCiDasPrs Leitura() => c.Leitura(ci, sinais, registro: new RegistroDaEsteira(ledger, ledger));
+        var meiaNoite = DateTimeOffset.UtcNow.Date.AddDays(1);
+        c.Depois = meiaNoite.AddMinutes(-1) - DateTimeOffset.UtcNow;
+        var confirmado = c.Agora;
+        ledger.Falhas = 1;
+        await Leitura().LerAsync();
+        Assert.Empty(ledger.Gravados);
+
+        c.Depois = meiaNoite.AddMinutes(1) - DateTimeOffset.UtcNow;
+        ci.EstadoDaPr = depois;
+        // Com duas falhas, o banco recusa todas as gravações desta leitura.
+        ledger.Falhas = falhas == 2 ? 10 : 0;
+        ledger.NovaVolta();
+        await Leitura().LerAsync();
+        if (falhas == 2)
+        {
+            ledger.Falhas = 0;
+            // Falhou de novo: segue pendente, com o instante da confirmação, mesmo com a PR fora da leitura.
+            Assert.Empty(ledger.Gravados);
+            ledger.NovaVolta();
+            await Leitura().LerAsync();
+        }
+        var verde = Assert.Single(ledger.Gravados);
+        Assert.Equal((TipoDeMarcoDaEsteira.CiVerde, 12, Head), (verde.Tipo, verde.PullRequest!.Value, verde.Head!));
+        Assert.Equal(confirmado.UtcDateTime, verde.Quando.UtcDateTime, TimeSpan.FromSeconds(1));
+        Assert.True(verde.Quando < meiaNoite);
+        ledger.NovaVolta();
+        await Leitura().LerAsync();
+        await Leitura().LerAsync();
+        Assert.Single(ledger.Gravados);
+    }
+
+    // #478, revisão 5: o verde lido às 23h59 conta às 23h59 mesmo que o aviso da mudança termine depois da meia-noite e a gravação dê certo
+    // de primeira; e a releitura do mesmo verde no dia seguinte não troca o instante nem duplica.
+    [Fact]
+    public async Task OVerdeContaNoInstanteDaLeituraMesmoComOAvisoTerminandoNoOutroDia()
+    {
+        var c = new Cenario();
+        c.Issue.RegistrarPullRequest(12, DateTimeOffset.UtcNow);
+        c.Issue.Entregar(DateTimeOffset.UtcNow);
+        var ledger = new RegistroDaEsteiraTests.LedgerDeMarcos();
+        var ci = new CiLido { Estado = EstadoDoCheckDeCi.Sucesso };
+        var sinais = new SinaisDoCiDasPrs();
+        var meiaNoite = DateTimeOffset.UtcNow.Date.AddDays(1);
+        c.Depois = meiaNoite.AddMinutes(-1) - DateTimeOffset.UtcNow;
+        var lido = c.Agora;
+        var avisos = 0;
+        // O aviso demora: o relógio passa da meia-noite durante ele.
+        await c.Leitura(ci, sinais, registro: new RegistroDaEsteira(ledger, ledger)).LerAsync(_ =>
+        {
+            avisos++;
+            c.Depois = meiaNoite.AddMinutes(1) - DateTimeOffset.UtcNow;
+        });
+        Assert.Equal(1, avisos);
+        var verde = Assert.Single(ledger.Gravados);
+        Assert.Equal(lido.UtcDateTime, verde.Quando.UtcDateTime, TimeSpan.FromSeconds(1));
+        // Conta no dia da leitura e não no seguinte.
+        Assert.InRange(verde.Quando, meiaNoite.AddDays(-1), meiaNoite.AddTicks(-1));
+        ledger.NovaVolta();
+        await c.Leitura(ci, sinais, registro: new RegistroDaEsteira(ledger, ledger)).LerAsync();
+        Assert.Single(ledger.Gravados);
+    }
+
     // Os quatro estados chegam ao Telegram, inclusive na primeira leitura (a PR já vermelha, ou para sempre pendente ou sem execução).
     [Theory]
     [InlineData(EstadoDoCheckDeCi.Falha, "CI vermelho")]
@@ -1269,14 +1377,14 @@ public sealed class EntregaSemEsperarOCiTests
             disparos: ComDisparo ? Falso<IDisparosDeCi>.Criar((_, _) => new DisparoDeCi(Alias, "dante-ci.yml", "dante/")).Servico : null);
 
         public LeituraDoCiDasPrs Leitura(IAcompanhamentoDeCiAppService ci, SinaisDoCiDasPrs sinais,
-            IAutorizacaoPreviaRepository? autorizacoes = null, IIssueDaEsteiraRepository? issues = null) => new(
+            IAutorizacaoPreviaRepository? autorizacoes = null, IIssueDaEsteiraRepository? issues = null, IRegistroDaEsteira? registro = null) => new(
             autorizacoes ?? Falso<IAutorizacaoPreviaRepository>.Criar((m, _) => m.Name == nameof(IAutorizacaoPreviaRepository.ListarEmVigorAsync)
                 ? Task.FromResult<IReadOnlyList<AutorizacaoPrevia>>([Operacao]) : throw new NotSupportedException(m.Name)).Servico,
             issues ?? Falso<IIssueDaEsteiraRepository>.Criar((m, _) => m.Name == nameof(IIssueDaEsteiraRepository.ListarDoProjetoAsync)
                 ? Task.FromResult<IReadOnlyList<IssueDaEsteira>>([Issue]) : throw new NotSupportedException(m.Name)).Servico,
             AprovacoesFalsas().Servico, ci, sinais,
             Falso<IFilaDeTrabalho>.Criar((m, _) => m.Name == "get_Agora" ? Agora : throw new NotSupportedException(m.Name)).Servico,
-            Mutacoes.Servico);
+            Mutacoes.Servico, registro);
 
         private Falso<IAprovacaoDeAcaoRepository> AprovacoesFalsas() => Falso<IAprovacaoDeAcaoRepository>.Criar((m, argumentos) => m.Name switch
         {

@@ -165,6 +165,7 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
 
                     b.Property<string>("Memoria")
                         .IsRequired()
+                        .ValueGeneratedOnAdd()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)")
                         .HasColumnName("memoria")
@@ -1817,6 +1818,115 @@ namespace Dante.Infrastructure.Data.Orquestracao.Migrations
                     b.ToTable("issues_da_esteira", "orquestracao", t =>
                         {
                             t.HasCheckConstraint("ck_issues_da_esteira_estado", "issue > 0 AND estado BETWEEN 0 AND 3 AND (pull_request IS NULL OR pull_request > 0) AND tentativa > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Dante.Domain.Execucoes.MarcoDaEsteira", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Alias")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("alias");
+
+                    b.Property<Guid?>("Boot")
+                        .HasColumnType("uuid")
+                        .HasColumnName("boot");
+
+                    b.Property<bool?>("ComTrabalho")
+                        .HasColumnType("boolean")
+                        .HasColumnName("com_trabalho");
+
+                    b.Property<int?>("De")
+                        .HasColumnType("integer")
+                        .HasColumnName("de");
+
+                    b.Property<string>("Head")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("head");
+
+                    b.Property<Guid?>("IdAutorizacao")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_autorizacao");
+
+                    b.Property<Guid?>("IdIssueDaEsteira")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id_issue_da_esteira");
+
+                    b.Property<int?>("Issue")
+                        .HasColumnType("integer")
+                        .HasColumnName("issue");
+
+                    b.Property<int?>("Motivo")
+                        .HasColumnType("integer")
+                        .HasColumnName("motivo");
+
+                    b.Property<int?>("Origem")
+                        .HasColumnType("integer")
+                        .HasColumnName("origem");
+
+                    b.Property<int?>("Para")
+                        .HasColumnType("integer")
+                        .HasColumnName("para");
+
+                    b.Property<int?>("Provedores")
+                        .HasColumnType("integer")
+                        .HasColumnName("provedores");
+
+                    b.Property<int?>("PullRequest")
+                        .HasColumnType("integer")
+                        .HasColumnName("pull_request");
+
+                    b.Property<DateTimeOffset>("Quando")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("quando");
+
+                    b.Property<int?>("Reserva")
+                        .HasColumnType("integer")
+                        .HasColumnName("reserva");
+
+                    b.Property<int>("Tipo")
+                        .HasColumnType("integer")
+                        .HasColumnName("tipo");
+
+                    b.Property<int?>("Valor")
+                        .HasColumnType("integer")
+                        .HasColumnName("valor");
+
+                    b.Property<uint>("Versao")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Quando");
+
+                    b.HasIndex("Tipo", "Quando");
+
+                    b.HasIndex("Alias", "PullRequest", "Head")
+                        .IsUnique()
+                        .HasDatabaseName("ux_marcos_da_esteira_ci_verde")
+                        .HasFilter("tipo = 7");
+
+                    b.HasIndex("Tipo", "Alias", "Quando");
+
+                    b.HasIndex("Tipo", "IdIssueDaEsteira", "Quando");
+
+                    b.ToTable("marcos_da_esteira", "orquestracao", t =>
+                        {
+                            t.HasCheckConstraint("ck_marcos_da_esteira_dono", "(tipo IN (0, 1, 2) AND boot IS NOT NULL) OR (tipo = 3 AND boot IS NOT NULL AND provedores IS NOT NULL AND valor >= 0 AND (reserva IS NULL OR reserva BETWEEN 0 AND valor)) OR (tipo = 4 AND alias IS NOT NULL AND motivo IS NOT NULL) OR (tipo = 5 AND id_issue_da_esteira IS NOT NULL AND motivo IS NOT NULL) OR (tipo = 6 AND id_issue_da_esteira IS NOT NULL AND para IS NOT NULL) OR (tipo = 7 AND id_issue_da_esteira IS NOT NULL AND pull_request > 0 AND head IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_marcos_da_esteira_estados", "(de IS NULL OR de BETWEEN 0 AND 3) AND (para IS NULL OR para BETWEEN 0 AND 3) AND (origem IS NULL OR origem BETWEEN 0 AND 2)");
+
+                            t.HasCheckConstraint("ck_marcos_da_esteira_motivo", "motivo IS NULL OR motivo BETWEEN 0 AND 23");
+
+                            t.HasCheckConstraint("ck_marcos_da_esteira_tipo", "tipo BETWEEN 0 AND 7");
                         });
                 });
 

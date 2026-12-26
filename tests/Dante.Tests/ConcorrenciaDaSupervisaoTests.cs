@@ -56,7 +56,7 @@ public sealed class ConcorrenciaDaSupervisaoTests
             ["autorizacao-substituir"] = (Alteracao, 7, 7), ["operacao-propor"] = (Alteracao, 5, 5), ["operacao-capacidade"] = (Alteracao, 3, 3),
             ["autorizacao-confirmar"] = (Alteracao, 2, 2), ["autorizacao-pausar"] = (Alteracao, 1, 1),
             ["autorizacao-retomar"] = (Alteracao, 1, 1), ["autorizacao-revogar"] = (Alteracao, 1, 1),
-            ["esteira"] = (Leitura, 0, 0), ["esteira-retomar"] = (Alteracao, 1, 1), ["projetos"] = (Leitura, 0, 0),
+            ["esteira"] = (Leitura, 0, 0), ["esteira-relatorio"] = (Leitura, 0, 2), ["esteira-retomar"] = (Alteracao, 1, 1), ["projetos"] = (Leitura, 0, 0),
             ["grupos"] = (Leitura, 0, 0), ["grupo-criar"] = (Alteracao, 1, 1), ["grupo-ativar"] = (Alteracao, 3, 3),
             ["grupo-desativar"] = (Alteracao, 1, 1), ["grupo-reativar"] = (Alteracao, 1, 1),
             ["agentes"] = (Leitura, 0, 0), ["agente-criar"] = (Alteracao, 1, 1), ["agente-desativar"] = (Alteracao, 1, 1),

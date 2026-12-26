@@ -24,6 +24,8 @@ public sealed class IssueDaEsteiraDbMapping : EntidadeConfiguration<IssueDaEstei
         b.Property(x => x.PullRequest).HasColumnName("pull_request");
         b.Property(x => x.CriadaEm).HasColumnName("criada_em");
         b.Property(x => x.AtualizadaEm).HasColumnName("atualizada_em");
+        // Só vai para o marco da transição (#478, AD-153): a tabela da Issue não muda.
+        b.Ignore(x => x.Origem);
         b.HasOne<AutorizacaoPrevia>().WithMany().HasForeignKey(x => x.IdAutorizacao).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Execucao>().WithMany().HasForeignKey(x => x.IdExecucao).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => x.IdExecucao).IsUnique();

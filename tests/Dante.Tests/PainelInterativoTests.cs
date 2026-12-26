@@ -35,6 +35,39 @@ public sealed class PainelInterativoTests
     }
 
     [Fact]
+    public async Task ResumoDas24HorasCabeEm80Colunas()
+    {
+        // #478 (AD-153): o pior caso de números ainda cabe inteiro, sem corte, numa tela de 80 colunas.
+        var worker = new WorkerFalso();
+        worker.Responder("esteira-relatorio", new
+        {
+            medidoDesde = "2026-12-20T00:00:00+00:00", ociosoComTrabalho = 9999.94, horasIndisponiveis = 24.0,
+            total = new { entregues = 999, paradas = 999 }
+        });
+        var painel = new PainelInterativo(worker.EnviarAsync, new TerminalFalso());
+        await painel.AtualizarAsync(default);
+        var esperado = "24 h: 999 entregues · 999 paradas · ocioso c/ trab. 9999,9 h · indisp. 24,0 h";
+        Assert.Equal(esperado, painel.Estado.Resumo);
+        Assert.Contains(worker.Comandos, c => c is ["esteira-relatorio"]);
+        var tela = TelaDoPainel.Desenhar(painel.Estado, 80, 24);
+        var semCor = tela.Select(l => System.Text.RegularExpressions.Regex.Replace(l, "\u001b\\[[0-9;]*m", "")).ToArray();
+        Assert.All(semCor, l => Assert.True(l.Length <= 80, $"{l.Length} > 80"));
+        Assert.Equal((" " + esperado).PadRight(80), semCor[2]);
+
+        // Lido uma vez por minuto, não a cada tecla; sem relatório (Worker antigo, recusa), a linha fica vazia.
+        var pedidos = worker.Comandos.Count(c => c[0] == "esteira-relatorio");
+        await painel.AtualizarAsync(default);
+        Assert.Equal(pedidos, worker.Comandos.Count(c => c[0] == "esteira-relatorio"));
+        worker.Recusar("esteira-relatorio", "comando desconhecido");
+        Assert.Equal("", await new DadosDoPainel(worker.EnviarAsync).ResumoAsync(default));
+        worker.Responder("esteira-relatorio", new { medidoDesde = (string?)null });
+        Assert.Equal("24 h: sem medição", await new DadosDoPainel(worker.EnviarAsync).ResumoAsync(default));
+        worker.Fora = true;
+        await painel.AtualizarAsync(default);
+        Assert.Equal("", painel.Estado.Resumo);
+    }
+
+    [Fact]
     public async Task AprovarExigeOHashDigitadoESoExecutaDepoisDeAprovado()
     {
         var worker = new WorkerFalso();

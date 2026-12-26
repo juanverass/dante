@@ -5,6 +5,7 @@ using Dante.Application.Grupos;
 using Dante.Application.IntegracaoDeCi;
 using Dante.Application.IntegracaoDeCodigo;
 using Dante.Application.SegurancaDoBrain;
+using Dante.Domain.Agentes;
 using Dante.Domain.Execucoes;
 using Dante.Domain.Grupos;
 using EstadoDaExecucao = Dante.Domain.Execucoes.EstadoDaExecucao;
@@ -33,8 +34,15 @@ public sealed class EsteiraAppService(
     IValidacaoDoArtefato? validacao = null,
     IEspacoDoHost? espaco = null,
     OpcoesDaOrdemDaEsteira? ordem = null,
-    IDisparosDeCi? disparos = null) : IEsteiraAppService
+    IDisparosDeCi? disparos = null,
+    IMarcoDaEsteiraRepository? marcos = null,
+    IEtapaDaExecucaoRepository? etapas = null) : IEsteiraAppService
 {
+    // As esperas que a gravação não aceitou neste avanço, para quem marca o ritmo gravar depois (#478, AD-153).
+    private readonly List<EsperaObservada> esperasPorGravar = [];
+    // Há esperas anteriores da Issue por gravar: a deste passo vai para a fila atrás delas, nunca direto ao banco.
+    private bool adiarEsperas;
+
     // Espera antes de repetir um passo sem efeito ou de voltar ao provedor que falhou. O CI nunca é esperado (#497, AD-163).
     private static readonly TimeSpan Reconsulta = TimeSpan.FromMinutes(1);
     // Quanto um efeito incerto é conferido no provedor antes de virar decisão do dono.
@@ -46,14 +54,14 @@ public sealed class EsteiraAppService(
     public async Task<EscolhaDaEsteiraDto> EscolherAsync(Guid idAutorizacao, CancellationToken cancellationToken = default)
     {
         if (await autorizacoes.ObterPorIdAsync(idAutorizacao, cancellationToken) is not { } autorizacao || !autorizacao.Vigente(fila.Agora))
-            return new("autorização fora de vigor") { ForaDeVigor = true };
+            return new("autorização fora de vigor") { ForaDeVigor = true, Causas = [CausaDaSelecao.Sem(MotivoDaOciosidade.SemAutorizacao)] };
         var assumidas = await issues.ListarDaAutorizacaoAsync(autorizacao.Id, cancellationToken);
         var emAndamento = assumidas.Where(i => i.Estado == EstadoDaIssueDaEsteira.EmAndamento).ToArray();
         if (emAndamento.Length >= autorizacao.Paralelismo)
             return new(autorizacao.EhPermanente ? $"{emAndamento.Length} demanda(s) em andamento; a capacidade é {autorizacao.Paralelismo}"
-                : $"{emAndamento.Length} Issue(s) em andamento, o máximo da autorização");
+                : $"{emAndamento.Length} Issue(s) em andamento, o máximo da autorização") { Causas = [CausaDaSelecao.Sem(MotivoDaOciosidade.Vaga)] };
         // Sem disco, nem retomada nem Issue nova (#469, AD-148).
-        if (espaco?.Falta() is { } falta) return new(falta);
+        if (espaco?.Falta() is { } falta) return new(falta) { Causas = [CausaDaSelecao.Sem(MotivoDaOciosidade.Disco)] };
         // Na operação permanente conta o projeto inteiro: a troca de configuração deixa as entregues na anterior e levaria só as paradas.
         var doProjeto = autorizacao.EhPermanente ? await issues.ListarDoProjetoAsync(autorizacao.Alias, cancellationToken) : null;
         var agora = fila.Agora;
@@ -61,13 +69,15 @@ public sealed class EsteiraAppService(
 
         PoliticaDaEsteira? politica = null;
         string? semNovas = null;
+        // A causa de semNovas, para o marco da seleção (#478, AD-153).
+        var causa = MotivoDaOciosidade.SemIssueElegivel;
         try
         {
             politica = politicas.Obter(autorizacao.Alias);
         }
         catch (FalhaNoProvedorDeCodigoException falha)
         {
-            semNovas = falha.Message;
+            (semNovas, causa) = (falha.Message, MotivoDaOciosidade.PoliticaDoProjeto);
         }
 
         // Retomadas (AD-144): já contam no limite de Issues da autorização e não dependem da seleção. Sem política, todas têm a mesma
@@ -91,12 +101,14 @@ public sealed class EsteiraAppService(
 
         // Issue nova: o limite de Issues, o freio de falha em série (AD-154), a validação e a política valem só para ela.
         var politicaVigente = politica is not null && politica.Hash == autorizacao.HashDaPolitica;
-        if (politica is not null && !politicaVigente) semNovas = "a política do projeto mudou desde a autorização; proponha outra";
-        if (autorizacao.MaximoDeIssues is { } maximo && assumidas.Count >= maximo) semNovas = $"limite de {maximo} Issues da autorização atingido";
-        else if (doProjeto is not null && FreioDaOperacao.Motivo(doProjeto, agora) is { } freio) semNovas = freio;
+        if (politica is not null && !politicaVigente)
+            (semNovas, causa) = ("a política do projeto mudou desde a autorização; proponha outra", MotivoDaOciosidade.PoliticaDoProjeto);
+        if (autorizacao.MaximoDeIssues is { } maximo && assumidas.Count >= maximo)
+            (semNovas, causa) = ($"limite de {maximo} Issues da autorização atingido", MotivoDaOciosidade.LimiteDaAutorizacao);
+        else if (doProjeto is not null && FreioDaOperacao.Motivo(doProjeto, agora) is { } freio) (semNovas, causa) = (freio, MotivoDaOciosidade.FreioDeFalhas);
         // O projeto precisa de validação para a esteira aprovar sozinha: sem ela, cada Issue pararia no fim, com a cota já gasta.
         else if (autorizacao.Acoes.Contains(AutorizacaoPrevia.DecidirArtefato) && validacao?.Configurada(autorizacao.Alias) != true)
-            semNovas = "o projeto não declara validação de build e testes";
+            (semNovas, causa) = ("o projeto não declara validação de build e testes", MotivoDaOciosidade.SemValidacao);
         // Retomadas empatadas na prioridade desempatam por quem destrava mais, e isso vem da seleção, mesmo sem admitir Issue nova
         // (limite atingido ou sem validação). A mesma seleção única da volta; com a política trocada, não se lê nada e vale o número.
         var primeira = opcoes.Count == 0 ? 0 : opcoes.Min(o => o.Prioridade);
@@ -114,7 +126,8 @@ public sealed class EsteiraAppService(
             if (lida.Situacao != SituacaoDaSelecao.Concluida &&
                 !(autorizacao.EhPermanente && lida is { Situacao: SituacaoDaSelecao.Incompleta, Candidatas.Count: > 0 }))
             {
-                if (admiteNovas) (semNovas, repetir) = (lida.Mensagem ?? "a seleção não foi concluída", lida.RepetirApos);
+                if (admiteNovas)
+                    (semNovas, repetir, causa) = (lida.Mensagem ?? "a seleção não foi concluída", lida.RepetirApos, MotivoDaOciosidade.SelecaoIndisponivel);
             }
             else
             {
@@ -135,11 +148,13 @@ public sealed class EsteiraAppService(
                     foreach (var candidata in lida.Candidatas.Where(c => autorizacao.AdmiteIssue(c.Identidade.Numero) &&
                                  !jaAssumidas.Contains(c.Identidade.Numero) && !retomadas.ContainsKey(c.Identidade.Numero)))
                         candidatas.TryAdd(candidata.Identidade.Numero, candidata);
-                    if (candidatas.Count == 0) semNovas = ExplicacaoDaSelecao.SemCandidata(autorizacao, assumidas, jaAssumidas, lida);
+                    if (candidatas.Count == 0)
+                        (semNovas, causa) = (ExplicacaoDaSelecao.SemCandidata(autorizacao, assumidas, jaAssumidas, lida),
+                            ExplicacaoDaSelecao.Causa(autorizacao, assumidas, jaAssumidas, lida));
                 }
             }
         }
-        if (opcoes.Count == 0 && semNovas is not null) return new(semNovas, RepetirApos: repetir);
+        if (opcoes.Count == 0 && semNovas is not null) return new(semNovas, RepetirApos: repetir) { Causas = [CausaDaSelecao.Sem(causa)] };
 
         var destrava = OrdemDaEsteira.Destravadas(bloqueadas, opcoes.Select(o => o.Issue).Concat(candidatas.Keys),
             ilegiveis.Union(apagadas));
@@ -150,18 +165,27 @@ public sealed class EsteiraAppService(
         }));
 
         var recusas = new List<string>();
-        var usaveis = candidatas.Count == 0 ? [] : await GruposAsync(autorizacao, emAndamento, recusas, cancellationToken);
+        // A causa de cada recusa, com os provedores que ela segura (#478, AD-153).
+        var causas = new List<CausaDaSelecao>();
+        // O grupo indisponível só segura trabalho quando há trabalho: a recusa dele entra nas causas depois que alguma candidata passa
+        // pela validação. Com todas as candidatas recusadas, nenhum provedor fica ocioso com trabalho (#478, AD-153).
+        var causasDosGrupos = new List<CausaDaSelecao>();
+        var usaveis = candidatas.Count == 0 ? [] : await GruposAsync(autorizacao, emAndamento, recusas, causasDosGrupos, cancellationToken);
+        var algumaApta = false;
         foreach (var opcao in OrdemDaEsteira.Ordenar(opcoes, agora, espera))
         {
             if (opcao.Retomada) return await ReabrirAsync(retomadas[opcao.Issue], Motivo(opcao), cancellationToken);
-            if (usaveis.Count == 0) continue;
+            // Sem grupo utilizável, basta saber se há uma candidata apta; depois disso, só uma retomada ainda pode mudar a escolha.
+            if (usaveis.Count == 0 && algumaApta) continue;
             var candidata = candidatas[opcao.Issue];
             var (objetivo, recusa) = await ObjetivoAsync(candidata, politica!, cancellationToken);
             if (objetivo is null)
             {
                 recusas.Add($"#{candidata.Identidade.Numero}: {recusa}");
+                causas.Add(CausaDaSelecao.Sem(MotivoDaOciosidade.CandidataRecusada));
                 continue;
             }
+            algumaApta = true;
             // Grupo menos ocupado entre os autorizados, na ordem em que o dono os listou.
             while (usaveis.Count > 0)
             {
@@ -177,13 +201,54 @@ public sealed class EsteiraAppService(
                     };
                 // Cota e confinamento são do grupo, não da Issue: outra Issue daria no mesmo.
                 recusas.Add($"{autorizado.Nome}: {plano.Bloqueadores.FirstOrDefault()?.Motivo ?? "o plano mudou durante a leitura"}");
+                var (motivoDoPlano, provedoresDoPlano) = CausaDoPlano(plano);
+                causas.Add(new(motivoDoPlano, provedoresDoPlano.Count > 0, provedoresDoPlano));
                 usaveis.RemoveAt(0);
             }
         }
-        return new(recusas.Count == 0 ? semNovas ?? "nenhuma Issue elegível" : string.Join("; ", recusas.Take(3)), RepetirApos: repetir);
+        if (algumaApta) causas.InsertRange(0, causasDosGrupos);
+        return new(recusas.Count == 0 ? semNovas ?? "nenhuma Issue elegível" : string.Join("; ", recusas.Take(3)), RepetirApos: repetir)
+        {
+            Causas = Juntar(causas, causa)
+        };
 
         string Motivo(OpcaoDaEsteira opcao) => OrdemDaEsteira.Motivo(opcao,
             politica is not null && opcao.Prioridade < politica.Prioridades.Count ? politica.Prioridades[opcao.Prioridade] : null, agora, espera);
+    }
+
+    // A recusa que mais diz sobre a vaga: a da cota, a do plano, a do grupo e, por último, a da candidata.
+    private static readonly MotivoDaOciosidade[] OrdemDasRecusas =
+        [MotivoDaOciosidade.Cota, MotivoDaOciosidade.PlanoRecusado, MotivoDaOciosidade.GrupoIndisponivel, MotivoDaOciosidade.CandidataRecusada];
+
+    // As recusas por provedor (#478, AD-153): cada provedor apto a algum grupo recusado fica com a recusa que mais diz sobre ele, e os
+    // provedores com a mesma recusa vão juntos. Um grupo sem cota do Claude e outro sem cota do Codex são cota dos dois; o provedor que
+    // nenhum grupo usa não entra. Sem recusa com provedor conhecido (só candidatas recusadas, grupos não resolvidos), sem trabalho.
+    internal static IReadOnlyList<CausaDaSelecao> Juntar(IReadOnlyList<CausaDaSelecao> recusas, MotivoDaOciosidade semRecusa)
+    {
+        if (recusas.Count == 0) return [CausaDaSelecao.Sem(semRecusa)];
+        int Ordem(MotivoDaOciosidade m) => Array.IndexOf(OrdemDasRecusas, m) is var i and >= 0 ? i : OrdemDasRecusas.Length;
+        var porProvedor = Enum.GetValues<AgentKind>()
+            .Select(p => (Provedor: p, Recusa: recusas.Where(r => r.ComTrabalho && r.Provedores.Contains(p)).Select(r => r.Motivo)
+                .OrderBy(Ordem).Cast<MotivoDaOciosidade?>().FirstOrDefault()))
+            .Where(x => x.Recusa is not null).ToArray();
+        if (porProvedor.Length == 0) return [CausaDaSelecao.Sem(recusas.Select(r => r.Motivo).OrderBy(Ordem).First())];
+        return porProvedor.GroupBy(x => x.Recusa!.Value).OrderBy(g => Ordem(g.Key))
+            .Select(g => new CausaDaSelecao(g.Key, true, g.Select(x => x.Provedor).ToArray())).ToArray();
+    }
+
+    // Cota é só a leitura de cota de quem poderia trabalhar: o plano que recusa por capacidade, confinamento, independência ou outro gate
+    // é recusa do plano, com os provedores do grupo.
+    internal static (MotivoDaOciosidade Motivo, IReadOnlyList<AgentKind> Provedores) CausaDoPlano(PlanoDaEsteiraDto plano)
+    {
+        var bloqueadores = plano.Bloqueadores;
+        var semCota = plano.Agentes.Where(a => a.Recusa is null && a.Cota is { Situacao: not SituacaoDaCota.Disponivel })
+            .Select(a => a.Driver).Distinct().ToArray();
+        // O revisor bloqueado só por cota é o que não tem cota: sem independência ou sem revisão confinada, é recusa do plano.
+        var revisorSemCota = plano.Agentes.Any(a => a.Papel == plano.Revisor && a.Cota is { Situacao: not SituacaoDaCota.Disponivel });
+        if (bloqueadores.Count > 0 && semCota.Length > 0 && plano.Agentes.All(a => a.Recusa is null) &&
+            bloqueadores.All(g => g.Gate == GateDaEsteira.AgenteEscritor || (g.Gate == GateDaEsteira.RevisorIndependente && revisorSemCota)))
+            return (MotivoDaOciosidade.Cota, semCota);
+        return (MotivoDaOciosidade.PlanoRecusado, plano.Agentes.Select(a => a.Driver).Distinct().ToArray());
     }
 
     private static bool EmCurso(IssueDaEsteira issue) => issue.Estado is EstadoDaIssueDaEsteira.EmAndamento or EstadoDaIssueDaEsteira.AguardandoPessoa;
@@ -302,7 +367,7 @@ public sealed class EsteiraAppService(
 
     // Os grupos da autorização que resolvem na versão autorizada, do menos ocupado para o mais, na ordem em que o dono os listou.
     private async Task<List<(GrupoAutorizado Autorizado, ResolucaoDeGrupoDto Grupo)>> GruposAsync(AutorizacaoPrevia autorizacao,
-        IReadOnlyList<IssueDaEsteira> emAndamento, List<string> recusas, CancellationToken cancellationToken)
+        IReadOnlyList<IssueDaEsteira> emAndamento, List<string> recusas, List<CausaDaSelecao> causas, CancellationToken cancellationToken)
     {
         var ocupacao = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var issue in emAndamento)
@@ -313,7 +378,12 @@ public sealed class EsteiraAppService(
         {
             var grupo = await grupos.ResolverParaExecucaoAsync(autorizado.Nome, cancellationToken);
             if (grupo.Resolvido && grupo.Versao?.HashDaConfiguracao == autorizado.HashDaVersao) usaveis.Add((autorizado, grupo));
-            else recusas.Add(grupo.Erro ?? $"o grupo {autorizado.Nome} tem outra versão ativa; proponha outra autorização");
+            else
+            {
+                recusas.Add(grupo.Erro ?? $"o grupo {autorizado.Nome} tem outra versão ativa; proponha outra autorização");
+                // Só os provedores que o grupo usa, quando conhecidos: o grupo que não se resolve não torna apta a vaga de ninguém.
+                causas.Add(CausaDaSelecao.DoGrupo(MotivoDaOciosidade.GrupoIndisponivel, grupo));
+            }
         }
         return usaveis;
     }
@@ -343,7 +413,18 @@ public sealed class EsteiraAppService(
         return await mutacoes.ConferirIssueReivindicadaAsync(issue.Alias, issue.Issue, cancellationToken);
     }
 
-    public async Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default)
+    public Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken = default) =>
+        AvancarAsync(idIssueDaEsteira, esperasPendentes: false, cancellationToken);
+
+    public async Task<AvancoDaEsteiraDto> AvancarAsync(Guid idIssueDaEsteira, bool esperasPendentes, CancellationToken cancellationToken = default)
+    {
+        esperasPorGravar.Clear();
+        adiarEsperas = esperasPendentes;
+        var avanco = await AvancarIssueAsync(idIssueDaEsteira, cancellationToken);
+        return esperasPorGravar.Count == 0 ? avanco : avanco with { EsperasPorGravar = esperasPorGravar.ToArray() };
+    }
+
+    private async Task<AvancoDaEsteiraDto> AvancarIssueAsync(Guid idIssueDaEsteira, CancellationToken cancellationToken)
     {
         if (await issues.ObterPorIdAsync(idIssueDaEsteira, cancellationToken) is not { Estado: EstadoDaIssueDaEsteira.EmAndamento } issue)
             return new(TipoDePassoDaEsteira.Aguardar, "nada em andamento", false);
@@ -365,6 +446,10 @@ public sealed class EsteiraAppService(
 
         var pendente = roteiro.PedidoPendente;
         var conferindo = false;
+        // O último erro do trabalho que espera a credencial: diz de qual provedor é a espera (#478, AD-153).
+        string? erroDaCredencial = null;
+        // O trabalho da fila que espera: a etapa dele diz qual provedor faria o trabalho, mesmo quando o impedimento é genérico.
+        TrabalhoDaFila? esperando = null;
         // Publicações e avanços incertos que o provedor já confirmou nesta volta.
         var confirmadas = new HashSet<Guid>();
         // Aberta por uma execução manual do dono, ou o processo caiu antes de registrar: o número está no desfecho gravado.
@@ -379,6 +464,7 @@ public sealed class EsteiraAppService(
         var passo = DecisaoDaEsteira.Decidir(await FatosAsync());
         if (passo is { Tipo: TipoDePassoDaEsteira.Agir } && ReferenceEquals(passo.Acao, CatalogoDeAcoes.DispararCi))
         {
+            await EncerrarEsperaAsync(issue, cancellationToken);
             if (await DispararCiAsync(issue, passo, dono, execucao, cancellationToken) is { } disparado) return disparado;
             // Recusado no pedido, não aprovado, sem efeito ou incerto: o disparo não é repetido nem esperado, e a mesma volta segue para
             // o encaminhamento, que tem as suas próprias conferências. Depois de pedido o encaminhamento, a decisão não dispara mais.
@@ -389,7 +475,10 @@ public sealed class EsteiraAppService(
         // Sem disco, ler a worktree, commitar ou publicar falharia por causa do host. O que só fala com o provedor segue: é encaminhar a
         // Issue que deixa a worktree dela sair do disco (#469, AD-148).
         if (UsaDisco(passo) && espaco?.Falta() is { } falta)
-            return (await AnotarAsync(issue, falta, cancellationToken)) with { RepetirApos = Reconsulta };
+            return (await AnotarAsync(issue, falta, cancellationToken, new(MotivoDaOciosidade.Disco), AptosAsync)) with { RepetirApos = Reconsulta };
+        // O passo que anda (liberar, agir, decidir, entregar, encerrar, chamar pessoa) mostra que a espera acabou: o impedimento de antes não
+        // fica valendo para o relatório (#478, AD-153). Uma recusa no meio do passo grava a espera nova.
+        if (passo.Tipo is not (TipoDePassoDaEsteira.Aguardar or TipoDePassoDaEsteira.Revalidar)) await EncerrarEsperaAsync(issue, cancellationToken);
         try
         {
             // A PR vai à revisão humana só no head que esta execução publicou: outro commit nela é decisão do dono. Vale para pedir e
@@ -401,7 +490,8 @@ public sealed class EsteiraAppService(
             switch (passo.Tipo)
             {
                 case TipoDePassoDaEsteira.Aguardar:
-                    var anotado = await AnotarAsync(issue, passo.Motivo, cancellationToken);
+                    var anotado = await AnotarAsync(issue, passo.Motivo, cancellationToken,
+                        ClassificacaoDaEspera.DoAndamento(passo.Motivo, erroDaCredencial), AptosAsync);
                     return conferindo ? anotado with { RepetirApos = Reconsulta } : anotado;
                 case TipoDePassoDaEsteira.Revalidar:
                     // Dura minutos: quem marca o ritmo a roda fora da volta. Aqui só aparece o motivo.
@@ -443,8 +533,25 @@ public sealed class EsteiraAppService(
                 { Motivo: MotivoDaFalhaDeCodigo.Indisponivel or MotivoDaFalhaDeCodigo.LimiteDeTaxa })
                 return new(passo.Tipo, recusa.Message, false, Reconsulta);
             // O disco acabou durante o passo: a recusa é do host, não do resultado.
-            if (espaco?.Falta() is { } acabou) return (await AnotarAsync(issue, acabou, cancellationToken)) with { RepetirApos = Reconsulta };
+            if (espaco?.Falta() is { } acabou)
+                return (await AnotarAsync(issue, acabou, cancellationToken, new(MotivoDaOciosidade.Disco), AptosAsync)) with { RepetirApos = Reconsulta };
             return await PararAsync(issue, recusa.Message, cancellationToken);
+        }
+
+        // Os provedores aptos ao trabalho da Issue, para a espera cujo texto não diz o provedor (sessões do projeto, worktrees, disco): o
+        // da etapa que espera na fila; sem ela, os do grupo na versão congelada da execução; sem o grupo nessa versão, os das etapas já
+        // criadas. Nenhum conhecido: a espera não torna apta a vaga de ninguém.
+        async Task<IReadOnlyList<AgentKind>> AptosAsync()
+        {
+            var daExecucao = etapas is null ? [] : await etapas.ListarDaExecucaoAsync(execucao.Id, cancellationToken);
+            if (esperando?.IdEtapa is { } idEtapa && daExecucao.FirstOrDefault(e => e.Id == idEtapa)?.Agente is { } agente) return [agente];
+            if (!string.IsNullOrEmpty(roteiro.NomeDoGrupo))
+            {
+                var grupo = await grupos.ResolverParaExecucaoAsync(roteiro.NomeDoGrupo, cancellationToken);
+                if (grupo.Resolvido && grupo.Versao?.HashDaConfiguracao == roteiro.HashDaVersaoDoGrupo &&
+                    CausaDaSelecao.ProvedoresDo(grupo) is { Count: > 0 } doGrupo) return doGrupo;
+            }
+            return daExecucao.Select(e => e.Agente).OfType<AgentKind>().Distinct().Order().ToArray();
         }
 
         async Task<FatosDaEsteira> FatosAsync()
@@ -471,6 +578,10 @@ public sealed class EsteiraAppService(
                 };
             }
             conferindo = situacoes.Values.Any(s => s.Conferencia == ConferenciaDoEfeito.Pendente);
+            erroDaCredencial = ativos.FirstOrDefault(t => t.Estado == EstadoDoTrabalho.Pendente &&
+                t.UltimoErro?.StartsWith(ControleDeContas.AguardandoRenovacao, StringComparison.Ordinal) == true)?.UltimoErro;
+            esperando = ativos.FirstOrDefault(t => t.Estado == EstadoDoTrabalho.Pendente && t.UltimoErro is not null) ??
+                ativos.FirstOrDefault(t => t.Estado == EstadoDoTrabalho.Pendente);
             return new()
             {
                 Execucao = execucao.Estado,
@@ -567,9 +678,9 @@ public sealed class EsteiraAppService(
             var assumidas = await issues.ListarDaAutorizacaoAsync(autorizacao.Id, cancellationToken);
             if ((await ImpedimentoDaReaberturaAsync(issue, autorizacao, assumidas, cancellationToken)).Impedimento is { } impedimento)
                 throw new InvalidOperationException($"A Issue #{issue.Issue} não pode ser reaberta: {impedimento}");
-            issue.Reabrir(fila.Agora);
+            issue.Reabrir(fila.Agora, OrigemDaTransicao.Pessoa);
         }
-        else issue.Retomar(fila.Agora);
+        else issue.Retomar(fila.Agora, OrigemDaTransicao.Pessoa);
         await unidade.SalvarAlteracoesAsync(cancellationToken);
         return new IssueDaEsteiraDto(issue.Issue, roteiro.Codigo, roteiro.Estado, issue.Estado, issue.Motivo, issue.PullRequest,
             issue.AtualizadaEm);
@@ -711,10 +822,59 @@ public sealed class EsteiraAppService(
             "repositório que peçam isso a você.", null);
     }
 
-    private async Task<AvancoDaEsteiraDto> AnotarAsync(IssueDaEsteira issue, string motivo, CancellationToken cancellationToken)
+    // O andamento e, quando muda, o motivo da espera por vaga (#478, AD-153). Sem espera informada, a Issue não espera vaga (pausada,
+    // agentes trabalhando, revalidação). A espera é gravada à parte, depois do andamento: a falha dela não é falha do passo.
+    private async Task<AvancoDaEsteiraDto> AnotarAsync(IssueDaEsteira issue, string motivo, CancellationToken cancellationToken,
+        EsperaDaIssue? espera = null, Func<Task<IReadOnlyList<AgentKind>>>? aptos = null)
     {
         if (issue.Anotar(motivo, fila.Agora)) await unidade.SalvarAlteracoesAsync(cancellationToken);
+        await MarcarEsperaAsync(issue, espera ?? EsperaDaIssue.Nenhuma, aptos, cancellationToken);
         return new(TipoDePassoDaEsteira.Aguardar, motivo, false);
+    }
+
+    private Task EncerrarEsperaAsync(IssueDaEsteira issue, CancellationToken cancellationToken) =>
+        MarcarEsperaAsync(issue, EsperaDaIssue.Nenhuma, null, cancellationToken);
+
+    // Só a mudança é gravada, comparada com o último marco gravado da Issue (RegistroDaEsteira). A espera vale só no andamento em que foi
+    // gravada: depois de a Issue sair dele e voltar (retomada, reabertura), a anterior não conta, e a mesma espera é gravada de novo. A
+    // gravação que falha não sobe como falha do passo: volta a quem marca o ritmo, com o instante em que foi vista.
+    private async Task MarcarEsperaAsync(IssueDaEsteira issue, EsperaDaIssue espera, Func<Task<IReadOnlyList<AgentKind>>>? aptos,
+        CancellationToken cancellationToken)
+    {
+        if (marcos is null || issue.Estado != EstadoDaIssueDaEsteira.EmAndamento) return;
+        IReadOnlyList<AgentKind> provedores = espera.Motivo == MotivoDaOciosidade.Nenhum ? []
+            : espera.Provedor is { } provedor ? [provedor]
+            : aptos is null ? [] : await aptos();
+        var quando = fila.Agora;
+        // Atrás de uma pendente (de outra volta ou deste passo), a comparação com o banco ainda sem ela daria errado: o fim de uma espera
+        // não gravada pareceria redundante. Entra na fila e é comparada quando chegar a vez dela.
+        if (adiarEsperas || esperasPorGravar.Count > 0)
+        {
+            esperasPorGravar.Add(new(issue.Id, espera.Motivo, provedores, quando) { Andamento = await AndamentoAsync(issue, quando, cancellationToken) });
+            return;
+        }
+        try
+        {
+            await new RegistroDaEsteira(marcos, unidade).RegistrarEsperaAsync(issue, espera.Motivo, provedores, quando, cancellationToken);
+        }
+        catch (Exception falha) when (falha is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            esperasPorGravar.Add(new(issue.Id, espera.Motivo, provedores, quando) { Andamento = await AndamentoAsync(issue, quando, cancellationToken) });
+        }
+    }
+
+    // O andamento em que a espera foi vista: a última transição gravada da Issue até ali (Guid.Empty sem nenhuma). Nulo quando o banco
+    // não respondeu: sem saber, a espera nunca é tomada por repetição de outra.
+    private async Task<Guid?> AndamentoAsync(IssueDaEsteira issue, DateTimeOffset quando, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await marcos!.UltimoAsync(TipoDeMarcoDaEsteira.IssueTransitou, null, issue.Id, quando, cancellationToken))?.Id ?? Guid.Empty;
+        }
+        catch (Exception falha) when (falha is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     private async Task<AvancoDaEsteiraDto> PararAsync(IssueDaEsteira issue, string motivo, CancellationToken cancellationToken)

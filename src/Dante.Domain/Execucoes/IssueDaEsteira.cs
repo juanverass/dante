@@ -57,6 +57,8 @@ public sealed class IssueDaEsteira : EntidadeBase
     public int? PullRequest { get; private set; }
     public DateTimeOffset CriadaEm { get; private set; }
     public DateTimeOffset AtualizadaEm { get; private set; }
+    // Quem fez a última mudança de estado desta instância (#478, AD-153): vai para o marco da transição, não para a tabela da Issue.
+    public OrigemDaTransicao Origem { get; private set; }
 
     // Andamento para a interface (por exemplo, "agentes trabalhando"); não muda o estado.
     public bool Anotar(string? motivo, DateTimeOffset quando)
@@ -82,21 +84,21 @@ public sealed class IssueDaEsteira : EntidadeBase
     public void EncerrarSemEntrega(string motivo, DateTimeOffset quando) =>
         Encerrar(EstadoDaIssueDaEsteira.Encerrada, motivo, quando);
 
-    // O dono resolveu a pendência: a esteira volta a conduzir a mesma execução.
-    public void Retomar(DateTimeOffset quando)
+    // A pendência foi resolvida (pelo dono, pela troca de autorização ou pela própria esteira): a esteira volta a conduzir a mesma execução.
+    public void Retomar(DateTimeOffset quando, OrigemDaTransicao origem = OrigemDaTransicao.Esteira)
     {
         if (Estado != EstadoDaIssueDaEsteira.AguardandoPessoa)
             throw new TransicaoInvalidaException("Issue da esteira", Estado.ToString(), EstadoDaIssueDaEsteira.EmAndamento.ToString());
-        (Estado, Motivo, AtualizadaEm) = (EstadoDaIssueDaEsteira.EmAndamento, null, quando);
+        (Estado, Motivo, AtualizadaEm, Origem) = (EstadoDaIssueDaEsteira.EmAndamento, null, quando, origem);
     }
 
     // A sessão acabou antes do fim e o trabalho ficou guardado (#454, AD-144): a mesma execução continua. Quem chama confere que ela é
     // recuperável; o banco confere a falha, a autorização e a vaga.
-    public void Reabrir(DateTimeOffset quando)
+    public void Reabrir(DateTimeOffset quando, OrigemDaTransicao origem = OrigemDaTransicao.Esteira)
     {
         if (Estado != EstadoDaIssueDaEsteira.Encerrada || PullRequest is not null)
             throw new TransicaoInvalidaException("Issue da esteira", Estado.ToString(), EstadoDaIssueDaEsteira.EmAndamento.ToString());
-        (Estado, Motivo, AtualizadaEm) = (EstadoDaIssueDaEsteira.EmAndamento, null, quando);
+        (Estado, Motivo, AtualizadaEm, Origem) = (EstadoDaIssueDaEsteira.EmAndamento, null, quando, origem);
     }
 
     // O dono trocou a autorização (#452, AD-143): execução, worktree, estado e motivo continuam; só muda sob qual ela está. Quem chama
@@ -114,6 +116,6 @@ public sealed class IssueDaEsteira : EntidadeBase
     {
         if (Estado is EstadoDaIssueDaEsteira.Entregue or EstadoDaIssueDaEsteira.Encerrada || Estado == para)
             throw new TransicaoInvalidaException("Issue da esteira", Estado.ToString(), para.ToString());
-        (Estado, Motivo, AtualizadaEm) = (para, Execucao.TextoOpcional(motivo), quando);
+        (Estado, Motivo, AtualizadaEm, Origem) = (para, Execucao.TextoOpcional(motivo), quando, OrigemDaTransicao.Esteira);
     }
 }

@@ -585,7 +585,15 @@ assumida, o projeto precisa de:
 ```bash
 dante supervisionar esteira                # projetos, último motivo da seleção, vagas das contas e Issues assumidas
 dante supervisionar esteira-retomar E12    # depois de resolver o que parou a Issue
+dante supervisionar esteira-relatorio                          # últimas 24 h, em texto
+dante supervisionar esteira-relatorio 2026-12-20 2026-12-21    # período; --json dá os mesmos dados em JSON
 ```
+
+O relatório (#478, AD-153) só lê o ledger. Por projeto e no total: Issues assumidas, entregues, paradas e encerradas no período, PRs
+com CI verde, revisões e correções por entregue, validações, recuperações automáticas e intervenções humanas. Por provedor: horas de
+vaga disponíveis e ocupadas, e as ociosas por motivo, separadas entre com trabalho elegível (o número que importa) e sem. Antes do
+primeiro marco gravado é "sem medição"; Worker parado é indisponível, nunca ocioso. Datas `aaaa-mm-dd` ou `aaaa-mm-ddThh:mm`, com
+fuso opcional; sem fuso, a hora do host. O período vai até 31 dias. O painel mostra o resumo das últimas 24 h na terceira linha.
 
 ### Painel interativo: `dante tui` (#369, AD-100)
 

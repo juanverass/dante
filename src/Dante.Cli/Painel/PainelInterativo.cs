@@ -39,6 +39,9 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
     private readonly TimeProvider relogio = relogio ?? TimeProvider.System;
     private EstadoDoPainel estado = new();
     private DateTimeOffset ultimaConsulta = DateTimeOffset.MinValue;
+    // O resumo das últimas 24 h é lido no ledger: uma vez por minuto basta, e a tela não espera por ele a cada tecla.
+    internal static readonly TimeSpan IntervaloDoResumo = TimeSpan.FromMinutes(1);
+    private DateTimeOffset proximoResumo = DateTimeOffset.MinValue;
 
     public EstadoDoPainel Estado => estado;
 
@@ -129,12 +132,18 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
             ultimaConsulta = relogio.GetUtcNow();
             var anterior = estado.Atual?.Chave;
             var (linhas, contas) = await dados.LerAsync(estado.Secao, cancellationToken);
+            var resumo = estado.Resumo;
+            if (relogio.GetUtcNow() >= proximoResumo || !estado.Conectado)
+            {
+                resumo = await dados.ResumoAsync(cancellationToken);
+                proximoResumo = relogio.GetUtcNow() + IntervaloDoResumo;
+            }
             // A seleção fica no mesmo item, não na mesma posição: a lista muda sozinha entre uma tecla e outra.
             var indice = linhas.Select((l, i) => (l, i)).Where(p => p.l.Chave == anterior).Select(p => p.i).DefaultIfEmpty(
                 Math.Clamp(estado.Selecionada, 0, Math.Max(0, linhas.Count - 1))).First();
             estado = estado with
             {
-                Linhas = linhas, Contas = contas, Selecionada = indice, AtualizadoEm = DateTimeOffset.Now, Conectado = true,
+                Linhas = linhas, Contas = contas, Resumo = resumo, Selecionada = indice, AtualizadoEm = DateTimeOffset.Now, Conectado = true,
                 Aviso = estado.Conectado ? estado.Aviso : ""
             };
         }
@@ -142,7 +151,7 @@ public sealed class PainelInterativo(Func<string[], CancellationToken, Task<Resp
         {
             // Dado velho com ação embaixo seria pior que tela vazia; o cabeçalho (contas e esteira) e a hora da última
             // atualização também saem, para nada na tela parecer atual sem resposta do Worker.
-            estado = estado with { Linhas = [], Contas = "", AtualizadoEm = null, Conectado = false, Aviso = Mensagem(falha) };
+            estado = estado with { Linhas = [], Contas = "", Resumo = "", AtualizadoEm = null, Conectado = false, Aviso = Mensagem(falha) };
         }
     }
 

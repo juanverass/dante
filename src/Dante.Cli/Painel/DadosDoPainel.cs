@@ -33,6 +33,30 @@ public sealed class DadosDoPainel(Func<string[], CancellationToken, Task<Respost
         }, contas);
     }
 
+    // As últimas 24 h da operação numa linha (#478, AD-153), do relatório que o Worker lê no ledger. Sem resposta ou com recusa, nada:
+    // o resumo nunca derruba o painel.
+    public async Task<string> ResumoAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var resposta = await enviar(["esteira-relatorio"], cancellationToken);
+            if (resposta is not { Codigo: 0, Dados: { ValueKind: JsonValueKind.Object } r }) return "";
+            var total = r.TryGetProperty("total", out var t) ? t : default;
+            return Saida.RelatorioDaEsteiraTexto.Resumo(Inteiro(total, "entregues"), Inteiro(total, "paradas"), Numero(r, "ociosoComTrabalho"),
+                Numero(r, "horasIndisponiveis"), Texto(r, "medidoDesde").Length > 0);
+        }
+        catch (Exception falha) when (falha is IOException or JsonException or InvalidOperationException or FormatException)
+        {
+            return "";
+        }
+    }
+
+    private static int Inteiro(JsonElement dados, string campo) =>
+        dados.ValueKind == JsonValueKind.Object && dados.TryGetProperty(campo, out var v) && v.TryGetInt32(out var n) ? n : 0;
+
+    private static double Numero(JsonElement dados, string campo) =>
+        dados.ValueKind == JsonValueKind.Object && dados.TryGetProperty(campo, out var v) && v.TryGetDouble(out var n) ? n : 0;
+
     private async Task<IReadOnlyList<LinhaDoPainel>> ProjetosAsync(JsonElement esteira, CancellationToken cancellationToken)
     {
         var autorizacoes = Lista(esteira, "autorizacoes").ToDictionary(a => Texto(a, "alias"));
