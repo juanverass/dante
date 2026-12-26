@@ -38,6 +38,7 @@ Variáveis de ambiente do serviço (`__` separa níveis) ou `appsettings`:
 | `SandboxDeSo__Habilitado` | `true` | Ausente ou `false`: nada é composto, mesmo com o resto da seção. |
 | `SandboxDeSo__EscritaAutorizada__0` | `Claude` | Lista explícita, com o nome exato do provider. Vazia: sandbox composto, ninguém escreve por ele. `Codex` é recusado (ele confina pela própria CLI). |
 | `SandboxDeSo__Provedores__Claude__PrazoMaximoMinutos` | ex.: `60` | Ao menos uma chave do provider precisa existir para o perfil ser criado. As demais (`MemoriaMaximaMiB`, `TarefasMaximas`, `Egress__N`, `OrigemDaCredencial`, `MargemDaCredencialMinutos`) partem do perfil conhecido do Claude. |
+| `SandboxDeSo__Provedores__Claude__ReferenciaDoTokenDeLongaDuracao` | ausente (padrão) | Caminho absoluto da referência do token de longa duração (AD-169), sem link simbólico em nenhum componente: arquivo regular do usuário do Worker, `0600`, até 4096 bytes, com `{"token":"…","venceEm":"2027-12-21T00:00:00Z"}`. Recusada, a escrita do Claude espera e relê a cada minuto. Só o Claude aceita a chave. Ainda não entrega o token ao sandbox; ausente, vale a AD-141. |
 | `SandboxDeSo__RaizDoEstado` | padrão `~/.dante/sandbox` | Curta (o socket do proxy precisa caber em 108 bytes), fora da home inteira. |
 | `SandboxDeSo__Bubblewrap`, `SandboxDeSo__Python` | padrões `/usr/bin/bwrap`, `/usr/bin/python3` | O Python precisa estar sob `/usr`. |
 

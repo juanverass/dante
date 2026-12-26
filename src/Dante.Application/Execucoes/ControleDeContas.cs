@@ -26,8 +26,9 @@ public sealed record OpcoesDaConta(int SessoesSimultaneas = 1, int LimiarPercent
     }
 }
 
+// AvisoDaCredencial (#512, AD-169): o que o painel mostra sobre a credencial da conta, sem o token.
 public sealed record SituacaoDaContaDto(AgentKind Conta, int SessoesAtivas, int SessoesSimultaneas, int LimiarPercentual,
-    DateTimeOffset? SaturadaAte);
+    DateTimeOffset? SaturadaAte, string? AvisoDaCredencial = null);
 
 // Controle compartilhado das contas dos providers (#369, AD-96). Cada CLI tem um login neste Worker, então todas as
 // execuções, de todos os projetos, disputam as mesmas vagas e a mesma cota:
@@ -55,6 +56,9 @@ public sealed partial class ControleDeContas(
     internal static readonly TimeSpan EsperaPorSessoesAtivas = TimeSpan.FromMinutes(1);
     // Depois de uma renovação que falhou, a próxima tentativa espera: cada troca consome o refresh token do host.
     internal static readonly TimeSpan EsperaAposFalhaDaRenovacao = TimeSpan.FromMinutes(15);
+    // Credencial que a renovação não resolve (#512, AD-169): a referência é relida neste intervalo, e a conta volta sozinha quando o
+    // arquivo é corrigido.
+    internal static readonly TimeSpan ReleituraDaReferencia = TimeSpan.FromMinutes(1);
 
     // Início do motivo de toda espera por credencial: é o que a fila grava no trabalho e o que a esteira mostra (AD-141).
     public const string AguardandoRenovacao = "Aguardando renovação de credencial";
@@ -178,9 +182,11 @@ public sealed partial class ControleDeContas(
 
     public IReadOnlyList<SituacaoDaContaDto> Situacao()
     {
+        // Fora do gate: o aviso pode ler arquivo do host.
+        var avisos = opcoes.Keys.ToDictionary(conta => conta, conta => credencial?.Aviso(conta));
         lock (gate)
             return opcoes.OrderBy(par => par.Key).Select(par => new SituacaoDaContaDto(par.Key, ativas.GetValueOrDefault(par.Key),
-                par.Value.SessoesSimultaneas, par.Value.LimiarPercentual, SaturadaAte(par.Key))).ToArray();
+                par.Value.SessoesSimultaneas, par.Value.LimiarPercentual, SaturadaAte(par.Key), avisos[par.Key])).ToArray();
     }
 
     private async Task ConferirCotaAsync(AgentKind conta, OpcoesDaConta limites, CancellationToken cancellationToken)
@@ -224,6 +230,10 @@ public sealed partial class ControleDeContas(
     {
         if (credencial.Conferir(conta) is not { } recusa) return null;
         var agora = relogio.GetUtcNow();
+        // A troca do refresh token não corrige a referência do token de longa duração (#512, AD-169): sem renovar, a conta espera
+        // e relê a referência no intervalo limitado. Vale para toda conferência, inclusive as feitas depois de uma renovação ou de
+        // uma leitura de cota: a referência pode ter sido trocada nesse meio-tempo.
+        if (NaoRenovavel(recusa) is { } releitura) return releitura;
         DateTimeOffset falhou;
         int emAndamento;
         lock (gate)
@@ -241,7 +251,8 @@ public sealed partial class ControleDeContas(
         {
             case true:
                 lock (gate) renovacaoFalhouAte.Remove(conta);
-                return credencial.Conferir(conta) is { } depois ? Espera(depois.Motivo, relogio.GetUtcNow() + Reconsulta) : null;
+                if (credencial.Conferir(conta) is not { } depois) return null;
+                return NaoRenovavel(depois) ?? Espera(depois.Motivo, relogio.GetUtcNow() + Reconsulta);
             case false:
                 var proxima = relogio.GetUtcNow() + EsperaAposFalhaDaRenovacao;
                 lock (gate) renovacaoFalhouAte[conta] = proxima;
@@ -254,11 +265,15 @@ public sealed partial class ControleDeContas(
             (cotas as LeitorDeCotaCompartilhado)?.Esquecer(conta);
             await LerAsync(conta, cancellationToken);
             if (credencial.Conferir(conta) is not { } aposLeitura) return null;
+            if (NaoRenovavel(aposLeitura) is { } aposLeituraSemRenovacao) return aposLeituraSemRenovacao;
             recusa = aposLeitura;
         }
         var instante = relogio.GetUtcNow();
         return Espera(recusa.Motivo, recusa.VenceEm is { } em && em - JanelaDeRenovacao > instante
             ? Limitada(em - JanelaDeRenovacao) : instante + Reconsulta);
+
+        ContaIndisponivelException? NaoRenovavel(CredencialInsuficiente conferida) => conferida.RenovavelNoHost
+            ? null : Espera(conferida.Motivo, Limitada(relogio.GetUtcNow() + ReleituraDaReferencia));
 
         static ContaIndisponivelException Espera(string motivo, DateTimeOffset disponivelEm) =>
             new($"{AguardandoRenovacao}: {motivo}", disponivelEm);

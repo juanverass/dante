@@ -15,7 +15,8 @@ public sealed class DadosDoPainel(Func<string[], CancellationToken, Task<Respost
     {
         var esteira = await ConsultarAsync(cancellationToken, "esteira");
         var contas = string.Join(" · ", Lista(esteira, "contas").Select(c => $"{Texto(c, "conta")} {Texto(c, "sessoesAtivas")}/" +
-            Texto(c, "sessoesSimultaneas") + (Texto(c, "saturadaAte") is { Length: > 0 } ate ? $" (limite até {Hora(ate)})" : "")));
+            Texto(c, "sessoesSimultaneas") + (Texto(c, "saturadaAte") is { Length: > 0 } ate ? $" (limite até {Hora(ate)})" : "") +
+            (Texto(c, "avisoDaCredencial") is { Length: > 0 } aviso ? $" ({aviso})" : "")));
         if (Texto(esteira, "habilitada") != "True") contas += (contas.Length == 0 ? "" : " · ") + "esteira desligada";
         return (secao switch
         {

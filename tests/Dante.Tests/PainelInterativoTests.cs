@@ -194,6 +194,22 @@ public sealed class PainelInterativoTests
         Assert.Equal(vivo + 2, Consultas());
     }
 
+    // #512 (AD-169): o aviso da credencial da conta (referência do token de longa duração recusada ou perto do vencimento) aparece
+    // no cabeçalho, junto da ocupação da conta.
+    [Fact]
+    public async Task AvisoDaCredencialDaContaApareceNoCabecalho()
+    {
+        var worker = new WorkerFalso();
+        var painel = new PainelInterativo(worker.EnviarAsync, new TerminalFalso());
+        worker.Responder("esteira", new { habilitada = true, contas = new object[]
+        {
+            new { conta = "Claude", sessoesAtivas = 0, sessoesSimultaneas = 2, avisoDaCredencial = "token de longa duração vence em 3 dias (2026-12-28)" },
+            new { conta = "Codex", sessoesAtivas = 0, sessoesSimultaneas = 1 }
+        } });
+        await painel.AtualizarAsync(default);
+        Assert.Equal("Claude 0/2 (token de longa duração vence em 3 dias (2026-12-28)) · Codex 0/1", painel.Estado.Contas);
+    }
+
     // Sem resposta do Worker, nada do cabeçalho anterior fica: nem a ocupação das contas e o estado da esteira, nem a hora da
     // última atualização.
     [Fact]

@@ -53,11 +53,34 @@ public sealed class SandboxDeSo : ICredencialDoAgente
     // Trecho do prompt do implementador com as ferramentas de build do projeto (#463, AD-146); nulo sem seção para o alias.
     public string? InstrucoesDoProjeto(string? alias) => opcoes.FerramentasDe(alias)?.Instrucoes();
 
+    // Antecedência do aviso de vencimento do token de longa duração no painel (#512, AD-169).
+    internal static readonly TimeSpan AvisoDeVencimento = TimeSpan.FromDays(15);
+
+    // Última recusa da referência registrada no log: cada mudança é registrada uma vez, não a cada admissão.
+    private string? recusaDaReferencia;
+
     // Credencial do host conferida antes de um passo (#369, AD-96), pela mesma regra do lançamento, que confere de novo.
+    // Com a referência do token de longa duração configurada (#512, AD-169), ela é conferida antes: recusada ou vencendo antes da
+    // sessão, a conta espera e relê, sem renovar o login. Válida, vale a conferência de sempre do access token (o token de longa
+    // duração ainda não vai ao sandbox).
     public CredencialInsuficiente? Conferir(AgentKind agente)
     {
         if (!opcoes.Provedores.TryGetValue(agente, out var perfil) ||
             perfil.Credencial != TipoDeCredencialDoProvedor.ClaudeOAuthSemRenovacao) return null;
+        if (perfil.ReferenciaDoTokenDeLongaDuracao is { } referencia)
+        {
+            var agora = relogio.GetUtcNow();
+            var minima = perfil.Limites.PrazoMaximo + perfil.MargemDaCredencial;
+            CredencialInsuficiente? recusa = null;
+            if (ReferenciaDoTokenDeLongaDuracao.Ler(referencia, out var token) is { } motivo)
+                recusa = new CredencialInsuficiente($"referência do token de longa duração recusada: {motivo}", null, RenovavelNoHost: false);
+            else if (token!.VenceEm - agora < minima)
+                recusa = new CredencialInsuficiente(
+                    $"o token de longa duração vence em {token.VenceEm:u}, antes dos {minima.TotalMinutes:F0} min que a sessão exige; " +
+                    "gere outro token e atualize a referência", token.VenceEm, RenovavelNoHost: false);
+            RegistrarReferencia(agente, recusa?.Motivo);
+            if (recusa is not null) return recusa;
+        }
         try
         {
             CredencialMinima.DoClaude(perfil.OrigemDaCredencial!, relogio.GetUtcNow(),
@@ -68,6 +91,31 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         {
             return new CredencialInsuficiente(exception.Message, exception.VenceEm);
         }
+    }
+
+    // Painel (#512, AD-169): a referência recusada ou o token de longa duração a 15 dias ou menos do vencimento. Sem referência, nulo.
+    public string? Aviso(AgentKind agente)
+    {
+        if (!opcoes.Provedores.TryGetValue(agente, out var perfil) || perfil.ReferenciaDoTokenDeLongaDuracao is not { } referencia)
+            return null;
+        if (ReferenciaDoTokenDeLongaDuracao.Ler(referencia, out var token) is { } motivo)
+            return $"referência do token de longa duração recusada: {motivo}";
+        var falta = token!.VenceEm - relogio.GetUtcNow();
+        if (falta <= TimeSpan.Zero) return $"token de longa duração vencido em {token.VenceEm:yyyy-MM-dd}";
+        if (falta > AvisoDeVencimento) return null;
+        var dias = (int)Math.Ceiling(falta.TotalDays);
+        return $"token de longa duração vence em {dias} dia{(dias == 1 ? "" : "s")} ({token.VenceEm:yyyy-MM-dd})";
+    }
+
+    // Diagnóstico da referência no log, só quando muda: a recusa com o motivo seguro e a volta depois de corrigida.
+    private void RegistrarReferencia(AgentKind agente, string? motivo)
+    {
+        var anterior = Interlocked.Exchange(ref recusaDaReferencia, motivo);
+        if (anterior == motivo) return;
+        if (motivo is not null)
+            logger?.LogWarning("Sessões de escrita do {Provider} aguardam: {Motivo}. A referência é relida em instantes.", agente, motivo);
+        else if (anterior is not null)
+            logger?.LogInformation("Referência do token de longa duração do {Provider} voltou a valer.", agente);
     }
 
     // Renovação preventiva no host (AD-141): só a credencial que o sandbox recebe sem refresh token. A CLI roda no host,
