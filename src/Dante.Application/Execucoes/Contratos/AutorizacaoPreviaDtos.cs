@@ -14,7 +14,16 @@ public sealed record NovaOperacaoDto(string Alias, IReadOnlyList<string> Grupos,
 // Autorização por projeto (#419, AD-112): o projeto operacional pela chave, equipes e agentes pelo nome (a versão é a ativa agora, presa
 // pelo hash), ações do catálogo sem repositório, modelos aprovados das de texto livre (hash), usos no total e por dia, e o prazo.
 public sealed record NovaAutorizacaoDoProjetoDto(string Projeto, IReadOnlyList<string> Equipes, IReadOnlyList<string> Agentes,
-    IReadOnlyList<string> Acoes, int MaximoDeUsos, int MaximoDeUsosPorDia, TimeSpan Validade, IReadOnlyList<string>? Modelos = null);
+    IReadOnlyList<string> Acoes, int MaximoDeUsos, int MaximoDeUsosPorDia, TimeSpan Validade, IReadOnlyList<string>? Modelos = null,
+    IReadOnlyList<LimiteDePlanilhaDto>? Planilhas = null);
+
+// Limite da escrita em planilha numa autorização por projeto (#430, AD-130): a planilha cadastrada (alias), o retângulo com a aba em que a
+// escrita precisa caber e o máximo de células de cada pedido. Na consulta, o ID estável da planilha que o alias tinha na proposta: o
+// limite vale só para ela.
+public sealed record LimiteDePlanilhaDto(string Planilha, string Intervalo, int MaximoDeCelulas)
+{
+    public string? IdDaPlanilha { get; init; }
+}
 
 public sealed record IssueDaEsteiraDto(int Issue, string? Execucao, EstadoDaExecucao? EstadoDaExecucao,
     EstadoDaIssueDaEsteira Estado, string? Motivo, int? PullRequest, DateTimeOffset AtualizadaEm)
@@ -44,6 +53,7 @@ public sealed record AutorizacaoPreviaDto(Guid Id, string? Alias, EstadoDaAutori
     public IReadOnlyList<string> Modelos { get; init; } = [];
     public int? MaximoDeUsos { get; init; }
     public int? MaximoDeUsosPorDia { get; init; }
+    public IReadOnlyList<LimiteDePlanilhaDto> Planilhas { get; init; } = [];
     public int Usos { get; init; }
     public int UsosNasUltimas24Horas { get; init; }
 

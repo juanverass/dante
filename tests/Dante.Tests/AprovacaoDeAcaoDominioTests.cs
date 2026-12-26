@@ -70,11 +70,12 @@ public sealed class AprovacaoDeAcaoDominioTests
             CatalogoDeAcoes.ComentarRevisao, CatalogoDeAcoes.EncaminharParaRevisao, CatalogoDeAcoes.DispararCi,
             CatalogoDeAcoes.AtualizarBranch
         ], CatalogoDeAcoes.DoProvedorDeCodigo);
-        Assert.Equal(CatalogoDeAcoes.DaPlataforma, CatalogoDeAcoes.SemConsumidor);
+        // A escrita em planilha saiu de SemConsumidor com a #430 (AD-130); as outras duas da plataforma continuam só com contrato.
+        Assert.Equal(CatalogoDeAcoes.DaPlataforma.Except([CatalogoDeAcoes.EscreverPlanilha]), CatalogoDeAcoes.SemConsumidor);
         Assert.Empty(CatalogoDeAcoes.DoProvedorDeCodigo.Intersect(CatalogoDeAcoes.SemConsumidor));
         Assert.DoesNotContain(CatalogoDeAcoes.Todas, a => a.Nome.Contains("merge") || a.Nome.Contains("mesclar"));
         // #407 (AD-113): as ações da plataforma também ficam sem consumidor, mas sem repositório alvo e fora do GitHub.
-        Assert.Equal(CatalogoDeAcoes.DaPlataforma, CatalogoDeAcoes.SemConsumidor.Where(a =>
+        Assert.Equal(CatalogoDeAcoes.DaPlataforma.Except([CatalogoDeAcoes.EscreverPlanilha]), CatalogoDeAcoes.SemConsumidor.Where(a =>
             !a.Nome.StartsWith(CatalogoDeAcoes.PrefixoDoProvedorDeCodigo, StringComparison.Ordinal)));
         Assert.All(CatalogoDeAcoes.DaPlataforma, a => Assert.Equal(
             (ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, false, true), (a.Risco, a.Politica, a.ExigeRepositorio, a.InspecionaConteudo)));

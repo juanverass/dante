@@ -302,8 +302,9 @@ public static class CatalogoDeAcoes
         [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch];
 
     // Só contrato (#473, AD-151; #407, AD-113): ninguém as executa até a Issue do consumidor tirá-las daqui. As do GitHub já passaram para
-    // DoProvedorDeCodigo: o avanço da branch com a #416 (AD-131), e o disparo do CI com a #417 (AD-132).
-    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [EnviarMensagem, ExecutarConector, EscreverPlanilha];
+    // DoProvedorDeCodigo: o avanço da branch com a #416 (AD-131), e o disparo do CI com a #417 (AD-132). A escrita em planilha saiu com a
+    // #430 (AD-130), executada pelas planilhas das execuções automáticas.
+    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [EnviarMensagem, ExecutarConector];
 
     // As ações da plataforma (#407, AD-113), fora do provedor de código.
     public static IReadOnlyList<DefinicaoDeAcao> DaPlataforma { get; } = [EnviarMensagem, ExecutarConector, EscreverPlanilha];

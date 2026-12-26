@@ -8,8 +8,8 @@ namespace Dante.Application.Execucoes;
 // exemplo, depois de um reinício entre a aprovação e a execução). Nunca por leitura de comentário, listagem, consulta ou
 // tarefa de manutenção, e nunca por agente.
 //
-// Não há regra de autorização nova: o consumidor só escolhe quem executa pela ação gravada (a entrega do artefato ou uma
-// mutação de código), e cada um remonta o payload com os fatos de agora e executa pelo gateway, que confere dono, estado
+// Não há regra de autorização nova: o consumidor só escolhe quem executa pela ação gravada (a entrega do artefato, uma
+// mutação de código ou a escrita em planilha de uma execução automática, #430), e cada um remonta o payload com os fatos de agora e executa pelo gateway, que confere dono, estado
 // Aprovada, prazo e hash e grava o início sob o xmin da linha antes do efeito (CAS: de duas tentativas, só uma executa).
 // Executada, Falhou e Incerto são terminais; repetir o comando não repete o efeito.
 public interface IConsumidorDeAcoesAprovadas
@@ -22,7 +22,8 @@ public interface IConsumidorDeAcoesAprovadas
 public sealed class ConsumidorDeAcoesAprovadas(
     IAprovacaoDeAcaoRepository aprovacoes,
     Func<IEntregaDoArtefatoAppService?> entregas,
-    Func<IMutacoesDeCodigoAppService?> mutacoes) : IConsumidorDeAcoesAprovadas
+    Func<IMutacoesDeCodigoAppService?> mutacoes,
+    Func<Dante.Application.Planilhas.IPlanilhasDaExecucaoAppService?>? planilhas = null) : IConsumidorDeAcoesAprovadas
 {
     public async Task<ExecucaoDeAcaoDto?> ExecutarAsync(ProprietarioDaExecucao dono, Guid idAprovacao,
         CancellationToken cancellationToken = default)
@@ -35,6 +36,10 @@ public sealed class ConsumidorDeAcoesAprovadas(
         if (ReferenceEquals(acao, CatalogoDeAcoes.EntregarArtefatoDoRoteiro))
             return entregas() is { } entrega
                 ? await entrega.ExecutarAprovadaAsync(dono, aprovacao.Id, cancellationToken)
+                : null;
+        if (ReferenceEquals(acao, CatalogoDeAcoes.EscreverPlanilha))
+            return planilhas?.Invoke() is { } escrita
+                ? await escrita.ExecutarAprovadaAsync(dono, aprovacao.Id, cancellationToken)
                 : null;
         if (acao is not null && CatalogoDeAcoes.SemConsumidor.Contains(acao)) return new ExecucaoDeAcaoDto(ResultadoDaExecucaoDeAcao.SemExecutor, null);
         if (acao is not null && CatalogoDeAcoes.DoProvedorDeCodigo.Contains(acao))

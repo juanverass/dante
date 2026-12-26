@@ -22,7 +22,9 @@ public sealed class AutorizacoesPreviasAppService(
     // Autorização por projeto (#419, AD-112): sem o cadastro de projetos e agentes, ela não é proposta.
     Dante.Application.Demandas.IProjetoOperacionalRepository? projetos = null,
     Dante.Application.Agentes.IAgenteRepository? agentes = null,
-    Dante.Application.Agentes.IVersaoDoAgenteRepository? versoes = null) : IAutorizacoesPreviasAppService
+    Dante.Application.Agentes.IVersaoDoAgenteRepository? versoes = null,
+    // Limites de planilha (#430, AD-130): presos ao ID da planilha concedida ao projeto; sem o cadastro de planilhas, não são propostos.
+    Dante.Application.Planilhas.ICadastroDePlanilhas? planilhas = null) : IAutorizacoesPreviasAppService
 {
     private const int LimiteDaLista = 20;
     // Uma operação permanente acumula Issues sem fim; a consulta mostra as em curso e estas últimas encerradas.
@@ -100,10 +102,28 @@ public sealed class AutorizacoesPreviasAppService(
                 throw new InvalidOperationException($"O agente {handle} não está ativo.");
             admitidos.Add(new GrupoAutorizado(agente.Handle, versao.HashDaConfiguracao));
         }
+        var limites = new List<LimiteDePlanilha>();
+        foreach (var limite in nova.Planilhas ?? []) limites.Add(await LimiteAsync(projeto.Chave, limite, cancellationToken));
         var agora = relogio.GetUtcNow();
         var proposta = AutorizacaoPrevia.DoProjeto(projeto.Id, projeto.CanalDoDono, projeto.IdDoDono, equipes, admitidos, nova.Acoes ?? [],
-            nova.Modelos, nova.MaximoDeUsos, nova.MaximoDeUsosPorDia, agora, agora + nova.Validade);
+            nova.Modelos, nova.MaximoDeUsos, nova.MaximoDeUsosPorDia, agora, agora + nova.Validade, limites);
         return await GravarPropostaAsync(dono, proposta, cancellationToken);
+    }
+
+    // O limite na forma do pedido: o alias como o cadastro o guarda, o ID estável da planilha que o alias tem agora no cadastro visto pelo
+    // projeto e o intervalo na forma canônica ('Aba'!A1:B2), com a aba. Planilha não concedida ao projeto é como inexistente.
+    private async Task<LimiteDePlanilha> LimiteAsync(string chaveDoProjeto, LimiteDePlanilhaDto limite, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(limite);
+        var intervalo = Dante.Application.Planilhas.PlanilhaValidator.ExigirIntervaloComAba(limite.Intervalo, nameof(limite));
+        if (intervalo.AbaInteira) throw new ArgumentException("O limite de planilha exige um retângulo exato, não a aba inteira.", nameof(limite));
+        var alias = Dante.Application.Planilhas.PlanilhaValidator.ExigirAlias(limite.Planilha);
+        if (planilhas is null)
+            throw new InvalidOperationException("O cadastro de planilhas não está disponível; limites de planilha não podem ser propostos.");
+        if (await new Dante.Application.Planilhas.CadastroDoProjeto(planilhas, chaveDoProjeto).ObterAsync(alias, cancellationToken) is not
+            { } cadastrada)
+            throw new InvalidOperationException($"A planilha {alias} não está cadastrada.");
+        return new LimiteDePlanilha(cadastrada.Alias, cadastrada.IdDaPlanilha, intervalo.ToString(), limite.MaximoDeCelulas);
     }
 
     private async Task<Dante.Domain.Demandas.ProjetoOperacional> ProjetoDoDonoAsync(ProprietarioDaExecucao dono, string? chave,
@@ -481,6 +501,7 @@ public sealed class AutorizacoesPreviasAppService(
         {
             Sessoes = a.Sessoes, Substitui = a.Substitui, Refazer = a.Refazer, Recebe = recebe, EmRevisaoHerdadas = herdadas,
             IdProjeto = a.IdProjeto, Agentes = a.Agentes, Modelos = a.Modelos, MaximoDeUsos = a.MaximoDeUsos,
+            Planilhas = a.Planilhas.Select(l => new LimiteDePlanilhaDto(l.Alias, l.Intervalo, l.MaximoDeCelulas) { IdDaPlanilha = l.IdDaPlanilha }).ToArray(),
             MaximoDeUsosPorDia = a.MaximoDeUsosPorDia, Usos = usos, UsosNasUltimas24Horas = naJanela
         };
 

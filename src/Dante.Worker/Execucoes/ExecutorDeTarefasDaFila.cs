@@ -468,7 +468,8 @@ public sealed class ExecutorDeTarefasDaFila(
             RegisteredAgent: new AgenteDaSessao(pedido.Handle, versao, ConclusaoDaDemanda.AvisoDaExecucao)
             {
                 TetoDaExecucao = MontagemDaTarefa.PerfilEfetivo,
-                LeituraIsolada = pedido.SemRepositorio
+                LeituraIsolada = pedido.SemRepositorio,
+                PlanilhasDaExecucao = new Dante.Application.Planilhas.EscopoDePlanilhasDaExecucao(alvo.IdExecucao, alvo.IdEtapa)
             },
             Observer: observador, Canal: alvo.Canal), cancellationToken);
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
