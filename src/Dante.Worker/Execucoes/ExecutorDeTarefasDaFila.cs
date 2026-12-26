@@ -445,12 +445,23 @@ public sealed class ExecutorDeTarefasDaFila(
         if (recusa is null && pedido.SemRepositorio != (contexto!.Mode == JobExecutionMode.General))
             recusa = "o contexto congelado da execução não é o do projeto da demanda.";
         if (recusa is null && registroDeSessoes is null) recusa = "sessões indisponíveis neste Worker.";
+        // Memória do projeto (#421, AD-123): fixada aqui, na abertura, a partir do vínculo lido nesta tentativa.
+        Dante.Application.SegurancaDoBrain.MemoriaDaSessaoDto? memoria = null;
+        if (recusa is null)
+        {
+            var resolucao = await Dante.Worker.Brain.AberturaDaMemoriaDoProjeto.ResolverAsync(escopos, alvo.Canal,
+                pedido.IdDoUsuarioNoCanal, VinculoDaMemoria(pedido), cancellationToken);
+            if (resolucao.Recusa is { } semMemoria) recusa = "memória do projeto: " + semMemoria;
+            memoria = resolucao.Memoria;
+        }
         if (recusa is not null)
         {
             await RecusarAsync(alvo, controle, recusa);
             return;
         }
         var sessoes = registroDeSessoes!();
+        // Só a memória entregue com LeituraECaptura muda o aviso: as instruções seguem o que a sessão de fato recebe.
+        var capturaNaMemoria = memoria?.PermiteCaptura == true;
         var versao = pedido.Versao!;
         var configuracao = versao.Configuracao;
         using var vaga = contas is null ? null
@@ -465,10 +476,11 @@ public sealed class ExecutorDeTarefasDaFila(
         var iniciada = await sessoes.StartAsync(new SessionStartRequest(dono, configuracao.Driver, contexto!,
             new Dictionary<string, string>(), MontagemDaTarefa.PerfilEfetivo,
             new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
-            RegisteredAgent: new AgenteDaSessao(pedido.Handle, versao, ConclusaoDaDemanda.AvisoDaExecucao)
+            RegisteredAgent: new AgenteDaSessao(pedido.Handle, versao, ConclusaoDaDemanda.Aviso(capturaNaMemoria))
             {
                 TetoDaExecucao = MontagemDaTarefa.PerfilEfetivo,
-                LeituraIsolada = pedido.SemRepositorio
+                LeituraIsolada = pedido.SemRepositorio,
+                Memoria = memoria
             },
             Observer: observador, Canal: alvo.Canal), cancellationToken);
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
@@ -487,7 +499,7 @@ public sealed class ExecutorDeTarefasDaFila(
                 await controle.VincularSessaoAsync(numero, cancellationToken);
             observador.ProximoTurno();
             var envio = await sessoes.SubmitReservedAsync(dono, sessao.Id,
-                new AgentInput(ConclusaoDaDemanda.Prompt(pedido), []), cancellationToken);
+                new AgentInput(ConclusaoDaDemanda.Prompt(pedido, capturaNaMemoria), []), cancellationToken);
             if (envio.Outcome == SubmitOutcome.Rejected)
             {
                 limite.Receber(envio.Error);
@@ -517,6 +529,11 @@ public sealed class ExecutorDeTarefasDaFila(
         };
         await AvisarAsync(alvo, texto, CancellationToken.None);
     }
+
+    // A demanda é de um agente (equipe ainda não executa demanda): a equipe da proveniência fica vazia.
+    internal static Dante.Application.SegurancaDoBrain.VinculoDaMemoriaDto VinculoDaMemoria(PedidoDaDemandaDto pedido) =>
+        new(pedido.Versao!.Configuracao.Memoria, pedido.IdEspacoDoBrain, pedido.IdProjetoDoBrain,
+            new(pedido.Handle, pedido.Versao.Numero, pedido.ChaveDoProjeto, Equipe: null, Demanda: pedido.CodigoDaDemanda));
 
     internal enum FaseDaDemanda { Abertura, Envio, Turno }
 

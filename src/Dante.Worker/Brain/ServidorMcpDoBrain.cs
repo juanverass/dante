@@ -13,6 +13,10 @@ public static class ServidorMcpDoBrain
     private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, Converters = { new JsonStringEnumConverter() } };
     public const string Nome = "dante_brain";
     public const string Argumento = "--mcp-brain";
+    // Memória do projeto (#421, AD-123): o processo da sessão sem Telegram lista e encaminha só as ferramentas da concessão.
+    public const string ArgumentoDaMemoria = "--memoria";
+    public const string MemoriaDeLeitura = "leitura";
+    public const string MemoriaDeCaptura = "captura";
     public const int MaximoEntrada = 32_000;
     // Excedente descartado: até 1 Mi caracteres e 30 s a partir do primeiro caractere além do limite (#251).
     public const int MaximoDescarte = 1_048_576;
@@ -100,15 +104,40 @@ public static class ServidorMcpDoBrain
                 ["referencias"] = Tags(), ["pendencias"] = Tags(), ["proximos_passos"] = Tags() }, ["revisao", "objetivo", "tarefa"])
     ];
     public static IReadOnlyList<string> FerramentasDeLeitura => Ferramentas.Where(x => x.Leitura).Select(x => x.Nome).ToArray();
-    public static JsonObject Lista() => new() { ["tools"] = new JsonArray(Ferramentas.Select(f => (JsonNode)new JsonObject
+    // Sem mensagem do Telegram não há quem confirme, descarte, atualize, relacione nem registre fonte: só consulta do escopo e,
+    // com LeituraECaptura, candidato pendente (criar e corrigir). Confirmar continua ato do dono, pelo Telegram.
+    private static readonly string[] MemoriaSomenteLeitura = ["brain_obter_escopo", "brain_buscar_conhecimento", "brain_listar_candidatos"];
+    private static readonly string[] MemoriaComCaptura = [.. MemoriaSomenteLeitura, "brain_capturar_conhecimento", "brain_corrigir_candidato"];
+    public static IReadOnlyList<string> FerramentasDaMemoria(Dante.Domain.Agentes.EscopoDeMemoria concessao) => concessao switch
+    {
+        Dante.Domain.Agentes.EscopoDeMemoria.Leitura => MemoriaSomenteLeitura,
+        Dante.Domain.Agentes.EscopoDeMemoria.LeituraECaptura => MemoriaComCaptura,
+        _ => []
+    };
+    public static string ArgumentoDe(Dante.Domain.Agentes.EscopoDeMemoria concessao) => concessao switch
+    {
+        Dante.Domain.Agentes.EscopoDeMemoria.Leitura => MemoriaDeLeitura,
+        Dante.Domain.Agentes.EscopoDeMemoria.LeituraECaptura => MemoriaDeCaptura,
+        _ => throw new ArgumentOutOfRangeException(nameof(concessao))
+    };
+    private static IReadOnlyList<string>? PermitidasPeloArgumento(string valor) => valor switch
+    {
+        MemoriaDeLeitura => MemoriaSomenteLeitura,
+        MemoriaDeCaptura => MemoriaComCaptura,
+        _ => null
+    };
+    public static JsonObject Lista(IReadOnlyCollection<string>? permitidas = null) => new() { ["tools"] = new JsonArray(Ferramentas
+        .Where(f => permitidas is null || permitidas.Contains(f.Nome)).Select(f => (JsonNode)new JsonObject
     {
         ["name"] = f.Nome, ["description"] = f.Descricao,
         ["inputSchema"] = new JsonObject { ["type"] = "object", ["properties"] = f.Propriedades.DeepClone(), ["required"] = new JsonArray(f.Obrigatorios.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()), ["additionalProperties"] = false },
         ["annotations"] = new JsonObject { ["readOnlyHint"] = f.Leitura, ["destructiveHint"] = f.Destrutiva, ["openWorldHint"] = false }
     }).ToArray()) };
-    public static void Validar(string nome, JsonElement args)
+    public static void Validar(string nome, JsonElement args, IReadOnlyCollection<string>? permitidas = null)
     {
-        var f = Ferramentas.SingleOrDefault(x => x.Nome == nome) ?? throw new ArgumentException("Ferramenta desconhecida.");
+        // Fora da concessão é o mesmo que inexistente: o agente não distingue o que existe do que não lhe foi dado.
+        var f = Ferramentas.SingleOrDefault(x => x.Nome == nome && (permitidas is null || permitidas.Contains(x.Nome))) ??
+            throw new ArgumentException("Ferramenta desconhecida.");
         if (args.ValueKind != JsonValueKind.Object || args.GetRawText().Length > MaximoEntrada) throw new ArgumentException("Argumentos inválidos.");
         foreach (var p in args.EnumerateObject())
             if (!f.Propriedades.ContainsKey(p.Name)) throw new ArgumentException("Argumento não permitido.");
@@ -121,7 +150,9 @@ public static class ServidorMcpDoBrain
     };
     public static async Task<int> ExecutarProcessoAsync(string[] args)
     {
-        if (args.Length != 3 || args[1] != "--pipe" || !args[2].StartsWith("dante-brain-", StringComparison.Ordinal)) return 1;
+        if (args.Length is not (3 or 5) || args[1] != "--pipe" || !args[2].StartsWith("dante-brain-", StringComparison.Ordinal)) return 1;
+        IReadOnlyList<string>? permitidas = null;
+        if (args.Length == 5 && (args[3] != ArgumentoDaMemoria || (permitidas = PermitidasPeloArgumento(args[4])) is null)) return 1;
         using var pipe = new NamedPipeClientStream(".", args[2], PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try { await pipe.ConnectAsync(timeout.Token); } catch { return 1; }
@@ -132,11 +163,12 @@ public static class ServidorMcpDoBrain
             await escritor.WriteLineAsync(JsonSerializer.Serialize(new { nome, argumentos }).AsMemory(), ct);
             var resposta = await LerLinhaAsync(leitor, MaximoResposta, ct) ?? throw new IOException();
             return JsonNode.Parse(resposta)!.AsObject();
-        });
+        }, permitidas: permitidas);
         return 0;
     }
     public static async Task ExecutarAsync(TextReader entrada, TextWriter saida,
-        Func<string, JsonElement, CancellationToken, Task<JsonObject>> chamar, CancellationToken ct = default)
+        Func<string, JsonElement, CancellationToken, Task<JsonObject>> chamar, CancellationToken ct = default,
+        IReadOnlyCollection<string>? permitidas = null)
     {
         while (await LerOuDescartarLinhaAsync(entrada, MaximoEntrada, ct) is { } lida)
         {
@@ -153,14 +185,14 @@ public static class ServidorMcpDoBrain
                 var metodo = pedido.GetProperty("method").GetString();
                 JsonObject resultado;
                 if (metodo == "initialize") resultado = new() { ["protocolVersion"] = "2025-06-18", ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() }, ["serverInfo"] = new JsonObject { ["name"] = Nome, ["version"] = "1.0.0" },
-                    ["instructions"] = ContratoDoBrainParaAgentes.Instrucoes };
+                    ["instructions"] = permitidas is null ? ContratoDoBrainParaAgentes.Instrucoes : ContratoDoBrainParaAgentes.InstrucoesDaMemoria };
                 else if (metodo == "ping") resultado = new();
-                else if (metodo == "tools/list") resultado = Lista();
+                else if (metodo == "tools/list") resultado = Lista(permitidas);
                 else if (metodo == "tools/call")
                 {
                     var parametros = pedido.GetProperty("params"); var nome = parametros.GetProperty("name").GetString()!;
                     var argumentos = parametros.TryGetProperty("arguments", out var a) ? a : JsonSerializer.SerializeToElement(new { });
-                    Validar(nome, argumentos); resultado = await chamar(nome, argumentos, ct);
+                    Validar(nome, argumentos, permitidas); resultado = await chamar(nome, argumentos, ct);
                 }
                 else throw new ArgumentException("Método desconhecido.");
                 resposta = new() { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = resultado };

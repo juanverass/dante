@@ -39,6 +39,11 @@ public sealed record PedidoDaDemandaDto
     public string Contexto { get; init; } = "";
     public long IdDoUsuarioNoCanal { get; init; }
     public bool SemRepositorio { get; init; }
+    // Memória do projeto (#421, AD-123): chave do projeto e o vínculo com o Brain lidos nesta tentativa. A tentativa seguinte
+    // relê: trocar o vínculo vale para as sessões novas.
+    public string ChaveDoProjeto { get; init; } = "";
+    public Guid? IdEspacoDoBrain { get; init; }
+    public Guid? IdProjetoDoBrain { get; init; }
 }
 
 // Último resultado gravado para a demanda, com a execução que o produziu.

@@ -116,6 +116,11 @@ public sealed class SessionRegistry(
                 throw new AgentProtocolException(
                     $"A ferramenta {unavailable} concedida a esta sessão isolada está indisponível (banco, escopo autorizado " +
                     "ou credencial); nada foi iniciado.");
+            // Memória do projeto (#421, AD-123): fixada pelo orquestrador, precisa chegar como o dante_brain no modo da
+            // memória, em qualquer sessão (com ou sem repositório). Canal que não abriu, provedor ausente ou servidor filtrado
+            // recusam antes da CLI: a sessão nunca segue sem a memória que lhe foi resolvida.
+            if (request.RegisteredAgent is { Memoria: not null } && !MemoriaEntregue(granted))
+                throw new AgentProtocolException(RecusaDaMemoriaNaoEntregue);
             var started = await entry.Driver.StartAsync(new AgentSessionStartOptions(
                 request.Context.WorkingDirectory,
                 request.Context.Mode == JobExecutionMode.General,
@@ -1336,6 +1341,12 @@ public sealed class SessionRegistry(
             return ServidorMcpDeConectores.Nome;
         return null;
     }
+
+    internal const string RecusaDaMemoriaNaoEntregue =
+        "A memória do projeto fixada para esta sessão não foi entregue (canal do Brain indisponível); nada foi iniciado.";
+
+    internal static bool MemoriaEntregue(IReadOnlyList<AgentToolServer>? granted) =>
+        (granted ?? []).Any(server => server.Name == ServidorMcpDoBrain.Nome && ContratoDoBrainParaAgentes.EmModoMemoria(server));
 
     // Multi-repository contract first (AD-58), then the registered agent's role (AD-68); both after the conversation
     // contract the drivers always put first.

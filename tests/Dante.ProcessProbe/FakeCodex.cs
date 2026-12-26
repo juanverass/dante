@@ -127,6 +127,9 @@ internal static class FakeCodex
                     case "mcp-outra":
                     case "mcp-outro-servidor":
                     case "mcp-outra-thread":
+                    case "mcp-memoria-captura":
+                    case "mcp-memoria-corrigir":
+                    case "mcp-memoria-confirmar":
                         Message("mcp:" + (string?)result!["action"]);
                         break;
                 }
@@ -532,12 +535,19 @@ internal static class FakeCodex
                         case "mcp-outra":
                         case "mcp-outro-servidor":
                         case "mcp-outra-thread":
+                        case "mcp-memoria-captura":
+                        case "mcp-memoria-corrigir":
+                        case "mcp-memoria-confirmar":
                         {
                             // MCP tool approval exactly as codex-cli 0.166 sends it (#308): the tool only in the message.
                             var (servidor, ferramenta) = text switch
                             {
                                 "mcp-outra" => ("dante_coordenacao", "estado_da_execucao_e_mais"),
                                 "mcp-outro-servidor" => ("dante_brain", "entregar_resultado"),
+                                // Project memory (#421): capture tools of dante_brain, and one that is never pre-authorized.
+                                "mcp-memoria-captura" => ("dante_brain", "brain_capturar_conhecimento"),
+                                "mcp-memoria-corrigir" => ("dante_brain", "brain_corrigir_candidato"),
+                                "mcp-memoria-confirmar" => ("dante_brain", "brain_confirmar_candidato"),
                                 _ => ("dante_coordenacao", "entregar_resultado")
                             };
                             ServerRequest(text!, "mcpServer/elicitation/request", new JsonObject
