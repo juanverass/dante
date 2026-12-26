@@ -17,6 +17,16 @@ internal static class TextoUnicode
         return valido.ToString();
     }
 
+    // O PostgreSQL não aceita U+0000 em text: o caractere nulo vira o de substituição (não some, para não juntar as partes
+    // vizinhas), além dos substitutos soltos. Quem grava texto de fora inspeciona segredos de novo depois disto.
+    public const char Nulo = '\0';
+
+    public static string Persistivel(string texto)
+    {
+        var valido = Valido(texto);
+        return valido.Contains(Nulo, StringComparison.Ordinal) ? valido.Replace(Nulo, '\uFFFD') : valido;
+    }
+
     // Até maximo unidades UTF-16 sem partir um par: se o corte cai entre as duas metades, recua uma posição.
     public static string Cortar(string texto, int maximo)
     {

@@ -22,6 +22,11 @@ public sealed class ObservadorDoRoteiro(SessionRegistry sessoes, long idDoDono, 
     private readonly object gate = new();
     private TaskCompletionSource<(AgentTurnOutcome Desfecho, string? Erro)> turno = Novo();
     private string? ultimaMensagem;
+    // Blocos de texto da mensagem final do turno, em ordem: os da mesma mensagem (o Claude emite um evento por bloco, com o
+    // mesmo Id) desde a última ferramenta ou pergunta. Texto de outra mensagem ou anterior a uma ferramenta é comentário
+    // intermediário e recomeça a contagem; deltas nunca entram.
+    private readonly List<string> blocosDaMensagemFinal = [];
+    private string? idDaMensagemFinal;
 
     public Task<(AgentTurnOutcome Desfecho, string? Erro)> Turno
     {
@@ -31,6 +36,12 @@ public sealed class ObservadorDoRoteiro(SessionRegistry sessoes, long idDoDono, 
     public string? UltimaMensagem
     {
         get { lock (gate) return ultimaMensagem; }
+    }
+
+    // A mensagem final inteira do turno, os blocos unidos em ordem; nula se o turno não teve texto depois da última ferramenta.
+    public string? MensagemFinal
+    {
+        get { lock (gate) return blocosDaMensagemFinal.Count == 0 ? null : string.Join("\n\n", blocosDaMensagemFinal); }
     }
 
     public int AprovacoesNegadas { get; private set; }
@@ -49,6 +60,7 @@ public sealed class ObservadorDoRoteiro(SessionRegistry sessoes, long idDoDono, 
         {
             if (turno.Task.IsCompleted) turno = Novo();
             ultimaMensagem = null;
+            RecomecarMensagemFinal();
             Turnos++;
         }
         // A causa da falha deste turno é só o limite que ele trouxer (#403, AD-133).
@@ -60,11 +72,18 @@ public sealed class ObservadorDoRoteiro(SessionRegistry sessoes, long idDoDono, 
         switch (agentEvent)
         {
             case MessageCompletedEvent mensagem when !string.IsNullOrWhiteSpace(mensagem.Text):
-                lock (gate) ultimaMensagem = mensagem.Text;
+                lock (gate)
+                {
+                    ultimaMensagem = mensagem.Text;
+                    if (idDaMensagemFinal != mensagem.ItemId) RecomecarMensagemFinal();
+                    idDaMensagemFinal = mensagem.ItemId;
+                    blocosDaMensagemFinal.Add(mensagem.Text);
+                }
                 break;
             case ToolStartedEvent ferramenta:
                 lock (gate)
                 {
+                    RecomecarMensagemFinal();
                     if (ferramenta.Kind == AgentToolKind.Command) Comandos++;
                     else if (ferramenta.Server != ServidorMcpDeCoordenacao.Nome) OutrasFerramentas++;
                     else if (ferramenta.ToolName == ServidorMcpDeCoordenacao.EntregarResultado) EntregasIniciadas++;
@@ -73,12 +92,14 @@ public sealed class ObservadorDoRoteiro(SessionRegistry sessoes, long idDoDono, 
                 }
                 break;
             case ApprovalRequestedEvent aprovacao:
+                lock (gate) RecomecarMensagemFinal();
                 AprovacoesNegadas++;
                 _ = Task.Run(() => sessoes.RespondReservedAsync(idDoDono, aprovacao.RequestId,
                     new AgentApprovalResponse(AgentApprovalDecision.Deny, MotivoDaNegacao), CancellationToken.None),
                     CancellationToken.None);
                 break;
             case UserInputRequestedEvent pergunta:
+                lock (gate) RecomecarMensagemFinal();
                 // Ninguém responde a um passo de roteiro: respostas vazias, para o turno seguir em vez de esperar.
                 _ = Task.Run(() => sessoes.RespondReservedAsync(idDoDono, pergunta.RequestId,
                     new AgentInputResponse(new Dictionary<string, string>()), CancellationToken.None), CancellationToken.None);
@@ -98,6 +119,13 @@ public sealed class ObservadorDoRoteiro(SessionRegistry sessoes, long idDoDono, 
                 break;
         }
         return Task.CompletedTask;
+    }
+
+    // Sob o gate.
+    private void RecomecarMensagemFinal()
+    {
+        blocosDaMensagemFinal.Clear();
+        idDaMensagemFinal = null;
     }
 
     private static TaskCompletionSource<(AgentTurnOutcome, string?)> Novo() =>
