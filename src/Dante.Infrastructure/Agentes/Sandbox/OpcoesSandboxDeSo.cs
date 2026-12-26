@@ -89,6 +89,10 @@ public sealed record PerfilDeSandboxDoProvedor
     // durante a sessão, porque o sandbox não tem como renová-lo.
     public TimeSpan MargemDaCredencial { get; init; } = TimeSpan.FromMinutes(5);
 
+    // Referência do token de longa duração do Claude no host, por caminho absoluto (#512, AD-169). Nula: a conta segue a AD-141.
+    // Configurada, a admissão da escrita também exige a referência válida; nesta entrega o token ainda não vai a nenhum sandbox.
+    public string? ReferenciaDoTokenDeLongaDuracao { get; init; }
+
     // Variáveis fixas e não secretas do processo dentro do sandbox (desligar atualização automática e telemetria).
     public IReadOnlyDictionary<string, string> Ambiente { get; init; } = new Dictionary<string, string>();
 
@@ -103,6 +107,10 @@ public sealed record PerfilDeSandboxDoProvedor
         if (Credencial != TipoDeCredencialDoProvedor.Nenhuma && (OrigemDaCredencial is null || !Path.IsPathFullyQualified(OrigemDaCredencial)))
             throw new ArgumentException("A credencial do perfil de sandbox exige um arquivo de origem absoluto no host.");
         if (MargemDaCredencial < TimeSpan.Zero) throw new ArgumentException("Margem da credencial negativa.");
+        if (ReferenciaDoTokenDeLongaDuracao is { } referencia && (!Path.IsPathFullyQualified(referencia) ||
+                Credencial != TipoDeCredencialDoProvedor.ClaudeOAuthSemRenovacao))
+            throw new ArgumentException("A referência do token de longa duração exige caminho absoluto no host e a credencial " +
+                "ClaudeOAuthSemRenovacao.");
         foreach (var nome in Ambiente.Keys)
             if (!AmbienteDoSandbox.NomePermitidoNoPerfil(nome))
                 throw new ArgumentException($"Variável {nome} não pode vir do perfil de sandbox.");
@@ -158,6 +166,9 @@ public sealed class OpcoesSandboxDeSo
         {
             if (!Enum.IsDefined(agente)) throw new ArgumentException("Provider desconhecido no perfil de sandbox.");
             ArgumentNullException.ThrowIfNull(perfil);
+            // O token de longa duração é do Claude (#512, AD-169): outro provider com a opção é configuração errada, não ignorada.
+            if (perfil.ReferenciaDoTokenDeLongaDuracao is not null && agente != Dante.Domain.Agentes.AgentKind.Claude)
+                throw new ArgumentException($"ReferenciaDoTokenDeLongaDuracao só vale para o perfil do Claude, não para {agente}.");
             perfil.Validar();
         }
         foreach (var (alias, ferramentas) in Projetos)
@@ -221,8 +232,8 @@ public sealed class OpcoesSandboxDeSo
     };
 
     // Seção SandboxDeSo: RaizDoEstado, Bubblewrap, Python, CacheNuGet e Provedores:<Claude|Codex>:{Egress (lista
-    // host:porta), Credencial, OrigemDaCredencial, MargemDaCredencialMinutos, PrazoMaximoMinutos, MemoriaMaximaMiB,
-    // TarefasMaximas} e Projetos:<alias sem @>:{Montagens (lista de Origem e Destino), Ambiente, Validacao}. O provider listado parte do perfil conhecido dele (Claude) e só o que estiver na seção muda; um
+    // host:porta), Credencial, OrigemDaCredencial, ReferenciaDoTokenDeLongaDuracao, MargemDaCredencialMinutos, PrazoMaximoMinutos,
+    // MemoriaMaximaMiB, TarefasMaximas} e Projetos:<alias sem @>:{Montagens (lista de Origem e Destino), Ambiente, Validacao}. O provider listado parte do perfil conhecido dele (Claude) e só o que estiver na seção muda; um
     // provider sem perfil conhecido precisa declarar NomeDoExecutavel. Valor inválido recusa a configuração inteira.
     public static OpcoesSandboxDeSo DaConfiguracao(IConfiguration secao, string homeDoHost)
     {
@@ -244,6 +255,8 @@ public sealed class OpcoesSandboxDeSo
                         ? tipo : throw new ArgumentException($"Credencial desconhecida no perfil {filho.Key}: {credencial}.")
                 };
             if (filho["OrigemDaCredencial"] is { } origem) perfil = perfil with { OrigemDaCredencial = origem };
+            if (filho["ReferenciaDoTokenDeLongaDuracao"] is { } referencia)
+                perfil = perfil with { ReferenciaDoTokenDeLongaDuracao = referencia };
             if (Inteiro(filho, "MargemDaCredencialMinutos") is { } margem) perfil = perfil with { MargemDaCredencial = TimeSpan.FromMinutes(margem) };
             var limites = perfil.Limites;
             if (Inteiro(filho, "PrazoMaximoMinutos") is { } prazo) limites = limites with { PrazoMaximo = TimeSpan.FromMinutes(prazo) };
