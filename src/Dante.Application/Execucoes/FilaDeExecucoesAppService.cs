@@ -241,6 +241,33 @@ public sealed class FilaDeExecucoesAppService(
     public async Task<bool> CancelamentoSolicitadoAsync(Guid idExecucao, CancellationToken cancellationToken = default) =>
         await PedidoAsync(idExecucao, cancellationToken) is not null;
 
+    public Task AguardarCredencialAsync(PosseDoTrabalho posse, Guid idEtapa, string motivo,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(motivo);
+        return fila.GravarComPosseAsync(posse, async token =>
+        {
+            var (execucao, etapa) = await CarregarAsync(idEtapa, token);
+            if (etapa.Estado != EstadoDaEtapa.EmExecucao) return;
+            var agora = fila.Agora;
+            var execucaoAntes = execucao.Estado;
+            // A sessão terminou recusada, não o trabalho: a etapa passa pela interrupção (com o motivo) e fica pronta para a próxima
+            // sessão, na mesma transação e na mesma tentativa; a execução volta a pendente sem passar por Interrompida.
+            etapa.Interromper(motivo);
+            await TransicaoAsync(execucao, etapa, EstadoDaEtapa.EmExecucao, agora, token);
+            etapa.VoltarAFila();
+            await TransicaoAsync(execucao, etapa, EstadoDaEtapa.Interrompida, agora, token);
+            if (execucao.Estado == EstadoDaExecucao.EmExecucao)
+            {
+                execucao.Reprogramar();
+                await TransicaoAsync(execucao, null, execucaoAntes, agora, token);
+            }
+            await eventos.AdicionarAsync(EventoDeOrquestracao.DaExecucao(execucao, TipoDeEventoDeOrquestracao.CredencialRecusada,
+                JsonSerializer.Serialize(new Dictionary<string, string?> { ["motivo"] = motivo }), agora, etapa), token);
+            await unidade.SalvarAlteracoesAsync(token);
+        }, null, cancellationToken: cancellationToken);
+    }
+
     public async Task<ExecucaoInterrompidaDto> InterromperAsync(PosseDoTrabalho posse, AlvoDoTrabalhoDto alvo,
         string motivo, CancellationToken cancellationToken = default)
     {

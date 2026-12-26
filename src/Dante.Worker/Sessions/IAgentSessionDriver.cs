@@ -78,6 +78,16 @@ public static class AgentProviderRefusal
         return ErroDeLimiteDoProvedor.Parece(text) ? text : $"{text} (limite de uso do provider: {indicator})";
     }
 
+    // Text of a refusal of the account's credential (#511, AD-168): HTTP 401, authentication_failed or "OAuth token revoked", from
+    // the assistant error envelope or the result. A message that already reads as a credential refusal stays as the provider wrote
+    // it; otherwise the indicator joins it, so the sink classifies it by the same rule. Never a limit, even when the envelope said
+    // rate_limit.
+    public static string Credential(string? message, string indicator)
+    {
+        var text = string.IsNullOrWhiteSpace(message) ? "recusa do provider" : message;
+        return ErroDeCredencialDoProvedor.Parece(text) ? text : $"{text} ({ErroDeCredencialDoProvedor.Indicador}: {indicator})";
+    }
+
     // Every driver hands the refusal to the session's sink BEFORE queueing the event or failing the request: the event
     // channel is bounded and its consumer may be late, and the account must stop admitting the moment the limit arrives
     // (#403, AD-133). Once per refusal received from the provider: the sink treats each call as a new refusal, so the events
