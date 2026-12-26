@@ -17,7 +17,7 @@ public sealed class SessoesPorProjeto(TimeProvider? relogio = null)
             var atual = ativas.GetValueOrDefault(alias);
             if (atual >= limite)
                 throw new ContaIndisponivelException($"{alias} já usa {atual} sessão(ões) de agente, e o limite do projeto é {limite}",
-                    relogio.GetUtcNow() + ControleDeContas.EsperaPorVaga);
+                    relogio.GetUtcNow() + ControleDeContas.EsperaPorVaga, porFaltaDeVaga: true);
             ativas[alias] = atual + 1;
         }
         return new Vaga(this, alias);

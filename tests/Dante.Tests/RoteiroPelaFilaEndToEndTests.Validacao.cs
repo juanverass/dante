@@ -124,7 +124,8 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
     }
 
     // #403 (AD-133): outra execução recebe o limite do provider enquanto a validação roda, e a leitura do reset fica presa. A vaga
-    // do passo já está ocupada, mas a sessão de correção não é aberta: a conta está fechada. O desfecho é o de um limite (sem
+    // do passo foi devolvida antes da validação (#498, AD-164) e não é ocupada de novo: a conta está fechada, e a sessão de correção
+    // não é aberta. O desfecho é o de um limite (sem
     // continuidade, falha comum com o texto do limite), sem outra leitura do reset, e a worktree com o trabalho fica.
     [PostgreSqlFact]
     public async Task LimiteRecebidoDuranteAValidacaoNaoAbreASessaoDeCorrecao()
@@ -204,6 +205,203 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Single(a.Drivers.Created);
         Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM orquestracao.checkpoints_de_continuidade"));
         Assert.Single(contas.Situacao(), c => c is { Conta: Dante.Domain.Agentes.AgentKind.Codex, SaturadaAte: not null });
+    }
+
+    // #498 (AD-164): a vaga da conta fica ocupada só enquanto há sessão. Com uma vaga Codex, outro passo da mesma conta a ocupa durante
+    // a validação no host do implementador, e o revisor (também Codex) a recebe depois.
+    [PostgreSqlFact]
+    public async Task DuranteAValidacaoOutroPassoDaMesmaContaOcupaAVaga()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco);
+        var contas = new ControleDeContas(new Dictionary<Dante.Domain.Agentes.AgentKind, OpcoesDaConta>
+        {
+            [Dante.Domain.Agentes.AgentKind.Claude] = new(), [Dante.Domain.Agentes.AgentKind.Codex] = new()
+        }, new CotasFalsas());
+        a.Contas = contas;
+        var durante = new ConcurrentQueue<(int Ativas, bool Ocupou)>();
+        var validacao = new ValidacaoFalsa(_ => null);
+        validacao.AoValidar = () =>
+        {
+            var ativas = contas.Situacao().Single(c => c.Conta == Dante.Domain.Agentes.AgentKind.Codex).SessoesAtivas;
+            var outro = OcuparDeOutroPasso(contas, Dante.Domain.Agentes.AgentKind.Codex);
+            outro?.Dispose();
+            durante.Enqueue((ativas, outro is not null));
+        };
+        a.Validacao = validacao;
+        await a.IniciarAsync();
+        await a.GrupoAtivoAsync(rodadas: 0);
+        await a.Send("/grupo eng @first crie o arquivo", 10);
+        var implementador = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        File.WriteAllText(Path.Combine(implementador.StartOptions!.WorkingDirectory, "a.txt"), "certo\n");
+        Concluir(implementador, "Pronto.");
+
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão da rodada 0"), implementador);
+        Assert.Equal([(0, true)], durante);
+        Assert.Contains("ambiente isolado: aprovado", revisor.Calls.Single(c => c.StartsWith("turn:")));
+    }
+
+    // #498 (AD-164): reprovada a validação, a sessão de correção espera a vaga que outro passo tomou durante a validação. O trabalho não
+    // volta à fila nem conta tentativa, o dono sabe o motivo, e a correção abre quando a vaga volta: na mesma worktree, com a falha e o
+    // pedido original, e a validação seguinte é a segunda tentativa do mesmo passo.
+    [PostgreSqlFact]
+    public async Task ValidacaoReprovadaEsperaVagaParaACorrecaoNaMesmaWorktree()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco);
+        var contas = new ControleDeContas(new Dictionary<Dante.Domain.Agentes.AgentKind, OpcoesDaConta>
+        {
+            [Dante.Domain.Agentes.AgentKind.Claude] = new(), [Dante.Domain.Agentes.AgentKind.Codex] = new()
+        }, new CotasFalsas());
+        a.Contas = contas;
+        IDisposable? outroPasso = null;
+        var validacao = new ValidacaoFalsa(conteudo => conteudo.Contains("certo") ? null : "error CS1002: ; esperado");
+        validacao.AoValidar = () =>
+        {
+            if (validacao.Hashes.Count == 1) outroPasso = OcuparDeOutroPasso(contas, Dante.Domain.Agentes.AgentKind.Codex);
+        };
+        a.Validacao = validacao;
+        await a.IniciarAsync();
+        await a.GrupoAtivoAsync(rodadas: 0);
+        var codigo = Regex.Match(await a.Send("/grupo eng @first crie o arquivo", 10), @"E\d+").Value;
+        var primeiro = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        var arquivo = Path.Combine(primeiro.StartOptions!.WorkingDirectory, "a.txt");
+        File.WriteAllText(arquivo, "errado\n");
+        // O trabalho do passo: a geração e as tentativas não mudam enquanto a correção espera.
+        var doPasso = $"FROM orquestracao.trabalhos_da_fila WHERE estado = {(int)EstadoDoTrabalho.Reivindicado}";
+        var tentativas = await Escalar(banco, $"SELECT tentativas::bigint {doPasso}");
+        var geracao = await Escalar(banco, $"SELECT geracao::bigint {doPasso}");
+        Concluir(primeiro, "Pronto.");
+
+        var aviso = await a.MensagemAsync(m => m.Contains(codigo) && m.Contains("espera vaga"));
+        Assert.Contains("as 1 vaga(s) da conta Codex estão ocupadas", aviso);
+        Assert.NotNull(outroPasso);
+        Assert.True(primeiro.Disposed);
+        Assert.Single(a.Drivers.Created);
+        // O passo segue com o mesmo trabalho reivindicado, sem devolução à fila nem tentativa a mais.
+        await Task.Delay(500);
+        Assert.Single(a.Drivers.Created);
+        Assert.Equal(1L, await Escalar(banco, $"SELECT count(*) {doPasso}"));
+        Assert.Equal((tentativas, geracao), (await Escalar(banco, $"SELECT tentativas::bigint {doPasso}"),
+            await Escalar(banco, $"SELECT geracao::bigint {doPasso}")));
+
+        outroPasso!.Dispose();
+        var segundo = await a.DriverAsync(c => c.StartsWith("turn:O build e os testes"), primeiro);
+        Assert.Equal(primeiro.StartOptions.WorkingDirectory, segundo.StartOptions!.WorkingDirectory);
+        var prompt = segundo.Calls.Single(c => c.StartsWith("turn:"));
+        Assert.Contains("na etapa compilar", prompt);
+        Assert.Contains("crie o arquivo", prompt);
+        Assert.Equal("errado\n", File.ReadAllText(arquivo));
+        File.WriteAllText(arquivo, "certo\n");
+        Concluir(segundo, "Corrigido.");
+
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão da rodada 0"), segundo);
+        Assert.Contains("ambiente isolado: aprovado", revisor.Calls.Single(c => c.StartsWith("turn:")));
+        var registrada = await a.RoteirosAsync(async r =>
+        {
+            var roteiro = (await r.ObterDoProprietarioAsync(new("telegram", 123), codigo))!;
+            return await r.ObterValidacaoAsync(roteiro.IdExecucao, validacao.Hashes.Last());
+        });
+        Assert.Equal((SituacaoDaValidacao.Aprovada, 2), (registrada!.Situacao, registrada.Tentativa));
+    }
+
+    // #498 (AD-164): a correção pedida pela validação encontra a conta na cota. A recusa devolve a vaga que a própria admissão contou, e
+    // essa devolução não acorda a espera: a cota é lida uma vez e só de novo no prazo da recusa, sem repetição contínua.
+    [PostgreSqlFact]
+    public async Task CorrecaoRecusadaPelaCotaEsperaOPrazoSemReleituraContinua()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco);
+        var cotas = new CotasFalsas();
+        var contas = new ControleDeContas(new Dictionary<Dante.Domain.Agentes.AgentKind, OpcoesDaConta>
+        {
+            [Dante.Domain.Agentes.AgentKind.Claude] = new(), [Dante.Domain.Agentes.AgentKind.Codex] = new()
+        }, cotas);
+        a.Contas = contas;
+        var validacao = new ValidacaoFalsa(_ => "error CS1002: ; esperado");
+        validacao.AoValidar = () => cotas.Definir(Dante.Domain.Agentes.AgentKind.Codex, 99m);
+        a.Validacao = validacao;
+        await a.IniciarAsync();
+        await a.GrupoAtivoAsync(rodadas: 0);
+        var codigo = Regex.Match(await a.Send("/grupo eng @first crie o arquivo", 10), @"E\d+").Value;
+        var primeiro = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        // Sem alteração na worktree o host não valida e não há correção a esperar.
+        File.WriteAllText(Path.Combine(primeiro.StartOptions!.WorkingDirectory, "a.txt"), "errado\n");
+        var antes = cotas.Leituras;
+        Concluir(primeiro, "Pronto.");
+
+        var aviso = await a.MensagemAsync(m => m.Contains(codigo) && m.Contains("espera vaga"));
+        Assert.Contains("conta Codex", aviso);
+        Assert.Equal(1, cotas.Leituras - antes);
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        Assert.Equal(1, cotas.Leituras - antes);
+        Assert.Single(a.Drivers.Created);
+        Assert.Single(validacao.Hashes);
+        Assert.All(contas.Situacao(), c => Assert.Equal(0, c.SessoesAtivas));
+    }
+
+    // #498 (AD-164): também o revisor (Codex) devolve a vaga ao fim da sessão, antes de gravar o desfecho. Com a gravação presa pela trava
+    // da linha do trabalho, outra sessão Codex já ocupa a única vaga; o passo só conclui depois, com o gate aberto.
+    [PostgreSqlFact]
+    public async Task RevisorDevolveAVagaAntesDeGravarODesfecho()
+    {
+        await using var banco = await FilaAsync();
+        await using var a = await Ambiente.CriarAsync(banco);
+        var contas = new ControleDeContas(new Dictionary<Dante.Domain.Agentes.AgentKind, OpcoesDaConta>
+        {
+            [Dante.Domain.Agentes.AgentKind.Claude] = new(), [Dante.Domain.Agentes.AgentKind.Codex] = new()
+        }, new CotasFalsas());
+        a.Contas = contas;
+        a.Validacao = new ValidacaoFalsa(_ => null);
+        await a.IniciarAsync();
+        await a.GrupoAtivoAsync(rodadas: 0);
+        await a.Send("/grupo eng @first crie o arquivo", 10);
+        var implementador = await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        File.WriteAllText(Path.Combine(implementador.StartOptions!.WorkingDirectory, "a.txt"), "certo\n");
+        Concluir(implementador, "Pronto.");
+        var revisor = await a.DriverAsync(c => c.StartsWith("turn:Revisão da rodada 0"), implementador);
+        Assert.Null(OcuparDeOutroPasso(contas, Dante.Domain.Agentes.AgentKind.Codex));
+        await EntregarAsync(revisor, "aprovado", "pronto", []);
+
+        var doPasso = $"FROM orquestracao.trabalhos_da_fila WHERE estado = {(int)EstadoDoTrabalho.Reivindicado}";
+        await using var conexao = new Npgsql.NpgsqlConnection(banco.ConnectionString);
+        await conexao.OpenAsync();
+        var trava = await conexao.BeginTransactionAsync();
+        await using (var comando = new Npgsql.NpgsqlCommand($"SELECT 1 {doPasso} FOR UPDATE", conexao, trava))
+            Assert.Equal(1, Convert.ToInt32(await comando.ExecuteScalarAsync()));
+        Concluir(revisor, "Aprovado.");
+
+        IDisposable? outra = null;
+        var limite = DateTime.UtcNow.AddSeconds(20);
+        while ((outra = OcuparDeOutroPasso(contas, Dante.Domain.Agentes.AgentKind.Codex)) is null)
+        {
+            Assert.True(DateTime.UtcNow < limite, "a vaga do revisor não voltou antes da gravação do desfecho");
+            await Task.Delay(50);
+        }
+        Assert.True(revisor.Disposed);
+        // O desfecho ainda não foi gravado: o trabalho do passo segue reivindicado.
+        Assert.Equal(1L, await Escalar(banco, $"SELECT count(*) {doPasso}"));
+        outra.Dispose();
+
+        await trava.RollbackAsync();
+        await trava.DisposeAsync();
+        Assert.Contains("aguarda sua decisão", await a.MensagemAsync(m => m.Contains("aguarda sua decisão")));
+    }
+
+    // Outro passo da mesma conta, fora do fluxo do executor (sem a vaga reservada nem o projeto dele); nulo quando a conta recusa.
+    private static IDisposable? OcuparDeOutroPasso(ControleDeContas contas, Dante.Domain.Agentes.AgentKind conta)
+    {
+        Task<IDisposable> ocupacao;
+        using (ExecutionContext.SuppressFlow())
+            ocupacao = Task.Run(() => contas.OcuparAsync(conta, escrita: true, conferirCota: false, CancellationToken.None));
+        try
+        {
+            return ocupacao.GetAwaiter().GetResult();
+        }
+        catch (ContaIndisponivelException)
+        {
+            return null;
+        }
     }
 
     // Leituras com folga até Prender; depois, presas até o descarte.
