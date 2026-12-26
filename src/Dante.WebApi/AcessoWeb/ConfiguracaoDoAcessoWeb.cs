@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using Dante.Infrastructure.AcessoWeb;
 using Dante.WebApi.CliRemota;
+using Dante.WebApi.ConsultasWeb;
 using Dante.WebApi.EventosWeb;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -21,6 +22,8 @@ namespace Dante.WebApi.AcessoWeb;
 //   DELETE sessoes/{id}     revoga uma sessão
 //   GET    eventos          eventos em tempo real do dono em text/event-stream, com retomada por Last-Event-ID (#418,
 //                            AD-138; TransmissaoDeEventosWeb)
+//   GET    projetos, equipes, agentes, demandas, execucoes (cada um também por chave) e aprovacoes: consultas do dono, sem
+//                            texto livre do ledger e paginadas por cursor (#515, AD-137; ConsultasDaWeb)
 // Ordem de cada requisição a esses endpoints, num ramo próprio escolhido pelo endpoint que o roteamento selecionou:
 // 1. limite por origem antes de autenticar (o LimiteDeTentativasDaCliRemota da AD-88, numa instância própria): esgotado,
 //    429 sem ler cookie, corpo, arquivo nem log por tentativa. Só uma sessão ou um código aceito devolve a tentativa;
@@ -97,6 +100,7 @@ public static class ConfiguracaoDoAcessoWeb
             .WithName("RevogacaoDeSessao").WithSummary("Revoga uma sessão do dono.");
         grupo.MapGet(TransmissaoDeEventosWeb.Caminho, Eventos).WithMetadata(EndpointDoAcessoWeb.ComSessao)
             .WithName("EventosDoDono").WithSummary("Eventos em tempo real do dono (SSE), com retomada por Last-Event-ID.");
+        ConsultasDaWeb.Mapear(grupo, EndpointDoAcessoWeb.ComSessao);
         return app;
     }
 
