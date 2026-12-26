@@ -478,8 +478,8 @@ public sealed class OperacoesMcpDoBrain(IServiceScopeFactory scopes, RegistroDeO
         mensagem + (vinculos.Any(v => v.Estado == EstadoDoVinculo.Aplicado) ? " Relação ResolvidoPor registrada com o outro candidato já consolidado." :
             vinculos.Any(v => v.Estado == EstadoDoVinculo.Pendente) ? " O vínculo ResolvidoPor aguarda autorização para registrar o outro candidato; isso não confirma o conteúdo." :
             vinculos.Any(v => v.Estado == EstadoDoVinculo.Cancelado) ? " O vínculo ResolvidoPor foi cancelado; nenhuma relação foi criada." : "");
-    private static bool Permitida(Sensibilidade s) => s is Sensibilidade.Publico or Sensibilidade.Pessoal or Sensibilidade.Trabalho;
-    private static object Resumir(CandidatoDeConhecimentoDto c) => new { c.Id, c.Titulo, c.Conteudo, c.Tags, tipo = c.Tipo.ToString(), natureza = c.Natureza.ToString(), estado = c.Estado.ToString(), c.Revisao, c.IdConhecimento,
+    internal static bool Permitida(Sensibilidade s) => s is Sensibilidade.Publico or Sensibilidade.Pessoal or Sensibilidade.Trabalho;
+    internal static object Resumir(CandidatoDeConhecimentoDto c) => new { c.Id, c.Titulo, c.Conteudo, c.Tags, tipo = c.Tipo.ToString(), natureza = c.Natureza.ToString(), estado = c.Estado.ToString(), c.Revisao, c.IdConhecimento,
         orientacaoDeConfirmacao = c.Natureza == NaturezaDoConteudo.ConclusaoDoAgente ? ContratoDoBrainParaAgentes.RegraDaConfirmacao : null };
     // S00000N recomeça a cada processo do Worker; a instância torna a sessão única na proveniência (#249).
     internal static string Origem(string agente, string instancia, string sessao) => $"MCP/agente:{agente};sessao:{instancia}:{sessao}";
@@ -500,7 +500,7 @@ public sealed class OperacoesMcpDoBrain(IServiceScopeFactory scopes, RegistroDeO
             fonte.From?.IsBot == true ? AutoriaDaFonte.Agente : AutoriaDaFonte.Desconhecida;
         return prova with { Origem = $"{prova.Origem};autoria-da-fonte:{autoria}" };
     }
-    private static CapturaDeConhecimentoDto Captura(JsonElement a, AcessoAoBrain acesso, ProvenienciaDto prova)
+    internal static CapturaDeConhecimentoDto Captura(JsonElement a, AcessoAoBrain acesso, ProvenienciaDto prova)
     {
         var conteudo = Texto(a, "conteudo", 10_000);
         var sensibilidade = OpcionalEnum<Sensibilidade>(a, "sensibilidade") ?? Sensibilidade.Pessoal;
@@ -526,12 +526,12 @@ public sealed class OperacoesMcpDoBrain(IServiceScopeFactory scopes, RegistroDeO
         return new(titulo, conteudo, tags, sensibilidade, justificativa, proveniencia);
     }
     // Mesma detecção da Application, antecipada para devolver detalhe útil sem expor a mensagem interna.
-    private static void GarantirSemCredencial(params string?[] textos)
+    internal static void GarantirSemCredencial(params string?[] textos)
     { if (textos.Any(ProtecaoDeSegredos.ContemSegredo)) throw ErroDoBrainMcp.Entrada(ErrosDoBrainMcp.DetalheCredencial); }
     // Parsing de argumentos: tipo JSON errado é entrada_invalida, nunca InvalidOperationException do JsonElement.
-    private static JsonElement Campo(JsonElement a, string campo, JsonValueKind tipo) =>
+    internal static JsonElement Campo(JsonElement a, string campo, JsonValueKind tipo) =>
         a.TryGetProperty(campo, out var valor) && valor.ValueKind == tipo ? valor : throw ErroDoBrainMcp.Entrada();
-    private static Guid Id(JsonElement a, string campo) => Guid.TryParse(Texto(a, campo, 40), out var id) && id != Guid.Empty ? id : throw ErroDoBrainMcp.Entrada();
+    internal static Guid Id(JsonElement a, string campo) => Guid.TryParse(Texto(a, campo, 40), out var id) && id != Guid.Empty ? id : throw ErroDoBrainMcp.Entrada();
     private static Guid[] IdsDecisoesConfirmadas(JsonElement a)
     {
         var lista = Campo(a, "ids_decisoes_confirmadas", JsonValueKind.Array);
@@ -539,9 +539,9 @@ public sealed class OperacoesMcpDoBrain(IServiceScopeFactory scopes, RegistroDeO
         return lista.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String && x.GetString() is { Length: > 0 and <= 40 } s &&
             Guid.TryParse(s, out var id) && id != Guid.Empty ? id : throw ErroDoBrainMcp.Entrada()).ToArray();
     }
-    private static int Inteiro(JsonElement a, string campo) => Campo(a, campo, JsonValueKind.Number).TryGetInt32(out var n) && n >= 0 ? n : throw ErroDoBrainMcp.Entrada();
-    private static int Limite(JsonElement a) => a.TryGetProperty("limite", out _) ? Inteiro(a, "limite") is > 0 and <= ServidorMcpDoBrain.LimiteMaximo ? Inteiro(a, "limite") : throw ErroDoBrainMcp.Entrada() : ServidorMcpDoBrain.LimitePadrao;
-    private static int Deslocamento(JsonElement a) => a.TryGetProperty("deslocamento", out _) ? Inteiro(a, "deslocamento") is <= ServidorMcpDoBrain.DeslocamentoMaximo ? Inteiro(a, "deslocamento") : throw ErroDoBrainMcp.Entrada() : 0;
+    internal static int Inteiro(JsonElement a, string campo) => Campo(a, campo, JsonValueKind.Number).TryGetInt32(out var n) && n >= 0 ? n : throw ErroDoBrainMcp.Entrada();
+    internal static int Limite(JsonElement a) => a.TryGetProperty("limite", out _) ? Inteiro(a, "limite") is > 0 and <= ServidorMcpDoBrain.LimiteMaximo ? Inteiro(a, "limite") : throw ErroDoBrainMcp.Entrada() : ServidorMcpDoBrain.LimitePadrao;
+    internal static int Deslocamento(JsonElement a) => a.TryGetProperty("deslocamento", out _) ? Inteiro(a, "deslocamento") is <= ServidorMcpDoBrain.DeslocamentoMaximo ? Inteiro(a, "deslocamento") : throw ErroDoBrainMcp.Entrada() : 0;
     // Ausente → null; presente → string de até maximo caracteres, vazia permitida (só espaços vira vazia).
     private static string? TextoOpcional(JsonElement a, string campo, int maximo)
     {
@@ -576,15 +576,15 @@ public sealed class OperacoesMcpDoBrain(IServiceScopeFactory scopes, RegistroDeO
         return dto with { Proveniencia = dto.Proveniencia with { Origem = origem, ReferenciaDaFonte = fundamento.ReferenciaDaFonte,
             RevisaoDaFonte = fundamento.HashDoDocumento, TrechoDaFonte = fundamento.TrechoDaFonte } };
     }
-    private static string Texto(JsonElement a, string campo, int maximo)
+    internal static string Texto(JsonElement a, string campo, int maximo)
     { var texto = Campo(a, campo, JsonValueKind.String).GetString(); return !string.IsNullOrWhiteSpace(texto) && texto.Length <= maximo ? texto : throw ErroDoBrainMcp.Entrada(); }
-    private static string[] Lista(JsonElement a, string campo)
+    internal static string[] Lista(JsonElement a, string campo)
     {
         if (!a.TryGetProperty(campo, out var lista)) return [];
         if (lista.ValueKind != JsonValueKind.Array || lista.GetArrayLength() > 50) throw ErroDoBrainMcp.Entrada();
         return lista.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String && x.GetString() is { Length: > 0 and <= 100 } s ? s : throw ErroDoBrainMcp.Entrada()).ToArray();
     }
-    private static T ObrigatorioEnum<T>(JsonElement a, string campo) where T : struct, Enum =>
+    internal static T ObrigatorioEnum<T>(JsonElement a, string campo) where T : struct, Enum =>
         Enum.TryParse<T>(Texto(a, campo, 80), true, out var valor) && Enum.IsDefined(valor) ? valor : throw ErroDoBrainMcp.Entrada();
-    private static T? OpcionalEnum<T>(JsonElement a, string campo) where T : struct, Enum => a.TryGetProperty(campo, out _) ? ObrigatorioEnum<T>(a, campo) : null;
+    internal static T? OpcionalEnum<T>(JsonElement a, string campo) where T : struct, Enum => a.TryGetProperty(campo, out _) ? ObrigatorioEnum<T>(a, campo) : null;
 }

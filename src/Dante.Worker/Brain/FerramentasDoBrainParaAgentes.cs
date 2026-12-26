@@ -11,7 +11,8 @@ namespace Dante.Worker.Brain;
 
 public sealed class FerramentasDoBrainParaAgentes(TelegramBrain brain, OperacoesMcpDoBrain operacoes,
     RegistroDeOperacoesBrain registro, ILogger<FerramentasDoBrainParaAgentes> logger,
-    (string Command, IReadOnlyList<string> Prefix)? comando = null) : IProvedorDeFerramentas, IDisposable
+    (string Command, IReadOnlyList<string> Prefix)? comando = null, OperacoesDaMemoriaDoProjeto? memoria = null)
+    : IProvedorDeFerramentas, IDisposable
 {
     private sealed class Canal(CancellationTokenSource cancelamento, NamedPipeServerStream pipe)
     {
@@ -25,6 +26,9 @@ public sealed class FerramentasDoBrainParaAgentes(TelegramBrain brain, Operacoes
         Task.FromResult<IReadOnlyList<AgentToolServer>>([]); // Sem conversa autenticada, falha fechado.
     public async Task<IReadOnlyList<AgentToolServer>> ForSessionAsync(string sessionId, SessionStartRequest request, CancellationToken ct = default)
     {
+        // Memória do projeto (#421): só sem conversa autenticada. Com conversa, o fluxo do Telegram segue como antes.
+        if (!disposed && request.BrainConversation is null && request.RegisteredAgent?.Memoria is not null)
+            return AbrirMemoria(sessionId, request);
         if (disposed || request.BrainConversation is not { } contexto || contexto.Usuario != request.OwnerUserId) return [];
         var mensagem = contexto.ParaMensagem();
         try
@@ -58,6 +62,92 @@ public sealed class FerramentasDoBrainParaAgentes(TelegramBrain brain, Operacoes
             logger.LogWarning("Ferramentas Brain indisponíveis ({ErrorType}).", ex.GetType().Name);
             return [];
         }
+    }
+    // A versão congelada precisa conceder o Brain e a mesma memória do escopo, e o escopo é do mesmo agente e versão. A sessão
+    // que não recebe ferramentas fora do sandbox (escrita e revisão confinadas) é filtrada depois, pelo Granted.
+    internal static bool RecebeMemoria(SessionStartRequest request) =>
+        request.RegisteredAgent is { Memoria: { } escopo } agente &&
+        escopo.Concessao != Dante.Domain.Agentes.EscopoDeMemoria.Nenhuma && agente.Configuracao.Memoria == escopo.Concessao &&
+        agente.Configuracao.PermiteFerramenta(Dante.Domain.Agentes.FerramentaDoDante.Brain) &&
+        agente.Handle == escopo.Origem.Agente && agente.Versao.Numero == escopo.Origem.VersaoDoAgente &&
+        escopo.Acesso is { PermitirConfidencial: false, PermitirSecreto: false, IdProjeto: not null };
+    private IReadOnlyList<AgentToolServer> AbrirMemoria(string sessionId, SessionStartRequest request)
+    {
+        if (memoria is null || !RecebeMemoria(request)) return [];
+        var escopo = request.RegisteredAgent!.Memoria!;
+        try
+        {
+            var nome = "dante-brain-" + Guid.NewGuid().ToString("N");
+            var pipe = new NamedPipeServerStream(nome, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 4096, 4096);
+            var canal = new Canal(new CancellationTokenSource(), pipe);
+            if (!canais.TryAdd(sessionId, canal)) { pipe.Dispose(); canal.Cancelamento.Dispose(); return []; }
+            canal.Execucao = AtenderMemoriaAsync(canal, sessionId, escopo);
+            var executavel = Environment.ProcessPath ?? throw new InvalidOperationException();
+            string[] prefixo = Path.GetFileNameWithoutExtension(executavel).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
+                ? [Assembly.GetEntryAssembly()!.Location] : [];
+            if (comando is { } customizado) { executavel = customizado.Command; prefixo = customizado.Prefix.ToArray(); }
+            string[] argumentos = [ServidorMcpDoBrain.Argumento, "--pipe", nome, ServidorMcpDoBrain.ArgumentoDaMemoria,
+                ServidorMcpDoBrain.ArgumentoDe(escopo.Concessao)];
+            var concedidas = ServidorMcpDoBrain.FerramentasDaMemoria(escopo.Concessao);
+            var leitura = concedidas.Where(ServidorMcpDoBrain.FerramentasDeLeitura.Contains).ToArray();
+            // Demandas rodam em plan, sem pessoa para aprovar: com LeituraECaptura, criar e corrigir candidato pendente são as
+            // únicas escritas pré-autorizadas (mundo fechado: o Worker confere de novo escopo, concessão e natureza). Com
+            // Leitura não há nenhuma, e qualquer outra escrita continua recusada pelo modo da sessão.
+            var preAutorizadas = concedidas.Except(leitura).ToArray();
+            return [new(ServidorMcpDoBrain.Nome, executavel, [.. prefixo, .. argumentos], new Dictionary<string, string>(), leitura,
+                preAutorizadas.Length > 0 ? preAutorizadas : null)
+            {
+                Confinado = ServidorConfinadoDoWorker.Para(comando, argumentos, [nome])
+            }];
+        }
+        catch (Exception ex)
+        {
+            EndSession(sessionId);
+            logger.LogWarning("Memória do projeto indisponível ({ErrorType}).", ex.GetType().Name);
+            return [];
+        }
+    }
+    private async Task AtenderMemoriaAsync(Canal canal, string sessao, Dante.Application.SegurancaDoBrain.MemoriaDaSessaoDto escopo)
+    {
+        var ct = canal.Cancelamento.Token;
+        try
+        {
+            using var conectar = CancellationTokenSource.CreateLinkedTokenSource(ct); conectar.CancelAfter(TimeSpan.FromMinutes(2));
+            await canal.Pipe.WaitForConnectionAsync(conectar.Token);
+            using var leitor = new StreamReader(canal.Pipe, Encoding.UTF8, false, 4096, true);
+            using var escritor = new StreamWriter(canal.Pipe, new UTF8Encoding(false), 4096, true) { AutoFlush = true };
+            var chamadas = 0;
+            while (await ServidorMcpDoBrain.LerOuDescartarLinhaAsync(leitor, ServidorMcpDoBrain.MaximoEntrada, ct) is { } lida)
+            {
+                JsonObject resposta; var encerrar = lida.Abortada;
+                try
+                {
+                    if (++chamadas > 1000) throw new ErroDoBrainMcp(CategoriaDeErroMcp.Indisponivel, ErrosDoBrainMcp.DetalheLimiteDeChamadas);
+                    using var prazo = CancellationTokenSource.CreateLinkedTokenSource(ct); prazo.CancelAfter(TimeSpan.FromSeconds(30));
+                    if (lida.Excedida) throw ErroDoBrainMcp.Entrada(lida.Abortada ? ErrosDoBrainMcp.DetalheEntradaAbortada : ErrosDoBrainMcp.DetalheEntradaGrande);
+                    using var documento = JsonDocument.Parse(lida.Texto!); var pedido = documento.RootElement;
+                    var nome = pedido.GetProperty("nome").GetString()!; var argumentos = pedido.GetProperty("argumentos");
+                    var resultado = await memoria!.ExecutarAsync(escopo, brain.Instancia, sessao, nome, argumentos, prazo.Token);
+                    var texto = JsonSerializer.Serialize(resultado);
+                    resposta = texto.Length > 45_000 ? ErrosDoBrainMcp.Resultado(CategoriaDeErroMcp.EntradaInvalida, ErrosDoBrainMcp.DetalheRespostaGrande)
+                        : ServidorMcpDoBrain.Resultado(resultado);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    resposta = ErrosDoBrainMcp.Resultado(ex);
+                    encerrar |= ErrosDoBrainMcp.Classificar(ex) == CategoriaDeErroMcp.EscopoMudou;
+                    if (!encerrar && ErrosDoBrainMcp.Classificar(ex) == CategoriaDeErroMcp.Indisponivel)
+                        logger.LogWarning("Operação da memória do projeto indisponível ({ErrorType}).", ex.GetType().Name);
+                }
+                var json = resposta.ToJsonString();
+                if (json.Length > ServidorMcpDoBrain.MaximoResposta - 1000) json = ErrosDoBrainMcp.Resultado(CategoriaDeErroMcp.EntradaInvalida, ErrosDoBrainMcp.DetalheRespostaGrande).ToJsonString();
+                await escritor.WriteLineAsync(json.AsMemory(), ct);
+                if (encerrar) return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or ArgumentException) { }
+        finally { EndSession(sessao); }
     }
     private async Task AtenderAsync(Canal canal, string sessao, string agente, TelegramMessage inicial, TelegramBrain.EscopoBrainDaSessao escopo, int geracao)
     {

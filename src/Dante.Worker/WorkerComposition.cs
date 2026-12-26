@@ -76,6 +76,8 @@ internal static class WorkerComposition
         services.AddSingleton<IAgentSessionEventSink>(provider => new MetricasDeSessaoDoBrain(
             provider.GetRequiredService<TelegramShowcase>(), provider.GetRequiredService<TelegramBrain>()));
         services.AddSingleton<OperacoesMcpDoBrain>();
+        // Memória do projeto (#421, AD-123): o dante_brain das sessões do orquestrador sem mensagem do Telegram.
+        services.AddSingleton<OperacoesDaMemoriaDoProjeto>();
         services.AddSingleton<IProvedorDeFerramentas, FerramentasDePlanilhaParaAgentes>();
         services.AddSingleton<IProvedorDeFerramentas, FerramentasDoBrainParaAgentes>();
         // dante_coordenacao (#308): só a sessão de revisão confinada de um roteiro o recebe.

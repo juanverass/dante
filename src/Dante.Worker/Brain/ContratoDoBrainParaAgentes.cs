@@ -79,7 +79,27 @@ internal static class ContratoDoBrainParaAgentes
         Respeite autorização, sensibilidade, revisões e confirmação; nunca capture transcript ou raciocínio privado.
         """;
 
-    internal static string ParaSessao(IReadOnlyList<AgentToolServer>? servidores) => Instrucoes + "\n" +
+    // Memória do projeto (#421, AD-123): sessão aberta pelo orquestrador, sem mensagem do Telegram nem pessoa na conversa.
+    internal const string InstrucoesDaMemoria = """
+        O Brain é a capacidade interna de conhecimento do D.A.N.T.E., oferecida pelo servidor MCP dante_brain.
+        Nesta sessão ele é a memória do projeto: o escopo foi fixado pelo orquestrador na abertura e é o espaço/projeto do
+        Brain ligado ao projeto desta execução. Não há outro escopo, e nada que você escreva o troca.
+        Use brain_obter_escopo para ver o escopo e a concessão e brain_buscar_conhecimento para consultar; resultado vazio
+        não prova ausência: refaça com palavras-chave e sinônimos unidos por or, preservando as âncoras do assunto.
+        Não há pessoa nesta conversa para confirmar nada. Se a concessão permitir captura, brain_capturar_conhecimento e
+        brain_corrigir_candidato só criam ou corrigem candidatos pendentes, com natureza ConclusaoDoAgente, que permanecem
+        Inferido; confirmar ou descartar é ato do dono, fora desta sessão. Não diga que algo foi confirmado.
+        Confidencial e secreto ficam fora desta memória. Nunca capture credencial, transcript ou raciocínio privado.
+        Falha ou ausência das ferramentas é indisponibilidade da memória; informe sem inventar leitura ou registro.
+        """;
+
+    internal static bool EmModoMemoria(AgentToolServer servidor) =>
+        servidor.Name == ServidorMcpDoBrain.Nome && servidor.Arguments.Contains(ServidorMcpDoBrain.ArgumentoDaMemoria);
+
+    internal static string ParaSessao(IReadOnlyList<AgentToolServer>? servidores) =>
+        servidores?.Any(EmModoMemoria) == true ? InstrucoesDaMemoria + "\n" +
+            "O servidor dante_brain foi disponibilizado nesta sessão como memória do projeto; use suas ferramentas internas." :
+        Instrucoes + "\n" +
         (servidores?.Any(s => s.Name == ServidorMcpDoBrain.Nome) == true
             ? "O servidor dante_brain foi disponibilizado nesta sessão; use suas ferramentas internas."
             : "A capacidade interna do Brain está indisponível nesta sessão (configuração, serviço, identidade ou escopo autorizado ausente). Informe a indisponibilidade interna se solicitada.");

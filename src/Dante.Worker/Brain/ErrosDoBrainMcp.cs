@@ -40,6 +40,8 @@ public static class ErrosDoBrainMcp
     public const string DetalheEntradaGrande = "Pedido excede o limite de 32 mil caracteres; reduza os argumentos.";
     public const string DetalheEntradaAbortada = "Pedido excede o limite e não terminou dentro do descarte permitido; canal encerrado. Inicie nova sessão.";
     public const string DetalheRespostaGrande = "Resposta excede o limite; reduza a página ou use consulta mais específica.";
+    public const string DetalheSemMensagemDoUsuario = "Sessão sem mensagem do usuário: registre somente natureza ConclusaoDoAgente.";
+    public const string DetalheFundamentoNaMemoria = "fundamento não é aceito na memória do projeto; capture sem fundamento.";
     public const string DetalheLimiteDeChamadas = "Limite de chamadas da sessão atingido; inicie nova sessão.";
 
     public static string Codigo(CategoriaDeErroMcp categoria) => categoria switch

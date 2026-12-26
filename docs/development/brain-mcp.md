@@ -54,6 +54,25 @@ Trocar espaço/projeto invalida as operações do canal anterior: inicie nova se
 receber ferramentas do novo escopo. Enviar a sessão por outra conversa/tópico também
 recusa o canal anterior. Reinício do Worker não restaura capacidades.
 
+### Memória do projeto, sem mensagem do Telegram (#421, AD-123)
+
+A sessão que o orquestrador abre para uma demanda recebe o `dante_brain` como memória do projeto quando a versão do
+agente concede memória (`Leitura` ou `LeituraECaptura`) e o projeto operacional aponta para um espaço **e** um projeto
+do Brain. O escopo é fixado na abertura: dono da raiz (identidade do Telegram dele), aquele espaço/projeto, sem
+confidencial nem secreto. Trocar o vínculo do projeto vale para as sessões novas. O processo recebe
+`--memoria leitura|captura` e só lista e encaminha as ferramentas da concessão; o Worker confere de novo:
+
+- `leitura`: `brain_obter_escopo`, `brain_buscar_conhecimento`, `brain_listar_candidatos`;
+- `captura`: também `brain_capturar_conhecimento` e `brain_corrigir_candidato`, só candidato pendente, natureza
+  `ConclusaoDoAgente`, sem `fundamento`, com agente, equipe e demanda na proveniência.
+
+Demandas rodam em plan: com `captura`, criar e corrigir candidato são pré-autorizadas no servidor da memória (Claude e Codex);
+com `leitura` nenhuma escrita é. A memória resolvida que não chega à sessão recusa antes de iniciar o driver. A captura informa o
+desfecho real: candidato criado, origem acrescentada ao pendente equivalente ou equivalente já encerrado (nenhum pendente criado).
+Confirmar, descartar e as demais alterações continuam atos do dono pelo Telegram. Sem vínculo não há memória;
+vínculo que não se sustenta (outro dono, arquivado, sem identidade, Brain sem banco) recusa a tentativa antes de
+qualquer processo.
+
 ## Ferramentas
 
 | Ferramenta | Comportamento |
