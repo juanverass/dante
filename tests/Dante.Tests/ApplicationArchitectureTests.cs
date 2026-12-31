@@ -62,8 +62,9 @@ public sealed class ApplicationArchitectureTests
         // + 3 das rotinas no módulo automacao (AD-118, #409: rotinas, versões e ativações)
         // + 3 das skills no módulo catalogo (AD-115, #408: skills, versões e ativações)
         // + 3 das demandas (AD-103, #399: projetos operacionais, demandas e dependências)
-        // + marcos da esteira (AD-153, #478).
-        Assert.Equal(43, repositories.Length);
+        // + marcos da esteira (AD-153, #478)
+        // + 2 das conversas no módulo conversas (AD-122, #415: conversas e mensagens).
+        Assert.Equal(45, repositories.Length);
         Assert.All(repositories, adapter =>
         {
             var porta = Assert.Single(adapter.GetInterfaces(), i => i.Name == "I" + adapter.Name);

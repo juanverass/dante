@@ -39,7 +39,7 @@ public sealed class ModulosDePersistenciaTests
     private static readonly Dictionary<string, string[]> TabelasDeNegocio = new()
     {
         ["automacao"] = ["ativacoes_de_rotina", "rotinas", "versoes_de_rotina"],
-        ["conversas"] = [],
+        ["conversas"] = ["conversas", "mensagens_das_conversas"],
         ["catalogo"] = ["ativacoes_de_skill", "skills", "versoes_de_skill"],
         ["comunicacao"] = []
     };
@@ -262,6 +262,22 @@ public sealed class ModulosDePersistenciaTests
         // Cada unidade de trabalho é a do próprio módulo, sobre o contexto do próprio módulo.
         Assert.NotSame(escopo.ServiceProvider.GetRequiredService<Dante.Application.Automacao.IUnitOfWorkDaAutomacao>(),
             escopo.ServiceProvider.GetRequiredService<Dante.Application.Conversas.IUnitOfWorkDaConversas>());
+    }
+
+    // Conversa individual persistente (#415, AD-122): caso de uso, portas e runtime compostos só com banco e orquestração,
+    // sem conectar; nenhum serviço hospedado do módulo.
+    [Fact]
+    public void ComBancoEOrquestracaoAsConversasPersistentesSaoCompostasSemServicoHospedado()
+    {
+        var configuracao = Configuracao(BancoFicticio, "true");
+        var services = new ServiceCollection().AddLogging().AddApplication().AddInfrastructure(configuracao).AddWorker(configuracao);
+        using var provider = services.BuildServiceProvider(validateScopes: true);
+        using (var escopo = provider.CreateScope())
+            Assert.IsType<Dante.Application.Conversas.ConversasAppService>(
+                escopo.ServiceProvider.GetRequiredService<Dante.Application.Conversas.IConversasAppService>());
+        Assert.Single(services, s => s.ServiceType == typeof(Dante.Worker.Conversas.ConversasAoVivo));
+        Assert.DoesNotContain(services, s => s.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService) &&
+            TiposDo(s).Any(tipo => tipo.Namespace == "Dante.Worker.Conversas"));
     }
 
     private static bool DeModulo(Type tipo) => ModulosDePersistencia.Todos.Any(modulo =>
