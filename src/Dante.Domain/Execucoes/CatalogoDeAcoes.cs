@@ -106,6 +106,9 @@ public static class CatalogoDeAcoes
         "Plano do coordenador, validado antes do gate.");
     public static readonly DefinicaoDeAcao EntregarSintese = Coordenacao("entregar_sintese", ClasseDeRisco.EscritaInterna,
         "Síntese validada do coordenador.");
+    // Artefatos versionados (#425, AD-109): uma versão de texto da execução, no ledger e no diretório privado do host.
+    public static readonly DefinicaoDeAcao EntregarArtefato = Coordenacao("entregar_artefato", ClasseDeRisco.EscritaInterna,
+        "Versão de artefato de texto da execução, guardada pelo SHA-256.");
 
     // Ferramentas de leitura dos conectores externos (#420, AD-124), pelo dante_conectores. Os nomes são dinâmicos (os que a
     // versão concede e o host declara como leitura), então o catálogo tem uma ação só, de leitura e política Nunca, que vale
@@ -291,7 +294,8 @@ public static class CatalogoDeAcoes
 
     public static IReadOnlyList<DefinicaoDeAcao> Todas { get; } =
     [
-        EstadoDaExecucao, EntregarResultado, ConsultarAgente, ProporPlano, EntregarSintese, EntregarArtefatoDoRoteiro,
+        EstadoDaExecucao, EntregarResultado, ConsultarAgente, ProporPlano, EntregarSintese, EntregarArtefato,
+        EntregarArtefatoDoRoteiro,
         ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch,
         EnviarMensagem, ExecutarConector, EscreverPlanilha, LerConector
     ];

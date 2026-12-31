@@ -28,12 +28,6 @@ public sealed class ArtifactStore
     public const long MaxPhotoBytes = 10 * 1024 * 1024;
     private const UnixFileMode OwnerOnlyDirectory = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
     private const UnixFileMode OwnerOnlyFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-    private static readonly string[] SecretDirectories = [".git", ".ssh", ".aws", ".gnupg", ".docker", ".kube", ".azure",
-        ".config"];
-    private static readonly string[] SecretNames = [".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials",
-        "credentials.json"];
-    private static readonly string[] SecretPrefixes = [".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
-    private static readonly string[] SecretExtensions = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"];
     private long nextId;
 
     public ArtifactStore(string? root = null, string? generatedImagesRoot = null)
@@ -163,16 +157,8 @@ public sealed class ArtifactStore
         return directory;
     }
 
-    private static bool LooksLikeSecret(string relative)
-    {
-        var segments = relative.Split(System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar);
-        if (segments[..^1].Any(segment => SecretDirectories.Contains(segment, StringComparer.OrdinalIgnoreCase)))
-            return true;
-        var name = segments[^1];
-        return SecretNames.Contains(name, StringComparer.OrdinalIgnoreCase) ||
-            SecretPrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) ||
-            SecretExtensions.Any(extension => name.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
-    }
+    // The protected-path policy is shared with the versioned artifacts (#425, AD-109), so both sides refuse the same names.
+    private static bool LooksLikeSecret(string relative) => Dante.Application.Artefatos.CaminhosProtegidos.Parece(relative);
 
     // Only a short alphanumeric extension of the original name is kept for the copy.
     private static string SafeExtension(string name)

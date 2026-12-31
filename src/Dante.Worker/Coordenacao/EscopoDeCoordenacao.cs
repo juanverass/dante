@@ -13,6 +13,10 @@ public abstract class EscopoDeCoordenacao
     }
 
     public abstract PerfilDeCoordenacao Perfil { get; }
+
+    // Área da execução (#425, AD-109): as raízes de onde entregar_artefato aceita um arquivo por caminho (o diretório de
+    // trabalho da sessão e os repositórios vinculados). Vazia, só o texto é aceito.
+    public IReadOnlyList<string> AreaDaExecucao { get; init; } = [];
 }
 
 // Etapa de leitura de uma Tarefa que pode delegar: consultar_agente e estado_da_execucao.

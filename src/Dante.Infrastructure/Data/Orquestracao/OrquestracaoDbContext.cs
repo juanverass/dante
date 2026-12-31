@@ -24,11 +24,13 @@ public sealed class OrquestracaoDbContext(DbContextOptions<OrquestracaoDbContext
     private const string NamespaceDosMappingsDeGrupos = "Dante.Infrastructure.Modulos.Grupos";
     // Projetos operacionais e demandas (AD-103): idem.
     private const string NamespaceDosMappingsDeDemandas = "Dante.Infrastructure.Modulos.Demandas";
+    // Artefatos versionados das execuções (#425, AD-109): idem.
+    private const string NamespaceDosMappingsDeArtefatos = "Dante.Infrastructure.Modulos.Artefatos";
 
     // Os mappings do ledger vivem no mesmo assembly do Brain; cada contexto carrega só os seus.
     internal static bool PertenceAoLedger(Type tipo) =>
         tipo.Namespace is NamespaceDosMappings or NamespaceDosMappingsDeAgentes or NamespaceDosMappingsDeGrupos
-            or NamespaceDosMappingsDeDemandas;
+            or NamespaceDosMappingsDeDemandas or NamespaceDosMappingsDeArtefatos;
 
     // Eventos adicionados e ainda sem sequência, na ordem em que foram adicionados.
     private readonly List<EventoDeOrquestracao> eventosSemSequencia = [];
