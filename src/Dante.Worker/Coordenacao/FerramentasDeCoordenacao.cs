@@ -318,7 +318,8 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
         var roteiros = escopoDeServicos.ServiceProvider.GetRequiredService<IRoteirosAppService>();
         if (nome == ServidorMcpDeCoordenacao.EstadoDaExecucao)
         {
-            var estado = await roteiros.ObterEstadoDaRevisaoAsync(escopo, ct);
+            // Fora das etapas (#423): o estado é o que o orquestrador fixou no destino.
+            var estado = escopo.Destino?.Estado ?? await roteiros.ObterEstadoDaRevisaoAsync(escopo, ct);
             return ServidorMcpDeCoordenacao.Resultado(new
             {
                 execucao = estado.Codigo, grupo = estado.Grupo, rodada = estado.Rodada,
@@ -345,7 +346,9 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
             : [];
         var resumo = argumentos.GetProperty("resumo").ValueKind == JsonValueKind.String
             ? argumentos.GetProperty("resumo").GetString()! : throw new ArgumentException("resumo é um texto.");
-        var registro = await roteiros.RegistrarVereditoAsync(escopo, new VereditoInformadoDto(veredito, resumo, itens), sessao, ct);
+        var registro = escopo.Destino is { } destino
+            ? destino.Entregar(new VereditoInformadoDto(veredito, resumo, itens))
+            : await roteiros.RegistrarVereditoAsync(escopo, new VereditoInformadoDto(veredito, resumo, itens), sessao, ct);
         return ServidorMcpDeCoordenacao.Resultado(new
         {
             registrado = true, veredito = Nome(registro.Veredito), ja_registrado = registro.JaRegistrado,

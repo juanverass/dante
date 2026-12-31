@@ -21,6 +21,8 @@ public sealed record IssueDaEsteiraDto(int Issue, string? Execucao, EstadoDaExec
 {
     // O último sinal do CI da PR lido pelo host (#497, AD-163); só mostra, nunca muda o estado. Nulo sem leitura.
     public Dante.Application.Esteira.SinalDoCiDaPr? Ci { get; init; }
+    // A PR entregue ficou atrás da branch principal e a atualização dela espera o dono (#423, AD-134): o motivo, redigido.
+    public string? PendenciaDaPr { get; init; }
 }
 
 // Na autorização por projeto, Alias, Paralelismo e HashDaPolitica são nulos, e Grupos são as equipes.

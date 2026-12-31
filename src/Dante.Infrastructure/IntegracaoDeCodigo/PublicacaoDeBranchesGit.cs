@@ -50,14 +50,18 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
         ArgumentNullException.ThrowIfNull(repositorio);
         await using var area = await AbrirAsync(repositorio, cancellationToken);
         var commit = await BranchLocalAsync(area, branch, cancellationToken);
-        return await InspecionarAsync(area, commit, baseDoCommit, cancellationToken);
+        return await InspecionarAsync(area, commit, baseDoCommit, null, cancellationToken);
     }
 
     // Avanço direto (#416, AD-131): o head esperado é o último commit que o D.A.N.T.E. publicou na branch da PR. Ele tem de
     // existir aqui, descender da base e ser ancestral do commit da branch local; senão o histórico foi reescrito ou divergiu,
     // e nada avança. O intervalo base..commit passa pela mesma inspeção da publicação (linear, limites, contenção).
+    //
+    // merges (#423, AD-134): os commits de merge que o ledger da execução prova (a integração da branch principal), com os pais
+    // registrados. Só eles podem aparecer no histórico, e só na cadeia de primeiros pais; o resto continua linear.
     public async Task<InspecaoDeAtualizacaoDto> InspecionarAtualizacaoAsync(RepositorioDeCodigo repositorio, string branch,
-        string baseDoCommit, string headEsperado, CancellationToken cancellationToken = default)
+        string baseDoCommit, string headEsperado, IReadOnlyDictionary<string, MergeAutorizadoDto>? merges = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(repositorio);
         await using var area = await AbrirAsync(repositorio, cancellationToken);
@@ -65,7 +69,7 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
         InspecaoDeAtualizacaoDto Recusa(string motivo) => new(commit, baseDoCommit, headEsperado, 0, 0, motivo);
         if (!Sha1().IsMatch(headEsperado)) return Recusa("o head esperado não é um SHA-1 completo");
         if (commit == headEsperado) return Recusa("a branch local não tem commits além do head da PR");
-        var publicacao = await InspecionarAsync(area, commit, baseDoCommit, cancellationToken);
+        var publicacao = await InspecionarAsync(area, commit, baseDoCommit, merges, cancellationToken);
         if (publicacao.Violacao is { } violacao) return Recusa(violacao);
         if (await ConsultarAsync(area, cancellationToken, "cat-file", "-t", headEsperado) != "commit")
             return Recusa("o head da PR não existe no repositório local");
@@ -74,8 +78,9 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
         var (avanco, _, _) = await GitAsync(area, cancellationToken, "merge-base", "--is-ancestor", headEsperado, commit);
         if (avanco != 0)
             return Recusa("a branch local não avança a partir do head da PR (histórico reescrito ou divergente)");
-        if (!int.TryParse(await ConsultarAsync(area, cancellationToken, "rev-list", "--count", $"{headEsperado}..{commit}"),
-                NumberStyles.None, CultureInfo.InvariantCulture, out var novos) || novos < 1)
+        // Pelos primeiros pais: os commits que a principal trouxe num merge não são desta PR.
+        if (!int.TryParse(await ConsultarAsync(area, cancellationToken, "rev-list", "--count", "--first-parent",
+                $"{headEsperado}..{commit}"), NumberStyles.None, CultureInfo.InvariantCulture, out var novos) || novos < 1)
             throw new InvalidOperationException("Não foi possível contar os commits novos.");
         return new InspecaoDeAtualizacaoDto(commit, baseDoCommit, headEsperado, novos, publicacao.Arquivos, null);
     }
@@ -195,8 +200,12 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
 
     // ---- inspeção ----
 
+    // Pela cadeia de primeiros pais de base..commit: linear, a não ser pelos merges autorizados (cada um com exatamente os pais
+    // registrados). Num commit linear, a contenção vale para tudo o que ele muda; num merge, para o que ele muda em relação aos
+    // dois pais (o que veio da principal como está não é escrito pelo D.A.N.T.E.). Com merge, os arquivos contados são os que a
+    // PR muda sobre a última principal integrada.
     private async Task<InspecaoDePublicacaoDto> InspecionarAsync(Area area, string commit, string baseDoCommit,
-        CancellationToken cancellationToken)
+        IReadOnlyDictionary<string, MergeAutorizadoDto>? merges, CancellationToken cancellationToken)
     {
         if (!Sha1().IsMatch(baseDoCommit)) return Violacao(commit, baseDoCommit, "a base não é um SHA-1 completo");
         if (await ConsultarAsync(area, cancellationToken, "cat-file", "-t", baseDoCommit) != "commit")
@@ -204,28 +213,67 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
         var (ancestral, _, _) = await GitAsync(area, cancellationToken, "merge-base", "--is-ancestor", baseDoCommit, commit);
         if (ancestral != 0) return Violacao(commit, baseDoCommit, "a base não é ancestral do commit");
         var intervalo = $"{baseDoCommit}..{commit}";
-        if (!int.TryParse(await ConsultarAsync(area, cancellationToken, "rev-list", "--count", intervalo), NumberStyles.None,
-                CultureInfo.InvariantCulture, out var commits))
+        if (!int.TryParse(await ConsultarAsync(area, cancellationToken, "rev-list", "--count", "--first-parent", intervalo),
+                NumberStyles.None, CultureInfo.InvariantCulture, out var commits))
             throw new InvalidOperationException("Não foi possível contar os commits a publicar.");
         if (commits == 0) return Violacao(commit, baseDoCommit, "não há commits além da base");
         if (commits > MaximoDeCommits) return Violacao(commit, baseDoCommit, $"mais de {MaximoDeCommits} commits");
-        if (await ConsultarAsync(area, cancellationToken, "rev-list", "--count", "--merges", intervalo) != "0")
-            return Violacao(commit, baseDoCommit, "o histórico tem merge; publique um histórico linear");
-
-        var lista = await ConsultarAsync(area, cancellationToken, "rev-list", "--reverse", intervalo) ??
+        var comMerge = (await ConsultarAsync(area, cancellationToken, "rev-list", "--merges", "--first-parent", intervalo) ??
+            throw new InvalidOperationException("Não foi possível listar os merges a publicar."))
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        string? ultimaPrincipal = null;
+        var lista = await ConsultarAsync(area, cancellationToken, "rev-list", "--reverse", "--first-parent", intervalo) ??
             throw new InvalidOperationException("Não foi possível listar os commits a publicar.");
         foreach (var cada in lista.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             if (!Sha1().IsMatch(cada)) throw new InvalidOperationException("O Git listou um commit inválido.");
-            var entradas = await DiffAsync(area, cada + "^", cada, cancellationToken);
+            IEnumerable<EntradaDoDiff> entradas;
+            if (comMerge.Contains(cada))
+            {
+                if (merges?.GetValueOrDefault(cada) is not { } autorizado)
+                    return Violacao(commit, baseDoCommit, "o histórico tem merge; publique um histórico linear");
+                var pais = (await ConsultarAsync(area, cancellationToken, "rev-list", "--parents", "-n", "1", cada))?.Split(' ');
+                if (pais is not [_, var primeiro, var segundo] || primeiro != autorizado.PrimeiroPai || segundo != autorizado.Principal)
+                    return Violacao(commit, baseDoCommit, $"o merge {cada[..12]} não tem os pais registrados (head e principal)");
+                // A árvore exata que foi validada (e revisada, no conflito): outro conteúdo, mesmo com o mesmo hash canônico (o bit
+                // executável de um arquivo novo), não sai.
+                if (await ConsultarAsync(area, cancellationToken, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                        $"{cada}^{{tree}}") != autorizado.Arvore)
+                    return Violacao(commit, baseDoCommit, $"o merge {cada[..12]} não tem a árvore validada");
+                // O que difere dos dois pais é escrito pelo merge; e tudo o que a resolução mudou sobre o merge automático também,
+                // mesmo quando o resultado coincide com um dos pais (remover o workflow que a principal acrescentou deixa o caminho
+                // igual ao do primeiro pai, mas a PR passaria a apagá-lo). O que veio da principal como está não é conferido.
+                var automatica = await MergeAutomaticoAsync(area, primeiro, segundo, cancellationToken) ??
+                    throw new InvalidOperationException("Não foi possível recalcular o merge a publicar.");
+                var doSegundo = (await DiffAsync(area, segundo, cada, cancellationToken)).Select(e => e.Caminho)
+                    .ToHashSet(StringComparer.Ordinal);
+                entradas = (await DiffAsync(area, primeiro, cada, cancellationToken)).Where(e => doSegundo.Contains(e.Caminho))
+                    .Concat(await DiffAsync(area, automatica, cada, cancellationToken)).ToArray();
+                ultimaPrincipal = segundo;
+            }
+            else entradas = await DiffAsync(area, cada + "^", cada, cancellationToken);
             if (entradas.Select(Contencao).FirstOrDefault(v => v is not null) is { } violacao)
                 return Violacao(commit, baseDoCommit, $"{violacao} (commit {cada[..12]})");
         }
 
-        var arquivos = (await DiffAsync(area, baseDoCommit, commit, cancellationToken)).Count;
-        if (arquivos == 0) return Violacao(commit, baseDoCommit, "o commit não altera nada em relação à base");
+        var arquivos = (await DiffAsync(area, ultimaPrincipal ?? baseDoCommit, commit, cancellationToken)).Count;
+        // A PR sem diferença sobre a última principal integrada (outra PR já trouxe a mesma alteração) também não avança: o pedido
+        // e o comando exigem ao menos um arquivo, e uma PR vazia é decisão do dono, nunca de um push.
+        if (arquivos == 0)
+            return Violacao(commit, baseDoCommit, ultimaPrincipal is null ? "o commit não altera nada em relação à base"
+                : "a PR não tem mais diferença em relação à branch principal integrada");
         if (arquivos > MaximoDeArquivos) return Violacao(commit, baseDoCommit, $"mais de {MaximoDeArquivos} arquivos");
         return new InspecaoDePublicacaoDto(commit, baseDoCommit, commits, arquivos, null);
+    }
+
+    // A árvore do merge automático dos dois pais, só com objetos (merge-tree, sem atributos da árvore nem do usuário, e a área
+    // não tem driver configurado): com conflito, ela tem os marcadores. Nula se o Git não a calculou.
+    private async Task<string?> MergeAutomaticoAsync(Area area, string primeiro, string segundo, CancellationToken cancellationToken)
+    {
+        var (codigo, saida, _) = await GitAsync(area, cancellationToken, "merge-tree", "--write-tree", "--name-only",
+            "--no-messages", "-z", primeiro, segundo);
+        var arvore = saida.Split('\0', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return codigo is 0 or 1 && arvore is not null && Sha1().IsMatch(arvore) ? arvore : null;
     }
 
     private static InspecaoDePublicacaoDto Violacao(string commit, string baseDoCommit, string motivo) =>
@@ -373,14 +421,23 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
         return comando switch
         {
             ["rev-parse", "--path-format=absolute", "--git-common-dir"] => true,
+            // A branch dante/… local, ou a árvore de um merge (#423).
             ["rev-parse", "--verify", "--quiet", "--end-of-options", var referencia] =>
-                referencia.StartsWith("refs/heads/dante/", StringComparison.Ordinal) && referencia.EndsWith("^{commit}", StringComparison.Ordinal),
+                referencia.StartsWith("refs/heads/dante/", StringComparison.Ordinal) && referencia.EndsWith("^{commit}", StringComparison.Ordinal) ||
+                referencia.EndsWith("^{tree}", StringComparison.Ordinal) && Sha1().IsMatch(referencia[..^"^{tree}".Length]),
             ["init", "--bare", "--quiet", "--template=", _] => true,
             ["cat-file", "-t", var oid] => Sha1().IsMatch(oid),
             ["merge-base", "--is-ancestor", var a, var b] => Sha1().IsMatch(a) && Sha1().IsMatch(b),
             ["rev-list", "--count", var r] => Intervalo().IsMatch(r),
             ["rev-list", "--count", "--merges", var r] => Intervalo().IsMatch(r),
             ["rev-list", "--reverse", var r] => Intervalo().IsMatch(r),
+            // Pela cadeia de primeiros pais (#423): os merges autorizados e os pais de um commit.
+            ["rev-list", "--count", "--first-parent", var r] => Intervalo().IsMatch(r),
+            ["rev-list", "--merges", "--first-parent", var r] => Intervalo().IsMatch(r),
+            ["rev-list", "--reverse", "--first-parent", var r] => Intervalo().IsMatch(r),
+            ["rev-list", "--parents", "-n", "1", var oid] => Sha1().IsMatch(oid),
+            // O merge automático dos pais de um merge, só com objetos (#423).
+            ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", var a, var b] => Sha1().IsMatch(a) && Sha1().IsMatch(b),
             ["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", var de, var para] =>
                 Pai().IsMatch(de) && Sha1().IsMatch(para),
             ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", _, var refspec] =>
@@ -399,14 +456,18 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
     private static readonly HashSet<string> OpcoesPermitidas = new(StringComparer.Ordinal)
     {
         "core.fsmonitor=false", "core.hooksPath=/dev/null", "gc.auto=0", "maintenance.auto=false", "core.quotepath=off",
+        "core.attributesFile=/dev/null",
         "protocol.allow=never", "http.followRedirects=false", "credential.helper=", "core.askPass=", "push.recurseSubmodules=no"
     };
 
     // gitDir nulo: o comando roda em `cwd` (consulta do diretório comum, init); senão, GIT_DIR fixo.
     private ProcessStartInfo Processo(string? gitDir, string[] argumentos, string? cwd = null)
     {
+        // O merge automático (#423) não lê atributos de lugar nenhum: nem da árvore, nem do sistema, nem do usuário.
+        var semAtributos = argumentos is ["merge-tree", ..];
         var completos = (string[])["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0",
-            "-c", "maintenance.auto=false", "-c", "core.quotepath=off", .. argumentos];
+            "-c", "maintenance.auto=false", "-c", "core.quotepath=off",
+            .. (semAtributos ? (string[])["-c", "core.attributesFile=/dev/null"] : []), .. argumentos];
         if (!Permitido(completos)) throw new InvalidOperationException("Comando Git fora do conjunto da publicação.");
         var inicio = new ProcessStartInfo(executavel)
         {
@@ -428,6 +489,12 @@ internal sealed partial class PublicacaoDeBranchesGit(RepositoryRegistry cadastr
         inicio.Environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
         inicio.Environment["GIT_TERMINAL_PROMPT"] = "0";
         inicio.Environment["GIT_NO_LAZY_FETCH"] = "1";
+        if (semAtributos)
+        {
+            // A árvore vazia como fonte de atributos e nenhum do sistema: um .gitattributes de qualquer lado não muda o merge.
+            inicio.Environment["GIT_ATTR_NOSYSTEM"] = "1";
+            inicio.Environment["GIT_ATTR_SOURCE"] = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        }
         if (gitDir is not null) inicio.Environment["GIT_DIR"] = gitDir;
         return inicio;
     }

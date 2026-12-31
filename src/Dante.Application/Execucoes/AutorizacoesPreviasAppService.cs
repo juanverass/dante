@@ -22,7 +22,9 @@ public sealed class AutorizacoesPreviasAppService(
     // Autorização por projeto (#419, AD-112): sem o cadastro de projetos e agentes, ela não é proposta.
     Dante.Application.Demandas.IProjetoOperacionalRepository? projetos = null,
     Dante.Application.Agentes.IAgenteRepository? agentes = null,
-    Dante.Application.Agentes.IVersaoDoAgenteRepository? versoes = null) : IAutorizacoesPreviasAppService
+    Dante.Application.Agentes.IVersaoDoAgenteRepository? versoes = null,
+    // A pendência da PR entregue (#423, AD-134) é lida do ledger; sem ele, nada é mostrado.
+    IEventoDeOrquestracaoRepository? eventosDaExecucao = null) : IAutorizacoesPreviasAppService
 {
     private const int LimiteDaLista = 20;
     // Uma operação permanente acumula Issues sem fim; a consulta mostra as em curso e estas últimas encerradas.
@@ -446,16 +448,37 @@ public sealed class AutorizacoesPreviasAppService(
 
     private static bool EmCurso(IssueDaEsteira issue) => issue.Estado is EstadoDaIssueDaEsteira.EmAndamento or EstadoDaIssueDaEsteira.AguardandoPessoa;
 
+    // A atualização da PR entregue que parou à espera do dono (#423, AD-134). A Issue entregue não muda de estado (o banco não deixa),
+    // então o aviso é o evento da parada, durável: fica na consulta da esteira até um ciclo novo começar, depois de quantas chamadas
+    // e reinícios forem, e a parada nunca é registrada duas vezes para a mesma situação. Lidas de uma vez, para todas as Issues
+    // entregues da autorização: a pendência é estado ativo, não histórico, e nunca some pelo corte das encerradas.
+    private async Task<Dictionary<Guid, string>> PendenciasDasPrsAsync(IEnumerable<IssueDaEsteira> todas,
+        CancellationToken cancellationToken)
+    {
+        var entregues = todas.Where(i => i is { Estado: EstadoDaIssueDaEsteira.Entregue, PullRequest: not null }).ToArray();
+        if (eventosDaExecucao is null || entregues.Length == 0) return new Dictionary<Guid, string>();
+        var lidos = (await eventosDaExecucao.ConsultarDoTipoAsync(entregues.Select(i => i.IdExecucao).Distinct().ToArray(),
+            TipoDeEventoDeOrquestracao.AtualizacaoDaPr, cancellationToken)).ToLookup(e => e.IdExecucao);
+        var pendencias = new Dictionary<Guid, string>();
+        foreach (var issue in entregues)
+            if (Esteira.RegistroDaAtualizacaoDaPr.Pendencia(Esteira.RegistroDaAtualizacaoDaPr.Ler(lidos[issue.IdExecucao],
+                    issue.PullRequest!.Value)) is { } pendencia)
+                pendencias[issue.Id] = pendencia;
+        return pendencias;
+    }
+
     private async Task<AutorizacaoPreviaDto> DtoAsync(AutorizacaoPrevia a, CancellationToken cancellationToken)
     {
         var assumidas = new List<IssueDaEsteiraDto>();
         var todas = await issues.ListarDaAutorizacaoAsync(a.Id, cancellationToken);
+        var pendencias = await PendenciasDasPrsAsync(todas, cancellationToken);
         if (a.EhPermanente)
         {
+            // As em curso, as encerradas mais recentes e toda entregue cuja PR espera o dono, por mais antiga que seja.
             var encerradas = todas.Where(i => !EmCurso(i)).OrderByDescending(i => i.AtualizadaEm).Take(EncerradasNaConsulta).ToHashSet();
             // A entregue cuja PR o host ainda acompanha (aberta, com sinal do CI) fica fora do corte do histórico até o merge ou o
             // fechamento (#497, AD-163): é a revisão humana em curso, não história.
-            todas = todas.Where(i => EmCurso(i) || encerradas.Contains(i) || EmRevisao(i)).ToArray();
+            todas = todas.Where(i => EmCurso(i) || encerradas.Contains(i) || EmRevisao(i) || pendencias.ContainsKey(i.Id)).ToArray();
         }
         foreach (var issue in todas) assumidas.Add(await ResumoAsync(issue));
         // A entregue em revisão que uma troca deixou na autorização encerrada do mesmo dono continua à vista na que está em vigor, até o
@@ -463,8 +486,12 @@ public sealed class AutorizacoesPreviasAppService(
         // (a vez gasta continua valendo para a cadeia de trocas). Sem leitura do CI no host, nada a acompanhar.
         var herdadas = new List<IssueDaEsteiraDto>();
         if (sinais is not null)
-            foreach (var issue in (await Dante.Application.Esteira.EntregasHerdadas.ListarAsync(issues, autorizacoes, a, cancellationToken)).Where(EmRevisao))
-                herdadas.Add(await ResumoAsync(issue));
+        {
+            var emRevisao = (await Dante.Application.Esteira.EntregasHerdadas.ListarAsync(issues, autorizacoes, a, cancellationToken)).Where(EmRevisao).ToArray();
+            // A herdada que também espera o dono pela atualização da PR (#423, AD-134) mostra a pendência, não só o sinal do CI.
+            foreach (var (id, pendencia) in await PendenciasDasPrsAsync(emRevisao, cancellationToken)) pendencias[id] = pendencia;
+            foreach (var issue in emRevisao) herdadas.Add(await ResumoAsync(issue));
+        }
         var recebe = new List<IssueDaEsteiraDto>();
         if (a is { EhPermanente: true, Estado: EstadoDaAutorizacaoPrevia.Proposta })
         {
@@ -489,7 +516,8 @@ public sealed class AutorizacoesPreviasAppService(
             var execucao = await execucoes.ObterPorIdAsync(issue.IdExecucao, cancellationToken);
             return new(issue.Issue, execucao?.Codigo, execucao?.Estado, issue.Estado, issue.Motivo, issue.PullRequest, issue.AtualizadaEm)
             {
-                Ci = issue.PullRequest is { } pr ? sinais?.Obter(issue.Alias, pr) : null
+                Ci = issue.PullRequest is { } pr ? sinais?.Obter(issue.Alias, pr) : null,
+                PendenciaDaPr = pendencias.GetValueOrDefault(issue.Id)
             };
         }
     }

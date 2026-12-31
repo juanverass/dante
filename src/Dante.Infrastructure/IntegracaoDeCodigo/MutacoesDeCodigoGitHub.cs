@@ -458,7 +458,7 @@ internal sealed class MutacoesDeCodigoGitHub(
         try
         {
             inspecao = await publicacao.InspecionarAtualizacaoAsync(acesso.Repositorio, atualizacao.Branch, atualizacao.Base,
-                atualizacao.Head, cancellationToken);
+                atualizacao.Head, atualizacao.Merges, cancellationToken);
         }
         catch (InvalidOperationException ex)
         {
