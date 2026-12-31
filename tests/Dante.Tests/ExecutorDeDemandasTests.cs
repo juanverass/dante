@@ -60,12 +60,12 @@ public sealed class ExecutorDeDemandasTests : IAsyncLifetime
         new EspelhoDoLedger(provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<EspelhoDoLedger>.Instance),
         new SinalDaFila(), NullLogger<ExecutorDeTarefasDaFila>.Instance, telegram, registroDeSessoes: () => sessoes);
 
-    private static readonly AlvoDoTrabalhoDto Alvo = new(Guid.NewGuid(), 7, "E7", TipoDeExecucao.Tarefa,
+    internal static readonly AlvoDoTrabalhoDto Alvo = new(Guid.NewGuid(), 7, "E7", TipoDeExecucao.Tarefa,
         EstadoDaExecucao.Pendente, "telegram", 42, Guid.NewGuid(), 1, EstadoDaEtapa.Pendente, false,
         PoliticaDeRetomada.Automatica, 2, Guid.NewGuid());
 
     // O controle grava pela fila do próprio escopo; o teste lê o que ela registrou.
-    private static (ExecucaoSobPosse Controle, List<ResultadoDaEtapaDto> Gravacoes) Controle()
+    internal static (ExecucaoSobPosse Controle, List<ResultadoDaEtapaDto> Gravacoes) Controle()
     {
         var trabalho = new TrabalhoReivindicado(Guid.NewGuid(), TipoDeTrabalho.AvancarExecucao, Alvo.IdExecucao, Alvo.IdEtapa,
             null, "demanda:x", 2, 5, 3, DateTimeOffset.UtcNow.AddMinutes(5), "teste", Guid.NewGuid());
@@ -258,7 +258,7 @@ public sealed class ExecutorDeDemandasTests : IAsyncLifetime
     }
 
     // O caso de uso devolve o pedido fixado pelo teste e registra cada consulta.
-    private sealed class PedidosFixos : IExecucaoDeDemandasAppService
+    internal sealed class PedidosFixos : IExecucaoDeDemandasAppService
     {
         public PedidoDaDemandaDto Pedido { get; set; } = new();
         public List<Guid> Consultadas { get; } = [];
@@ -279,7 +279,7 @@ public sealed class ExecutorDeDemandasTests : IAsyncLifetime
     }
 
     // Fila que só registra as gravações sob posse do controle.
-    private sealed class FilaQueRegistra : IFilaDeExecucoesAppService
+    internal sealed class FilaQueRegistra : IFilaDeExecucoesAppService
     {
         public List<ResultadoDaEtapaDto> Concluidas { get; } = [];
 

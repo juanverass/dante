@@ -39,6 +39,11 @@ public sealed record AgenteDaSessao(string Handle, VersaoDoAgenteDto Versao, str
     // dante_coordenacao no perfil deste escopo, fixado pelo orquestrador; o agente nunca informa execução, etapa nem dono.
     public Dante.Worker.Coordenacao.EscopoDeCoordenacao? Coordenacao { get; init; }
 
+    // Memória do projeto (#421, AD-123): sessão sem mensagem do Telegram cuja versão concede memória recebe o dante_brain neste
+    // escopo, fixado pelo orquestrador na abertura (dono da raiz, espaço/projeto do Brain do projeto operacional). Null: sem
+    // memória, como antes.
+    public Dante.Application.SegurancaDoBrain.MemoriaDaSessaoDto? Memoria { get; init; }
+
     public AgentPermissionProfile PerfilMaximo => TetoDaExecucao is { } teto &&
         ConfiguracaoDoAgente.Amplitude(teto) < ConfiguracaoDoAgente.Amplitude(Configuracao.PerfilMaximo)
             ? teto : Configuracao.PerfilMaximo;
