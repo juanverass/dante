@@ -14,6 +14,10 @@ public sealed record EscolhaDaEsteiraDto(string Motivo, int? Issue = null, Resol
     public int? Prioridade { get; init; }
     // A autorização deixou de valer entre a listagem e a escolha (troca ou pausa): nada a dizer sobre o projeto, que já é de outra.
     public bool ForaDeVigor { get; init; }
+    // A escolhida é a correção de uma PR devolvida pela revisão humana (#240, AD-165): nasce sem claim, com a PR no vínculo, e a worktree
+    // parte da branch da PR. O diagnóstico do CI do head, quando houver, entra no objetivo antes da criação (Head).
+    public DevolucaoDaPrDto? Devolucao { get; init; }
+    public string? HeadDevolvido { get; init; }
 }
 
 // Mudou: houve efeito e vale avaliar de novo logo. RepetirApos: antes disso não adianta (CI em andamento, provedor limitado).

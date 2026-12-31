@@ -263,6 +263,14 @@ internal sealed class GitHubSimulado : HttpMessageHandler
                 if (AtrasarPrs > 0 && AtrasarPrs-- > 0) return Json(HttpStatusCode.OK, new JsonArray());
                 return Json(HttpStatusCode.OK, new JsonArray(Prs.Where(p => $"dono:{p.Branch}" == head).Select(p => (JsonNode)PrJson(p)).ToArray()));
             }
+            case ("GET", ["pulls", var n, "reviews"]):
+            {
+                var porPagina = int.Parse(consulta.Split('&').First(p => p.StartsWith("per_page=", StringComparison.Ordinal))[9..]);
+                var pagina = int.Parse(consulta.Split('&').First(p => p.StartsWith("page=", StringComparison.Ordinal))[5..]);
+                var revisoes = Revisoes.GetValueOrDefault(int.Parse(n)) ?? [];
+                return Json(HttpStatusCode.OK, new JsonArray(revisoes.Skip((pagina - 1) * porPagina).Take(porPagina)
+                    .Select(r => (JsonNode)r.DeepClone()).ToArray()));
+            }
             case ("GET", ["pulls", var n]):
                 return Prs.FirstOrDefault(p => p.Numero == int.Parse(n)) is { } pr ? Json(HttpStatusCode.OK, PrJson(pr))
                     : Json(HttpStatusCode.NotFound, new JsonObject());
@@ -324,6 +332,31 @@ internal sealed class GitHubSimulado : HttpMessageHandler
     }
 
     public Dictionary<int, List<(string Corpo, long? App)>> ComentariosDePr { get; } = new();
+
+    // #240 (AD-165): as revisões de cada PR, na ordem em que foram enviadas.
+    public Dictionary<int, List<JsonObject>> Revisoes { get; } = new();
+
+    // #240 (AD-165): com a opção, o head da PR aberta é o da branch no remoto, como no GitHub depois de um push na branch da PR.
+    public bool HeadSegueABranch { get; set; }
+
+    // Uma pessoa envia uma revisão na PR, no head que ela tem agora.
+    public void Revisar(int pullRequest, string estado, string corpo, long autor = Autorizador)
+    {
+        var pr = Prs.Single(p => p.Numero == pullRequest);
+        if (!Revisoes.TryGetValue(pullRequest, out var lista)) Revisoes[pullRequest] = lista = [];
+        lista.Add(new JsonObject
+        {
+            ["id"] = 880000 + Revisoes.Values.Sum(l => l.Count),
+            ["state"] = estado,
+            ["user"] = new JsonObject { ["id"] = autor, ["login"] = $"conta{autor}", ["type"] = "User" },
+            ["performed_via_github_app"] = null,
+            ["commit_id"] = HeadDa(pr),
+            ["submitted_at"] = DateTimeOffset.UtcNow.AddSeconds(1).ToString("O"),
+            ["body"] = corpo
+        });
+    }
+
+    public string HeadDa(PrSimulado pr) => HeadSegueABranch && pr.Estado == "open" && ShaDaRef(pr.Branch) is { } sha ? sha : pr.Head;
 
     private string? ShaDaRef(string branch)
     {
@@ -393,7 +426,7 @@ internal sealed class GitHubSimulado : HttpMessageHandler
         ["pull_request"] = new JsonObject { ["url"] = $"https://api.github.com/repos/dono/app/pulls/{pr.Numero}" }
     };
 
-    private static JsonObject PrJson(PrSimulado pr) => new()
+    private JsonObject PrJson(PrSimulado pr) => new()
     {
         ["id"] = pr.Id,
         ["number"] = pr.Numero,
@@ -408,7 +441,7 @@ internal sealed class GitHubSimulado : HttpMessageHandler
         ["html_url"] = $"https://github.com/dono/app/pull/{pr.Numero}",
         ["head"] = new JsonObject
         {
-            ["sha"] = pr.Head, ["ref"] = pr.Branch, ["repo"] = new JsonObject { ["id"] = IdDoRepositorio, ["full_name"] = "dono/app" }
+            ["sha"] = HeadDa(pr), ["ref"] = pr.Branch, ["repo"] = new JsonObject { ["id"] = IdDoRepositorio, ["full_name"] = "dono/app" }
         },
         ["base"] = new JsonObject
         {
