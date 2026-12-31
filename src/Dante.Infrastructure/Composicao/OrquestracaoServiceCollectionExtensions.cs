@@ -46,6 +46,9 @@ internal static class OrquestracaoServiceCollectionExtensions
         services.AddScoped<IAutorizacaoPreviaRepository, AutorizacaoPreviaRepository>();
         services.AddScoped<IIssueDaEsteiraRepository, IssueDaEsteiraRepository>();
         services.AddScoped<IEventoDaAutorizacaoRepository, EventoDaAutorizacaoRepository>();
+        // Marcos da operação contínua (#478, AD-153): o que o relatório de produtividade lê, só acrescentado.
+        services.AddScoped<IMarcoDaEsteiraRepository, MarcoDaEsteiraRepository>();
+        services.AddScoped<Dante.Application.Esteira.ILeituraDoRelatorioDaEsteira, LeituraDoRelatorioDaEsteira>();
         services.AddScoped<IUnitOfWorkDaOrquestracao, UnitOfWorkDaOrquestracao>();
         // Cadastro de agentes (AD-68): mesmo contexto e mesma unidade de trabalho do ledger.
         services.AddScoped<IAgenteRepository, AgenteRepository>();
