@@ -97,6 +97,8 @@ public sealed class AutorizacaoPreviaDbMapping : EntidadeConfiguration<Autorizac
         b.Ignore(x => x.Refazer);
         b.Ignore(x => x.Agentes);
         b.Ignore(x => x.Modelos);
+        // Limites de planilha (#430, AD-130): só no conteúdo canônico, sem coluna.
+        b.Ignore(x => x.Planilhas);
         b.Ignore(x => x.PorProjeto);
         b.Property<List<string>>("grupos").HasField("grupos").HasColumnName("grupos").HasColumnType("text[]");
         b.Property<List<string>>("acoes").HasField("acoes").HasColumnName("acoes").HasColumnType("text[]");

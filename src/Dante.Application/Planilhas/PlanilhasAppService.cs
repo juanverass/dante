@@ -55,7 +55,7 @@ public sealed class PlanilhasAppService(
             return new PlanilhaCadastradaDto
             {
                 Alias = alias, IdDaPlanilha = id, Titulo = metadados.Titulo,
-                Descricao = descricao ?? anterior?.Descricao, Regioes = anterior?.Regioes ?? [],
+                Descricao = descricao ?? anterior?.Descricao, Regioes = anterior?.Regioes ?? [], Projetos = anterior?.Projetos ?? [],
                 CadastradaEm = anterior?.CadastradaEm ?? DateTimeOffset.UtcNow
             };
         }, cancellationToken);
@@ -78,6 +78,29 @@ public sealed class PlanilhasAppService(
                     .Append(new RegiaoConhecidaDto { Nome = regiao.Nome, Intervalo = regiao.Intervalo.ToString(), Descricao = regiao.Descricao })
                     .OrderBy(r => r.Nome, StringComparer.OrdinalIgnoreCase).ToArray()
             };
+        }, cancellationToken);
+    }
+
+    // O projeto operacional declara que as execuções automáticas dele podem usar a planilha (#430, AD-130). A chave é a do projeto, única
+    // e imutável; quem confere que a execução é daquele projeto é o caso de uso das execuções, pelo ledger.
+    public Task<PlanilhaCadastradaDto> ConcederAoProjetoAsync(string planilha, string projeto, CancellationToken cancellationToken = default) =>
+        AlterarProjetosAsync(planilha, projeto, conceder: true, cancellationToken);
+
+    public Task<PlanilhaCadastradaDto> RevogarDoProjetoAsync(string planilha, string projeto, CancellationToken cancellationToken = default) =>
+        AlterarProjetosAsync(planilha, projeto, conceder: false, cancellationToken);
+
+    private async Task<PlanilhaCadastradaDto> AlterarProjetosAsync(string planilha, string projeto, bool conceder,
+        CancellationToken cancellationToken)
+    {
+        var chave = projeto?.Trim();
+        if (!Dante.Domain.Demandas.ProjetoOperacional.ChaveValida(chave))
+            throw new ArgumentException("Chave de projeto inválida.", nameof(projeto));
+        var cadastrada = await ResolverAsync(planilha, cancellationToken);
+        return await cadastro.AtualizarAsync(cadastrada.Alias, existentes =>
+        {
+            var atual = ExigirCadastroAtual(existentes, cadastrada);
+            var projetos = atual.Projetos.Where(p => p != chave);
+            return atual with { Projetos = (conceder ? projetos.Append(chave!) : projetos).Order(StringComparer.Ordinal).ToArray() };
         }, cancellationToken);
     }
 
@@ -209,8 +232,27 @@ public sealed class PlanilhasAppService(
         return new ResultadoDaEscritaDto { Planilha = cadastrada.Alias, Intervalos = [escrito.ToString()], Celulas = celulas };
     }
 
+    // Execução automática (#430, AD-130): escreve na planilha já confirmada pelo chamador (pelo ID dela, sem resolver o alias de novo) e
+    // entrega a leitura que antecede a escrita, a última antes do efeito, à conferência dele. Se ela recusa, nada é escrito (Conflito).
+    internal async Task<ResultadoDaEscritaDto> EscreverNoAlvoConferidoAsync(PlanilhaCadastradaDto cadastrada, IntervaloA1 alvo,
+        IReadOnlyList<IReadOnlyList<ValorDeCelula>> valores, Func<IntervaloA1, IntervaloDaPlanilhaDto, bool> conferir, OrigemDaSolicitacao origem,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(cadastrada);
+        ArgumentNullException.ThrowIfNull(conferir);
+        ArgumentNullException.ThrowIfNull(origem);
+        var escrita = new EscritaNaPlanilhaDto
+        {
+            Planilha = cadastrada.Alias,
+            Alteracoes = [new AlteracaoDeIntervaloDto { Intervalo = alvo.ToString(), Valores = valores }]
+        };
+        var intervalos = PlanilhaValidator.ExigirEscrita(escrita);
+        return await EscreverAsync(cadastrada, escrita, intervalos, origem, "atualizar", cancellationToken, conferir);
+    }
+
     private async Task<ResultadoDaEscritaDto> EscreverAsync(PlanilhaCadastradaDto cadastrada, EscritaNaPlanilhaDto escrita,
-        IReadOnlyList<IntervaloA1> intervalos, OrigemDaSolicitacao origem, string operacao, CancellationToken cancellationToken)
+        IReadOnlyList<IntervaloA1> intervalos, OrigemDaSolicitacao origem, string operacao, CancellationToken cancellationToken,
+        Func<IntervaloA1, IntervaloDaPlanilhaDto, bool>? conferir = null)
     {
         var celulas = new List<CelulaAlteradaDto>();
         var divergencias = new List<string>();
@@ -223,6 +265,9 @@ public sealed class PlanilhasAppService(
             var alteracao = escrita.Alteracoes[a];
             var atual = await provedor.LerAsync(cadastrada.IdDaPlanilha, intervalo, (int)intervalo.QuantidadeDeCelulas, cancellationToken);
             revisoes[a] = atual.Revisao;
+            if (conferir is not null && !conferir(intervalo, atual))
+                throw new FalhaDePlanilhaException(MotivoDaFalhaDePlanilha.Conflito,
+                    "A planilha mudou desde o pedido; nada foi alterado.");
             var porEndereco = atual.Celulas.ToDictionary(c => (c.Linha, c.Coluna));
             var mesclagens = atual.Mesclagens.Select(m => IntervaloA1.Interpretar(m)).ToArray();
             for (var i = 0; i < intervalo.QuantidadeDeLinhas; i++)
@@ -323,7 +368,7 @@ public sealed class PlanilhasAppService(
     }
 
     // Alias cadastrado, ou ID/URL de uma planilha cadastrada; nada fora do cadastro é lido ou escrito.
-    private async Task<PlanilhaCadastradaDto> ResolverAsync(string planilha, CancellationToken cancellationToken)
+    internal async Task<PlanilhaCadastradaDto> ResolverAsync(string planilha, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(planilha))
             throw new ArgumentException("Informe o alias da planilha.", nameof(planilha));
