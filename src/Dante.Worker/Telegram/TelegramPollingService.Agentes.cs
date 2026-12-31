@@ -311,6 +311,7 @@ public sealed partial class TelegramPollingService
         {
             // Limite do provider recebido em qualquer ponto da sessão fecha a conta na hora (#403).
             var observador = new ObservadorDaTarefa(sessions, userId, limite);
+            limite.AbrindoSessao();
             // Escrita (#307): só as worktrees prontas da execução, nunca o checkout principal.
             // Leitura com a concessão coordenacao (#309): a sessão delega pelo dante_coordenacao, sob esta posse.
             var iniciada = await sessions.StartAsync(SolicitacaoDaTarefa.Para(plano, userId, ambiente?.Values,
@@ -318,6 +319,9 @@ public sealed partial class TelegramPollingService
             {
                 Observer = observador
             }, cancellationToken);
+            // A recusa de credencial é desta sessão, e o motivo da espera diz qual (#511, AD-168). Também na abertura recusada:
+            // o registro devolve a sessão que recebeu o erro; só sem sessão alguma o motivo fica "em abertura".
+            limite.Sessao = iniciada.Session?.Id;
             if (!iniciada.Accepted || iniciada.Session is not { } sessao)
             {
                 limite.Receber(iniciada.Error);
@@ -352,6 +356,32 @@ public sealed partial class TelegramPollingService
                     await sessions.CloseReservedAsync(userId, sessao.Id, CancellationToken.None);
                 }
             }
+        }
+        // Recusa de credencial do provider na sessão desta tarefa (#511, AD-168), mesmo com fim genérico: a tarefa não falha nem conta
+        // tentativa; volta à fila em espera da conta, com a worktree reservada, e o dono vê o motivo (sem texto do provider).
+        if (resultado.EstadoFinal == EstadoDaEtapa.Falhou && limite.EsperaPorCredencial(resultado.Erro) is { } espera)
+        {
+            logger.LogWarning("Tarefa {Execucao}: credencial recusada pelo provider; a tarefa espera a conta ({Recusas} recusa(s)).",
+                codigo, espera.Recusas);
+            // Grava a volta à fila antes de avisar: nenhuma falha do aviso (nem o timeout do HTTP, que chega como
+            // TaskCanceledException) impede a devolução sem tentativa.
+            await controle.AguardarCredencialAsync(espera, CancellationToken.None, async () =>
+            {
+                foreach (var texto in new[] { $"Tarefa {codigo} em espera. {espera.Motivo}. Nada falhou: ela retoma sozinha quando a " +
+                             "credencial voltar a valer.", espera.AvisoAoDono })
+                {
+                    if (texto is null) continue;
+                    try
+                    {
+                        await botApi.SendMessageAsync(chatId, texto, CancellationToken.None);
+                    }
+                    catch (Exception exception)
+                    {
+                        logger.LogWarning("Falha ao avisar a espera da tarefa {Execucao} ({ErrorType}).", codigo,
+                            exception.GetType().Name);
+                    }
+                }
+            });
         }
         // Gravado antes de qualquer resposta; posse perdida lança e nada é entregue (AD-67).
         await controle.ConcluirAsync(resultado, CancellationToken.None);

@@ -70,6 +70,50 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         }
     }
 
+    // Só o vencimento do arquivo do host, nunca o token (#511, AD-168): muda a cada renovação ou novo login.
+    public DateTimeOffset? VencimentoAtual(AgentKind agente)
+    {
+        if (!opcoes.Provedores.TryGetValue(agente, out var perfil) ||
+            perfil.Credencial != TipoDeCredencialDoProvedor.ClaudeOAuthSemRenovacao) return null;
+        try
+        {
+            return CredencialMinima.DoClaude(perfil.OrigemDaCredencial!, DateTimeOffset.MinValue, TimeSpan.Zero).Vencimento;
+        }
+        catch (CredencialDoSandboxInsuficienteException)
+        {
+            return null;
+        }
+    }
+
+    // Marca do login do host (#511, AD-168), nunca o conteúdo: o vencimento da credencial do Claude; o instante da última gravação e o
+    // tamanho do arquivo de login do Codex ($CODEX_HOME/auth.json, ou ~/.codex/auth.json do host), que `codex login` e a renovação
+    // regravam. Só lê metadados do arquivo: nenhum token é aberto aqui, e o sandbox não muda.
+    public string? MarcaDoLogin(AgentKind agente)
+    {
+        if (agente == AgentKind.Codex)
+            return MarcaDoArquivo(ArquivoDoLoginDoCodex(opcoes.HomeDoHost, Environment.GetEnvironmentVariable("CODEX_HOME")));
+        return VencimentoAtual(agente) is { } vence
+            ? vence.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+    }
+
+    internal static string ArquivoDoLoginDoCodex(string homeDoHost, string? codexHome) =>
+        Path.Combine(codexHome is { Length: > 0 } ? codexHome : Path.Combine(homeDoHost, ".codex"), "auth.json");
+
+    internal static string? MarcaDoArquivo(string caminho)
+    {
+        try
+        {
+            var arquivo = new FileInfo(caminho);
+            return arquivo.Exists
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{arquivo.LastWriteTimeUtc.Ticks}:{arquivo.Length}")
+                : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     // Renovação preventiva no host (AD-141): só a credencial que o sandbox recebe sem refresh token. A CLI roda no host,
     // fora de qualquer sandbox, com o refresh token só no ambiente dela. A troca revoga o access token anterior: quem chama
     // só renova sem sessão de escrita em andamento.
