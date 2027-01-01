@@ -15,6 +15,8 @@ internal static class AmbienteDoSandbox
     // Leitura isolada (#401, AD-105): sockets da ponte de ferramentas desta sessão e o diretório vazio próprio do agente.
     internal const string DiretorioDasFerramentas = "/run/dante-mcp";
     internal const string DiretorioIsolado = "/trabalho";
+    // Escrita isolada (#414, AD-107): entradas declaradas, só leitura, em /entradas/1, /entradas/2…
+    internal const string DiretorioDasEntradas = "/entradas";
     internal const int PortaDaPonte = 3128;
 
     // Variáveis que só o D.A.N.T.E. define: o perfil e o repositório não as sobrescrevem.

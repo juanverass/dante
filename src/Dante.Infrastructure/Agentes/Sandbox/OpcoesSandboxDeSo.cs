@@ -8,8 +8,9 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 // bubblewrap dentro do scope systemd da AD-63. O modo vem do papel da sessão (escrita ou leitura), nunca do prompt nem do
 // conteúdo da worktree: em Escrita, só as worktrees são graváveis; em Leitura, nada é. Em LeituraIsolada (#401, AD-105) não
 // há repositório: o agente vê só o runtime mínimo e um diretório vazio próprio da sessão, e é o único modo que recebe as
-// ferramentas do D.A.N.T.E. pela ponte por sessão.
-public enum ModoDoSandbox { Leitura, Escrita, LeituraIsolada }
+// ferramentas do D.A.N.T.E. pela ponte por sessão. Em EscritaIsolada (#414, AD-107) também não há repositório: o único
+// diretório gravável é a área de trabalho da execução, e as entradas declaradas entram só leitura.
+public enum ModoDoSandbox { Leitura, Escrita, LeituraIsolada, EscritaIsolada }
 
 // Como o host entrega a credencial do provider ao sandbox. Nenhuma: o processo não recebe credencial. Claude: só o
 // access token OAuth do host, sem refresh token; renovar é papel do host, antes da sessão, nunca do agente.
@@ -130,6 +131,9 @@ public sealed class OpcoesSandboxDeSo
     public IReadOnlyDictionary<string, FerramentasDoProjeto> Projetos { get; init; } =
         new Dictionary<string, FerramentasDoProjeto>(StringComparer.Ordinal);
 
+    // Áreas de trabalho das execuções sem repositório (#414, AD-107). Nula: a escrita isolada é recusada.
+    public OpcoesDasAreasDeTrabalho? AreasDeTrabalho { get; init; }
+
     // Home do usuário do host: nunca pode ser montada nem conter a raiz gravável inteira.
     public string HomeDoHost { get; init; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
@@ -165,6 +169,10 @@ public sealed class OpcoesSandboxDeSo
             ArgumentNullException.ThrowIfNull(ferramentas);
             ferramentas.Validar(alias, HomeDoHost, RaizDoEstado, VisiveisAlemDe(alias));
         }
+        // A raiz das áreas (#414, AD-107) não fica sob nada que alguma sessão vê: o sistema do host montado pelo bwrap, o
+        // cache NuGet e as bases de todos os projetos. Senão qualquer sessão leria as áreas e os estados pelo caminho original.
+        AreasDeTrabalho?.Validar(HomeDoHost, RaizDoEstado,
+            MontagemDoBubblewrap.SistemaDoHost.Concat(VisiveisAlemDe(string.Empty)));
     }
 
     // O que outras montagens expõem a uma sessão do alias: os binds comuns a toda sessão (/usr, o /etc do host e o cache
@@ -222,7 +230,7 @@ public sealed class OpcoesSandboxDeSo
 
     // Seção SandboxDeSo: RaizDoEstado, Bubblewrap, Python, CacheNuGet e Provedores:<Claude|Codex>:{Egress (lista
     // host:porta), Credencial, OrigemDaCredencial, MargemDaCredencialMinutos, PrazoMaximoMinutos, MemoriaMaximaMiB,
-    // TarefasMaximas} e Projetos:<alias sem @>:{Montagens (lista de Origem e Destino), Ambiente, Validacao}. O provider listado parte do perfil conhecido dele (Claude) e só o que estiver na seção muda; um
+    // TarefasMaximas}, AreasDeTrabalho:{Raiz, LimiteMiB, LimiteDeArquivos} e Projetos:<alias sem @>:{Montagens (lista de Origem e Destino), Ambiente, Validacao}. O provider listado parte do perfil conhecido dele (Claude) e só o que estiver na seção muda; um
     // provider sem perfil conhecido precisa declarar NomeDoExecutavel. Valor inválido recusa a configuração inteira.
     public static OpcoesSandboxDeSo DaConfiguracao(IConfiguration secao, string homeDoHost)
     {
@@ -259,10 +267,25 @@ public sealed class OpcoesSandboxDeSo
             CacheNuGet = secao["CacheNuGet"],
             HomeDoHost = homeDoHost,
             Provedores = provedores,
-            Projetos = ProjetosDaConfiguracao(secao.GetSection("Projetos"))
+            Projetos = ProjetosDaConfiguracao(secao.GetSection("Projetos")),
+            AreasDeTrabalho = AreasDaConfiguracao(secao.GetSection("AreasDeTrabalho"))
         };
         opcoes.Validar();
         return opcoes;
+    }
+
+    private static OpcoesDasAreasDeTrabalho? AreasDaConfiguracao(IConfigurationSection secao)
+    {
+        if (!secao.Exists()) return null;
+        if (secao.GetChildren().FirstOrDefault(filho => filho.Key is not ("Raiz" or "LimiteMiB" or "LimiteDeArquivos")) is { } desconhecida)
+            throw new ArgumentException($"Chave desconhecida em SandboxDeSo:AreasDeTrabalho: {desconhecida.Key}.");
+        var areas = new OpcoesDasAreasDeTrabalho
+        {
+            Raiz = secao["Raiz"] ?? throw new ArgumentException("SandboxDeSo:AreasDeTrabalho exige a Raiz.")
+        };
+        if (Inteiro(secao, "LimiteMiB") is { } limite) areas = areas with { LimiteDeBytes = limite * 1024L * 1024 };
+        if (Inteiro(secao, "LimiteDeArquivos") is { } arquivos) areas = areas with { LimiteDeArquivos = (int)arquivos };
+        return areas;
     }
 
     private static Dictionary<string, FerramentasDoProjeto> ProjetosDaConfiguracao(IConfigurationSection secao)

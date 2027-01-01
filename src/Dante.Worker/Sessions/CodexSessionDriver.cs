@@ -87,6 +87,10 @@ public sealed class CodexSessionDriver(
         if (options.LeituraIsolada)
             throw new AgentProtocolException(
                 "Leitura isolada via Codex não está disponível: o Codex não tem perfil no sandbox de SO; nada foi iniciado.");
+        // Write in the work area (#414, AD-107) also needs the OS sandbox of the whole CLI: refused here as well.
+        if (options.AreaDeTrabalho is not null)
+            throw new AgentProtocolException(
+                "Escrita na área de trabalho via Codex não está disponível: o Codex não tem perfil no sandbox de SO; nada foi iniciado.");
         if (options.EscritaConfinada && (options.Profile == AgentPermissionProfile.Plan || options.IsGeneral ||
                                          options.ToolServers is { Count: > 0 } || options.LeituraConfinada))
             throw new AgentProtocolException("Sessão de escrita confinada inválida; nada foi iniciado.");

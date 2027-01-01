@@ -423,7 +423,8 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
         await using var banco = await FilaAsync();
         await using var provider = Provider(banco.ConnectionString);
         var contas = Contas(TimeProvider.System, claude: 1, codex: 2, reservaCodex: 1);
-        var autorizacao = await AutorizarAsync(provider);
+        // O processador roda no relógio real: a autorização vale a partir de agora, e não do Inicio fixo do teste.
+        var autorizacao = await AutorizarAsync(provider, quando: DateTimeOffset.UtcNow.AddHours(-3));
         var continuo = await TrabalhoAsync(provider, AgentKind.Claude, "@app", 0, autorizacao, issue: 7,
             criadoEm: DateTimeOffset.UtcNow.AddMinutes(-1));
         using var outra = await contas.OcuparAsync(AgentKind.Codex, false, false, default);
@@ -701,16 +702,16 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
         return versao;
     }
 
-    private static async Task<Guid> AutorizarAsync(IServiceProvider provider, int paralelismo = 2)
+    private static async Task<Guid> AutorizarAsync(IServiceProvider provider, int paralelismo = 2, DateTimeOffset? quando = null)
     {
         await using var escopo = provider.CreateAsyncScope();
         var s = escopo.ServiceProvider;
-        var quando = Inicio.AddHours(-3);
+        quando ??= Inicio.AddHours(-3);
         var nova = AutorizacaoPreviaDominioTests.Nova(canal: AprovacaoDeAcaoDominioTests.Canal, dono: AprovacaoDeAcaoDominioTests.Dono,
             quando: quando, paralelismo: paralelismo);
         await s.GetRequiredService<IAutorizacaoPreviaRepository>().AdicionarAsync(nova);
         await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
-        nova.Confirmar(AprovacaoDeAcaoDominioTests.Canal, AprovacaoDeAcaoDominioTests.Dono, nova.Hash, quando);
+        nova.Confirmar(AprovacaoDeAcaoDominioTests.Canal, AprovacaoDeAcaoDominioTests.Dono, nova.Hash, quando.Value);
         await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
         return nova.Id;
     }

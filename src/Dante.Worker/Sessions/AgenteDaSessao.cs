@@ -35,6 +35,13 @@ public sealed record AgenteDaSessao(string Handle, VersaoDoAgenteDto Versao, str
     // (sem banco, escopo autorizado ou credencial), a sessão é recusada.
     public bool LeituraIsolada { get; init; }
 
+    // Escrita sem repositório (#414, AD-107): a sessão reservada da etapa escreve só na área de trabalho da própria
+    // execução, pela ocupação ativa dela, no sandbox de SO, com as entradas declaradas só leitura. A sessão fica vinculada
+    // à ocupação: terminada a ocupação, a sessão é encerrada, e uma ocupação já terminada recusa a sessão. Sem ferramentas
+    // do D.A.N.T.E., sem repositório e nunca junto com outro modo confinado. Sem sandbox ou sem escrita autorizada para o
+    // provider, a sessão é recusada.
+    public Dante.Application.Execucoes.OcupacaoDaAreaDeTrabalho? AreaDeTrabalho { get; init; }
+
     // Delegação (#309, PR 3): a sessão da etapa de origem (delega) ou da subordinada (entrega o resultado) recebe o
     // dante_coordenacao no perfil deste escopo, fixado pelo orquestrador; o agente nunca informa execução, etapa nem dono.
     public Dante.Worker.Coordenacao.EscopoDeCoordenacao? Coordenacao { get; init; }

@@ -14,7 +14,9 @@ internal sealed record PlanoDoSandbox(
     string? CacheNuGet,
     string? DiretorioDoPostgreSql,
     bool ComFerramentas = false,
-    IReadOnlyList<MontagemDoProjeto>? MontagensDoProjeto = null);
+    IReadOnlyList<MontagemDoProjeto>? MontagensDoProjeto = null,
+    string? AreaDeTrabalho = null,
+    IReadOnlyList<string>? Entradas = null);
 
 // Argumentos do bubblewrap (#341), na forma comprovada no spike #335:
 // - todos os namespaces (usuário, PID, rede, IPC, UTS, cgroup), sem namespace de usuário aninhado; sem rede além de lo;
@@ -26,12 +28,18 @@ internal sealed record PlanoDoSandbox(
 // - um init fixo (sem interpolação) sobe a ponte de rede quando há egress e faz exec do agente com "$@";
 // - em LeituraIsolada (#401, AD-105), nenhuma raiz nem Git: só o diretório vazio próprio da sessão em /trabalho e, quando
 //   há ferramentas concedidas, os sockets desta sessão só leitura em /run/dante-mcp com o repassador em /opt/dante/ponte;
+// - em EscritaIsolada (#414, AD-107), nenhuma raiz nem Git: a área de trabalho da execução gravável em /trabalho e as
+//   entradas declaradas só leitura em /entradas/<n>;
 // - em Escrita, as ferramentas de build do projeto da sessão (#463, AD-146), só leitura sob /base; sem elas, nada muda.
 internal static class MontagemDoBubblewrap
 {
     // Arquivos de /etc do host necessários para TLS, .NET e resolução local; montados só se existirem.
     internal static readonly string[] EtcDoHost = ["/etc/ssl", "/etc/ca-certificates", "/etc/dotnet", "/etc/alternatives",
         "/etc/ld.so.cache", "/etc/localtime"];
+
+    // Árvores do host que o bwrap monta (ou recria) em toda sessão, de qualquer modo: nada gravável do D.A.N.T.E. pode ficar
+    // sob elas nem contê-las (#414, AD-107), ou outra sessão veria pelo caminho original.
+    internal static readonly string[] SistemaDoHost = ["/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/proc", "/dev"];
 
     internal const string InitSemRede = "exec \"$@\"";
 
@@ -70,6 +78,16 @@ internal static class MontagemDoBubblewrap
                 plano.DiretoriosGitComuns.Count > 0)
                 throw new AgentProcessStartException("Leitura isolada não monta repositório; sessão recusada.");
             a.AddRange(["--bind", Path.Combine(plano.Estado, "trabalho"), AmbienteDoSandbox.DiretorioIsolado]);
+        }
+        else if (plano.Modo == ModoDoSandbox.EscritaIsolada)
+        {
+            if (plano.DiretorioDeTrabalho != AmbienteDoSandbox.DiretorioIsolado || plano.RaizesAdicionais.Count > 0 ||
+                plano.DiretoriosGitComuns.Count > 0 || plano.AreaDeTrabalho is null || plano.ComFerramentas)
+                throw new AgentProcessStartException("Escrita isolada só monta a área de trabalho da execução; sessão recusada.");
+            a.AddRange(["--bind", plano.AreaDeTrabalho, AmbienteDoSandbox.DiretorioIsolado]);
+            var entradas = plano.Entradas ?? [];
+            for (var i = 0; i < entradas.Count; i++)
+                a.AddRange(["--ro-bind", entradas[i], AmbienteDoSandbox.DiretorioDasEntradas + "/" + (i + 1)]);
         }
         else
         {

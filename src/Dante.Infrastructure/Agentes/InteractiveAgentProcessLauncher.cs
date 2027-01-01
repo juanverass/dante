@@ -20,6 +20,9 @@ public sealed class InteractiveAgentProcessLauncher(IAgentExecutableResolver exe
     public bool SuportaSandboxDeSo(AgentKind agente) => OperatingSystem.IsLinux() && sandbox?.Suporta(agente) == true &&
         (opcoes ?? OpcoesContencaoAgentes.DoAmbiente()).Modo == ModoContencaoAgentes.Estrito;
 
+    public bool SuportaEscritaIsoladaNoSandbox(AgentKind agente) =>
+        OperatingSystem.IsLinux() && SuportaSandboxDeSo(agente) && sandbox!.SuportaEscritaIsolada(agente);
+
     public string? InstrucoesDoProjetoNoSandbox(AgentKind agente, string projeto) =>
         OperatingSystem.IsLinux() && SuportaSandboxDeSo(agente) ? sandbox!.InstrucoesDoProjeto(projeto) : null;
 

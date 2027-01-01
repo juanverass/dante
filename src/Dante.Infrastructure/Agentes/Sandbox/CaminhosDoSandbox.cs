@@ -4,6 +4,11 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 // recusa: o bwrap seguiria o link e montaria outro diretório que não o conferido.
 internal static class CaminhosDoSandbox
 {
+    // O primeiro dos outros caminhos que contém o caminho ou fica dentro dele; nulo sem sobreposição.
+    internal static string? Sobreposto(string caminho, IEnumerable<string> outros) => outros
+        .Where(outro => !string.IsNullOrWhiteSpace(outro))
+        .FirstOrDefault(outro => Contem(caminho, outro) || Contem(outro, caminho));
+
     // Diretórios do host que já são montados pelo próprio sandbox (só leitura ou sintéticos) ou que nunca podem ser
     // raiz de trabalho.
     private static readonly string[] Reservados = ["/", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/dev",

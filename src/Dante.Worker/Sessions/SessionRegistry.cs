@@ -103,6 +103,15 @@ public sealed class SessionRegistry(
                 $"Modos disponíveis: {string.Join(", ", driver.Capabilities.Modes.Select(AgentSessionModes.Name))}.");
         }
 
+        // Work area (#414, AD-107): the session is bound to the occupation before any process exists. Ending the occupation
+        // disposes the driver (the process tree dies); an occupation that ended meanwhile refuses the session here.
+        if (request.RegisteredAgent?.AreaDeTrabalho is { } occupation && !occupation.Vincular(_ => entry.DisposeDriverAsync()))
+        {
+            await FailAsync(entry, "A área de trabalho da execução não está ocupada por esta escrita; nada foi iniciado.");
+            await entry.DisposeDriverAsync();
+            return new SessionResult(false, Snapshot(entry), entry.Session.Error);
+        }
+
         // A directory of a previous run with the same session id must not hand old files to this session.
         ReleaseAttachments(entry);
         try
@@ -131,7 +140,8 @@ public sealed class SessionRegistry(
                 request.RegisteredAgent?.LeituraIsolada == true,
                 request.RegisteredAgent?.EscritaConfinada == true ? request.Context.RepositoryAlias : null,
                 // #403 (AD-133): the provider's refusal reaches the reserved session's observer before any cleanup.
-                (request.Observer as IAgentProviderErrorSink) is { } refusals ? refusals.ProviderRefusal : null),
+                (request.Observer as IAgentProviderErrorSink) is { } refusals ? refusals.ProviderRefusal : null,
+                request.RegisteredAgent?.AreaDeTrabalho),
                 cancellationToken);
             entry.ReportedModel = started.Model;
             entry.Session.MarkStarted(started);
@@ -1278,6 +1288,21 @@ public sealed class SessionRegistry(
             if (request.Context.Mode != JobExecutionMode.General || request.Context.RepositoriosVinculados.Count > 0)
                 return "Sessão de leitura isolada roda sem repositório.";
         }
+        // Escrita na área de trabalho (#414, AD-107): só sessão reservada de etapa, acima de plan, sem repositório nem
+        // vínculo, com a área pronta e driver com escrita autorizada no sandbox de SO (AD-79). Nunca junto com outro modo
+        // confinado. O driver ainda confere o sandbox efetivo e recusa sem ele.
+        if (registered.AreaDeTrabalho is { } area)
+        {
+            if (registered.EscritaConfinada || registered.LeituraConfinada || registered.LeituraIsolada)
+                return "Sessão na área de trabalho não combina com outro modo confinado.";
+            if (request.Observer is null) return "Sessão na área de trabalho só existe para a etapa de uma execução.";
+            if (request.Profile == AgentPermissionProfile.Plan || request.Context.Mode != JobExecutionMode.General ||
+                request.Context.RepositoriosVinculados.Count > 0)
+                return "Sessão na área de trabalho exige perfil de escrita e nenhum repositório.";
+            if (!area.Ativa)
+                return "A área de trabalho da execução não está ocupada por esta escrita; nada foi iniciado.";
+            if (confinamento.Recusa(request.Agent) is { } recusa) return recusa;
+        }
         // Modelo e esforço são os da versão congelada: o registro aponta para ela, então o processo também.
         var selection = request.ModelSelection ?? AgentModelSelection.CliDefault;
         if (!string.Equals(selection.Model, configuration.Modelo, StringComparison.OrdinalIgnoreCase) ||
@@ -1302,7 +1327,7 @@ public sealed class SessionRegistry(
     {
         if (servers is null || request.RegisteredAgent is not { } registered) return servers;
         // Servidores de ferramentas rodam fora do sandbox da CLI: a sessão de escrita confinada não recebe nenhum (#307).
-        if (registered.EscritaConfinada) return [];
+        if (registered.EscritaConfinada || registered.AreaDeTrabalho is not null) return [];
         // A revisão confinada recebe só o dante_coordenacao (#308).
         if (registered.LeituraConfinada) return servers.Where(server => server.Name == ServidorMcpDeCoordenacao.Nome).ToArray();
         return servers.Where(server => server.Name switch

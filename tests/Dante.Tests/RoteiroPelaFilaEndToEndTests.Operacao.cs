@@ -244,14 +244,30 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         e.Ci.Estado = EstadoDoCheckDeCi.Sucesso;
         Pronta(e, 7);
         var operacao = await OperarAsync(e, demandas: 2);
+        // A volta torna disponível agora o trabalho devolvido, e o processador o reivindica de imediato: girando a esteira a cada
+        // conferência, numa máquina lenta a leitura cai sempre no trabalho reivindicado. Devolvido para depois (a espera pela
+        // autorização), ele fica pendente sem volta nenhuma; só enquanto não há devolvido a esteira gira.
+        async Task AteDevolvidoAsync(Func<Task<bool>> condicao)
+        {
+            var limite = DateTime.UtcNow.AddSeconds(40);
+            while (!await condicao())
+            {
+                if (DateTime.UtcNow > limite)
+                    throw new TimeoutException("Trabalho não foi segurado: " + await TextoDoBancoAsync(banco,
+                        "SELECT string_agg(estado || ':' || tentativas || ':' || coalesce(ultimo_erro, '-'), '; ') FROM orquestracao.trabalhos_da_fila"));
+                if (await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE estado = 0 AND disponivel_em > now()") == 0)
+                    await e.VoltaAsync();
+                await Task.Delay(50);
+            }
+        }
         async Task SeguradoAsync(string motivo)
         {
-            await e.AteAsync(async () => (await TextoDoBancoAsync(banco, "SELECT ultimo_erro FROM orquestracao.trabalhos_da_fila WHERE estado = 0"))?.Contains(motivo) == true);
+            await AteDevolvidoAsync(async () => (await TextoDoBancoAsync(banco, "SELECT ultimo_erro FROM orquestracao.trabalhos_da_fila WHERE estado = 0"))?.Contains(motivo) == true);
             var criadas = e.A.Drivers.Created.Count;
             for (var i = 0; i < 6; i++) await e.VoltaAsync();
             Assert.Equal(criadas, e.A.Drivers.Created.Count);
             // Devolvido sem contar; reivindicado agora mesmo, ainda mostraria a tentativa desta volta.
-            await e.AteAsync(async () => await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE estado = 0 AND tentativas = 0") == 1);
+            await AteDevolvidoAsync(async () => await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE estado = 0 AND tentativas = 0") == 1);
             Assert.Equal(0L, await Escalar(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE tentativas > 1"));
         }
 
