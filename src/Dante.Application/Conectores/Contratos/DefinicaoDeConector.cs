@@ -1,3 +1,5 @@
+using Dante.Domain.Execucoes;
+
 namespace Dante.Application.Conectores;
 
 // Conector MCP declarado pelo dono do host (#404, AD-117): um arquivo por conector, fora de qualquer repositório, com
@@ -59,6 +61,11 @@ public sealed record DefinicaoDeConector
             throw new ArgumentException($"O conector declara de 1 a {MaximoDeFerramentas} ferramentas.", nameof(ferramentas));
         if (Ferramentas.Select(f => f.Nome).Distinct(StringComparer.Ordinal).Count() != Ferramentas.Count)
             throw new ArgumentException("Ferramenta declarada duas vezes.", nameof(ferramentas));
+        // A leitura de conferência (#426) é uma ferramenta de leitura declarada neste mesmo arquivo.
+        if (Ferramentas.Any(f => f.Conferencia is { } nome &&
+                !Ferramentas.Any(l => l.Risco == ClasseDeRisco.Leitura && string.Equals(l.Nome, nome, StringComparison.Ordinal))))
+            throw new ArgumentException("A leitura de conferência precisa ser uma ferramenta de leitura declarada no conector.",
+                nameof(ferramentas));
         Hash = ConectorValidator.ExigirHash(hash, nameof(hash));
     }
 

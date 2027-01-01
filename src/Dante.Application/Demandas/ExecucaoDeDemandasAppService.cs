@@ -28,7 +28,9 @@ public sealed class ExecucaoDeDemandasAppService(
     IAgenteRepository agentes,
     IVersaoDoAgenteRepository versoes,
     IMapsterTypeAdapter mapper,
-    IUnitOfWorkDaOrquestracao unidade) : IExecucaoDeDemandasAppService
+    IUnitOfWorkDaOrquestracao unidade,
+    // Os desfechos dos pedidos de conector da tentativa (#426, AD-125); sem a porta, nenhum.
+    IAprovacaoDeAcaoRepository? aprovacoes = null) : IExecucaoDeDemandasAppService
 {
     public const string RecusaDeGrupo =
         "Demanda destinada a grupo ainda não é executada; só demandas para um agente do projeto.";
@@ -143,8 +145,25 @@ public sealed class ExecucaoDeDemandasAppService(
             Versao = mapper.Mapear<VersaoDoAgente, VersaoDoAgenteDto>(versao),
             Contexto = execucao.Contexto,
             IdDoUsuarioNoCanal = execucao.IdDoUsuarioNoCanal,
-            SemRepositorio = Alias(projeto) is null
+            SemRepositorio = Alias(projeto) is null,
+            DesfechosDosPedidos = await DesfechosDosPedidosAsync(execucao.Id, cancellationToken)
         };
+    }
+
+    // Os pedidos conector.executar já terminais da tentativa (#426, AD-125). Motivo e resultado vêm gravados pelo gateway
+    // (redigidos); aqui só se garante o texto Unicode válido. O prompt codifica cada campo como literal seguro.
+    private async Task<IReadOnlyList<DesfechoDePedidoDeConectorDto>> DesfechosDosPedidosAsync(Guid idExecucao,
+        CancellationToken cancellationToken)
+    {
+        if (aprovacoes is null) return [];
+        return (await aprovacoes.ListarDaExecucaoAsync(idExecucao, cancellationToken))
+            .Where(a => a.Terminal && a.Acao == CatalogoDeAcoes.ExecutarConector.Nome)
+            .OrderBy(a => a.CriadaEm).ThenBy(a => a.Id)
+            .Select(a => new DesfechoDePedidoDeConectorDto(Conectores.PedidoDeConectorDto.CodigoDe(a.Id),
+                PayloadDaAcao.Parametro(a.Payload, "conector") ?? "?", PayloadDaAcao.Parametro(a.Payload, "ferramenta") ?? "?",
+                a.Estado.ToString(), a.Motivo is null ? null : TextoUnicode.Valido(a.Motivo),
+                a.Resultado is null ? null : TextoUnicode.Valido(a.Resultado)))
+            .ToArray();
     }
 
     public async Task<ResultadoDaDemandaDto?> ObterResultadoAsync(ProprietarioDaExecucao dono, string codigo,

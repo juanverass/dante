@@ -162,6 +162,9 @@ public sealed class ExecutorDeTarefasDaFila(
         if (entradas.TryGetValue(numero, out var entrada)) entrada.Liberacao.TrySetResult(executar);
     }
 
+    internal static bool ExecutaDemanda(AlvoDoTrabalhoDto alvo) =>
+        alvo.IdDemanda is not null && (alvo.NumeroDaEtapa == 1 || alvo.Tipo == TipoDeExecucao.Tarefa);
+
     // A confirmação falhou: quando reivindicada, a execução termina Falhou sem sessão nem processo.
     public void Abortar(long numero, string erro)
     {
@@ -173,7 +176,9 @@ public sealed class ExecutorDeTarefasDaFila(
 
     public async Task ExecutarAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, CancellationToken cancellationToken)
     {
-        if (alvo.IdDemanda is not null && alvo.NumeroDaEtapa == 1)
+        // A etapa seguinte da tentativa de uma demanda é a retomada com o desfecho dos pedidos de conector (#426, AD-125): o mesmo
+        // caminho, com o pedido montado do banco. A sessão da demanda não delega, então nenhuma etapa dela é retomada de delegação.
+        if (ExecutaDemanda(alvo))
         {
             try
             {
@@ -468,7 +473,9 @@ public sealed class ExecutorDeTarefasDaFila(
             RegisteredAgent: new AgenteDaSessao(pedido.Handle, versao, ConclusaoDaDemanda.AvisoDaExecucao)
             {
                 TetoDaExecucao = MontagemDaTarefa.PerfilEfetivo,
-                LeituraIsolada = pedido.SemRepositorio
+                LeituraIsolada = pedido.SemRepositorio,
+                // A ferramenta de efeito de um conector vira pedido desta etapa (#426); o desfecho volta numa etapa nova.
+                EtapaDosPedidos = new(alvo.IdExecucao, alvo.IdEtapa)
             },
             Observer: observador, Canal: alvo.Canal), cancellationToken);
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
@@ -507,16 +514,28 @@ public sealed class ExecutorDeTarefasDaFila(
         {
             await sessoes.CloseReservedAsync(dono, sessao.Id, CancellationToken.None);
         }
-        await controle.ConcluirAsync(resultado, CancellationToken.None);
-        var texto = controle.EstadoFinal switch
-        {
-            EstadoDaEtapa.Concluida => $"Demanda {pedido.CodigoDaDemanda} executada em {alvo.Codigo} pelo agente " +
-                $"{pedido.Handle} v{versao.Numero}; o resultado foi gravado com a conclusão por critério de aceite.",
-            EstadoDaEtapa.Cancelada => Cancelada(alvo.Codigo, null),
-            _ => $"Demanda {pedido.CodigoDaDemanda} ({alvo.Codigo}) falhou: {resultado.Erro}"
-        };
-        await AvisarAsync(alvo, texto, CancellationToken.None);
+        await controle.ConcluirComExecucaoAsync(resultado, CancellationToken.None);
+        await AvisarAsync(alvo, AvisoDaDemanda(pedido, versao.Numero, alvo.Codigo, controle.EstadoFinal, controle.EstadoDaExecucao,
+            resultado.Erro), CancellationToken.None);
     }
+
+    // O aviso ao dono pelo que foi gravado (#426, AD-125). A etapa Concluida só entregou a demanda se a execução também terminou
+    // Concluida: com pedido de conector aberto, a execução espera o desfecho; com os pedidos já encerrados, volta à fila para a
+    // etapa nova. Nos dois, o resultado ainda não foi gravado (EncerramentoDaDemanda grava no fim da execução).
+    internal static string AvisoDaDemanda(PedidoDaDemandaDto pedido, int numeroDaVersao, string codigo, EstadoDaEtapa? etapa,
+        EstadoDaExecucao? execucao, string? erro) => (etapa, execucao) switch
+    {
+        (EstadoDaEtapa.Concluida, EstadoDaExecucao.Concluida) => $"Demanda {pedido.CodigoDaDemanda} executada em {codigo} pelo agente " +
+            $"{pedido.Handle} v{numeroDaVersao}; o resultado foi gravado com a conclusão por critério de aceite.",
+        (EstadoDaEtapa.Concluida, EstadoDaExecucao.AguardandoAprovacao) => $"Demanda {pedido.CodigoDaDemanda} ({codigo}) aguarda o " +
+            "desfecho de pedido de ação em conector externo; a demanda continua numa etapa nova, e o resultado ainda não foi gravado.",
+        (EstadoDaEtapa.Concluida, EstadoDaExecucao.Pendente) => $"Demanda {pedido.CodigoDaDemanda} ({codigo}) continua numa etapa " +
+            "nova com o desfecho dos pedidos de ação em conector; o resultado ainda não foi gravado.",
+        (EstadoDaEtapa.Concluida, _) => $"Demanda {pedido.CodigoDaDemanda} ({codigo}) teve a etapa concluída, mas a execução está em " +
+            $"{execucao?.ToString() ?? "estado desconhecido"}; o resultado ainda não foi gravado.",
+        (EstadoDaEtapa.Cancelada, _) => Cancelada(codigo, null),
+        _ => $"Demanda {pedido.CodigoDaDemanda} ({codigo}) falhou: {erro}"
+    };
 
     internal enum FaseDaDemanda { Abertura, Envio, Turno }
 

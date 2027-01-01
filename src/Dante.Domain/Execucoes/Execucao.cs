@@ -245,12 +245,24 @@ public sealed class Execucao : EntidadeBase
 
     internal static string TextoCortado(string valor, int tamanhoMaximo, string parametro) =>
         string.IsNullOrWhiteSpace(valor) ? throw new ArgumentException("Texto obrigatório.", parametro)
-            : valor.Length <= tamanhoMaximo ? valor : valor[..tamanhoMaximo];
+            : Gravavel(valor, tamanhoMaximo) is { Length: > 0 } gravavel && !string.IsNullOrWhiteSpace(gravavel) ? gravavel
+            : throw new ArgumentException("Texto obrigatório.", parametro);
 
     private static string TextoCortado(string valor, string parametro) =>
         TextoCortado(valor, TamanhoMaximoDoTexto, parametro);
 
     // Textos vindos de fora (erros de processo, motivos) são cortados em vez de recusar o registro.
     internal static string? TextoOpcional(string? valor, int tamanhoMaximo = TamanhoMaximoDoTexto) =>
-        string.IsNullOrWhiteSpace(valor) ? null : valor.Length <= tamanhoMaximo ? valor : valor[..tamanhoMaximo];
+        string.IsNullOrWhiteSpace(valor) ? null : Gravavel(valor, tamanhoMaximo) is var gravavel && !string.IsNullOrWhiteSpace(gravavel)
+            ? gravavel : null;
+
+    // O texto como o ledger o aceita (#426, AD-125): sem NUL (o PostgreSQL recusa o text inteiro, e a gravação do desfecho falharia,
+    // também na recuperação), e cortado sem separar um par substituto (um emoji cortado ao meio vira caractere inválido).
+    private static string Gravavel(string valor, int tamanhoMaximo)
+    {
+        if (valor.Contains('\0', StringComparison.Ordinal)) valor = valor.Replace("\0", "", StringComparison.Ordinal);
+        if (valor.Length <= tamanhoMaximo) return valor;
+        var fim = tamanhoMaximo > 0 && char.IsHighSurrogate(valor[tamanhoMaximo - 1]) ? tamanhoMaximo - 1 : tamanhoMaximo;
+        return valor[..fim];
+    }
 }

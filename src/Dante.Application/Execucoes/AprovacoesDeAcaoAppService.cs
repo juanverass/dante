@@ -309,7 +309,10 @@ public sealed class AprovacoesDeAcaoAppService(
             return new ExecucaoDeAcaoDto(ResultadoDaExecucaoDeAcao.JaIniciada, null);
         }
         if (encerrada is { } semExecutar)
+        {
+            await RetomarDemandaAsync(aprovacao);
             return new ExecucaoDeAcaoDto(semExecutar, await DtoAsync(aprovacao, cancellationToken));
+        }
 
         // Iniciada e gravada: daqui em diante, interrupção sem desfecho é Incerta (aqui ou na recuperação).
         DesfechoDaAcaoProtegida? desfecho;
@@ -337,6 +340,7 @@ public sealed class AprovacoesDeAcaoAppService(
         // O desfecho é gravado mesmo com o pedido cancelado: a ação já rodou. Falha aqui deixa EmExecucao, e a
         // recuperação a marca Incerta.
         await unidade.SalvarAlteracoesAsync(CancellationToken.None);
+        await RetomarDemandaAsync(aprovacao);
         return new ExecucaoDeAcaoDto(resultado, await DtoAsync(aprovacao, CancellationToken.None));
     }
 
@@ -359,8 +363,11 @@ public sealed class AprovacoesDeAcaoAppService(
             aprovacao.Expirar(agora);
             // Uma decisão concorrente venceu: o restante fica para a próxima rodada, em outro escopo.
             if (!await GravouAsync(cancellationToken)) break;
+            await RetomarDemandaAsync(aprovacao);
             expiradas.Add(await DtoAsync(aprovacao, cancellationToken));
         }
+        // A cada rodada da manutenção (e na partida, pela recuperação): o que uma queda ou falha deixou esperando é retomado.
+        await RetomarEsperasAsync(cancellationToken);
         return expiradas;
     }
 
@@ -371,6 +378,7 @@ public sealed class AprovacoesDeAcaoAppService(
         {
             aprovacao.MarcarIncerta(MotivoDoReinicio, await ObservarAsync(aprovacao), relogio.GetUtcNow());
             if (!await GravouAsync(cancellationToken)) break;
+            await RetomarDemandaAsync(aprovacao);
             incertas.Add(await DtoAsync(aprovacao, cancellationToken));
         }
         return new ManutencaoDeAprovacoesDto(await ExpirarVencidasAsync(cancellationToken), incertas);
@@ -407,8 +415,31 @@ public sealed class AprovacoesDeAcaoAppService(
     {
         // Duas decisões simultâneas: só uma grava (xmin); a outra vê o pedido já decidido.
         if (!await GravouAsync(cancellationToken)) return new DecisaoDeAcaoDto(DesfechoDaDecisaoDeAcao.JaDecidida, null);
+        await RetomarDemandaAsync(aprovacao);
         return new DecisaoDeAcaoDto(desfecho, await DtoAsync(aprovacao, cancellationToken));
     }
+
+    // Pedido de conector que acabou de terminar, já gravado (#426, AD-125): a tentativa da demanda que esperava por ele é retomada
+    // numa etapa nova, em transação própria, com a execução travada e relida. Idempotente; sem a fila (sem ledger transacional),
+    // nada. Depois do commit do desfecho: uma queda ou falha aqui não desfaz a decisão nem o efeito, e a varredura da manutenção
+    // (RetomarEsperasAsync) retoma a tentativa depois.
+    private async Task RetomarDemandaAsync(AprovacaoDeAcao aprovacao)
+    {
+        if (fila is null || !aprovacao.Terminal || aprovacao.Acao != CatalogoDeAcoes.ExecutarConector.Nome) return;
+        await EsperaDosPedidosDeConector.RetomarEmTransacoesAsync(Espera(fila), unidade, [aprovacao.IdExecucao], relogio,
+            CancellationToken.None);
+    }
+
+    // A varredura durável da retomada: toda tentativa que espera pedidos de conector já todos terminais ganha a etapa nova, qualquer
+    // que tenha sido o caminho do desfecho (decisão, execução, expiração, recuperação, cancelamento pela autorização do projeto).
+    private async Task RetomarEsperasAsync(CancellationToken cancellationToken)
+    {
+        if (fila is null) return;
+        await EsperaDosPedidosDeConector.RetomarProntasAsync(Espera(fila), unidade, relogio, cancellationToken);
+    }
+
+    private EsperaDosPedidosDeConector.Servicos Espera(IFilaDeTrabalho transacional) =>
+        new(aprovacoes, execucoes, etapas, eventos, transacional, unidade);
 
     private async Task<bool> GravouAsync(CancellationToken cancellationToken)
     {

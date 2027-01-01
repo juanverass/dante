@@ -20,7 +20,9 @@ public sealed class FilaDeExecucoesAppService(
     IDelegacaoRepository delegacoes,
     IPlanoDaCoordenacaoRepository planos,
     ConfinamentoDeEscrita? confinamento = null,
-    Dante.Application.Demandas.IDemandaRepository? demandas = null) : IFilaDeExecucoesAppService
+    Dante.Application.Demandas.IDemandaRepository? demandas = null,
+    // Pedidos de conector com efeito (#426, AD-125): a tentativa da demanda espera o desfecho deles; sem a porta, não há pedido.
+    IAprovacaoDeAcaoRepository? aprovacoes = null) : IFilaDeExecucoesAppService
 {
     // Capacidade de escrita do Worker (AD-79); sem composição, a padrão (só o sandbox da própria CLI).
     private readonly ConfinamentoDeEscrita confinamento = confinamento ?? ConfinamentoDeEscrita.Padrao;
@@ -148,12 +150,17 @@ public sealed class FilaDeExecucoesAppService(
         }, null, cancellationToken: cancellationToken);
 
     public async Task<EstadoDaEtapa> ConcluirEtapaAsync(PosseDoTrabalho posse, Guid idEtapa,
+        ResultadoDaEtapaDto resultado, CancellationToken cancellationToken = default) =>
+        (await ConcluirEtapaComExecucaoAsync(posse, idEtapa, resultado, cancellationToken)).EstadoDaEtapa;
+
+    public async Task<ConclusaoDaEtapaDto> ConcluirEtapaComExecucaoAsync(PosseDoTrabalho posse, Guid idEtapa,
         ResultadoDaEtapaDto resultado, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(resultado);
         if (resultado.EstadoFinal is not (EstadoDaEtapa.Concluida or EstadoDaEtapa.Falhou or EstadoDaEtapa.Cancelada))
             throw new ArgumentException("Estado final da etapa inválido.", nameof(resultado));
         var estadoFinal = resultado.EstadoFinal;
+        var estadoDaExecucao = EstadoDaExecucao.EmExecucao;
         await fila.GravarComPosseAsync(posse, async token =>
         {
             // Travada com os ancestrais (#309): a decisão entre concluir, esperar as delegações ou retomar a origem lê o
@@ -181,6 +188,10 @@ public sealed class FilaDeExecucoesAppService(
                     // A etapa delegou (#309): a origem espera as delegações abertas ou é retomada com os desfechos.
                     if (proxima is null && await CicloDaDelegacao.AoConcluirEtapaDaOrigemAsync(Ciclo, execucao, etapa, agora, token))
                         break;
+                    // A etapa pediu ação em conector (#426): a execução espera o desfecho ou é retomada com ele numa etapa nova.
+                    if (proxima is null && aprovacoes is not null && await EsperaDosPedidosDeConector.AoConcluirEtapaAsync(
+                            new(aprovacoes, execucoes, etapas, eventos, fila, unidade), execucao, etapa, agora, token))
+                        break;
                     if (proxima is null) execucao.Concluir(agora);
                     else await fila.EnfileirarAsync(TrabalhoDaFila.AvancarExecucao(execucao, proxima,
                         ChaveDeAvanco(execucao, proxima), agora), token);
@@ -200,8 +211,9 @@ public sealed class FilaDeExecucoesAppService(
             await LiberarWorktreesAsync(execucao, agora, token, resultado.Demanda);
             await unidade.SalvarAlteracoesAsync(token);
             estadoFinal = etapa.Estado;
+            estadoDaExecucao = execucao.Estado;
         }, EstadoDoTrabalho.Concluido, cancellationToken: cancellationToken);
-        return estadoFinal;
+        return new ConclusaoDaEtapaDto(estadoFinal, estadoDaExecucao);
     }
 
     public async Task<ExecucaoInterrompidaDto> CancelarSolicitadaAsync(PosseDoTrabalho posse, AlvoDoTrabalhoDto alvo,

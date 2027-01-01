@@ -29,4 +29,11 @@ public interface IExecucaoRepository : IRepository<Execucao>
     // Tentativas de uma demanda (#406, AD-108): as execuções raiz ligadas a ela, sem rastreamento, da mais antiga para a
     // mais recente.
     Task<IReadOnlyList<Execucao>> ListarDaDemandaAsync(Guid idDemanda, CancellationToken cancellationToken = default);
+
+    // Execuções em AguardandoAprovacao com o motivo dado e sem pedido conector.executar aberto (pendente, aprovado ou em execução),
+    // fora as excluídas, mais antigas primeiro, até o limite (#426, AD-125: a varredura que retoma a tentativa da demanda cujo último
+    // pedido de conector já terminou). O filtro vem antes do limite: esperas ainda abertas não escondem as prontas. Sem rastreamento.
+    Task<IReadOnlyList<Guid>> ListarAguardandoAprovacaoAsync(string motivo, IReadOnlyCollection<Guid> excluidas, int limite,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<Guid>>([]);
 }

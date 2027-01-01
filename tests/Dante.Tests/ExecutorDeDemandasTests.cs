@@ -65,11 +65,13 @@ public sealed class ExecutorDeDemandasTests : IAsyncLifetime
         PoliticaDeRetomada.Automatica, 2, Guid.NewGuid());
 
     // O controle grava pela fila do próprio escopo; o teste lê o que ela registrou.
-    private static (ExecucaoSobPosse Controle, List<ResultadoDaEtapaDto> Gravacoes) Controle()
+    // A execução fica, com a etapa Concluida, no estado pedido (Concluida por padrão; #426: AguardandoAprovacao ou Pendente).
+    private static (ExecucaoSobPosse Controle, List<ResultadoDaEtapaDto> Gravacoes) Controle(
+        EstadoDaExecucao execucaoAoConcluir = EstadoDaExecucao.Concluida)
     {
         var trabalho = new TrabalhoReivindicado(Guid.NewGuid(), TipoDeTrabalho.AvancarExecucao, Alvo.IdExecucao, Alvo.IdEtapa,
             null, "demanda:x", 2, 5, 3, DateTimeOffset.UtcNow.AddMinutes(5), "teste", Guid.NewGuid());
-        var registro = new FilaQueRegistra();
+        var registro = new FilaQueRegistra { ExecucaoAoConcluir = execucaoAoConcluir };
         return (new ExecucaoSobPosse(new ServiceCollection().AddSingleton<IFilaDeExecucoesAppService>(registro)
                 .BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
             trabalho, Alvo, CancellationToken.None, () => Task.CompletedTask), registro.Concluidas);
@@ -232,6 +234,37 @@ public sealed class ExecutorDeDemandasTests : IAsyncLifetime
         Assert.Contains(avisos.Mensagens, m => m.Contains("D3", StringComparison.Ordinal));
     }
 
+    // #426 (AD-125): a etapa que pediu ação em conector termina Concluida, mas a demanda só foi entregue quando a execução terminou.
+    // Esperando o pedido ou de volta à fila para a etapa nova, o aviso não diz que a demanda foi executada nem que o resultado foi
+    // gravado; na entrega final, diz.
+    [Theory]
+    [InlineData(EstadoDaExecucao.AguardandoAprovacao, "aguarda o desfecho de pedido de ação em conector externo")]
+    [InlineData(EstadoDaExecucao.Pendente, "continua numa etapa nova com o desfecho dos pedidos")]
+    [InlineData(EstadoDaExecucao.Concluida, "o resultado foi gravado com a conclusão por critério de aceite")]
+    public async Task AvisoSoDizQueADemandaFoiExecutadaQuandoAExecucaoTerminou(EstadoDaExecucao execucaoAoConcluir, string esperado)
+    {
+        pedidos.Pedido = Pedido(JobExecutionContext.General(raiz));
+        var avisos = new AvisosDoTelegram();
+        var (controle, gravacoes) = Controle(execucaoAoConcluir);
+        var execucao = Executor(avisos).ExecutarAsync(Alvo, controle, CancellationToken.None);
+        var driver = await DriverComTurnoAsync();
+        driver.Emit(new MessageCompletedEvent("m1",
+            "Pedi a reunião.\n<<<CONCLUSAO\n1: ATENDIDO | ok\n2: ATENDIDO | ok\nCONCLUSAO>>>"));
+        driver.Emit(new TurnCompletedEvent(AgentTurnOutcome.Completed));
+        await execucao.WaitAsync(TimeSpan.FromSeconds(10));
+        for (var i = 0; i < 400 && avisos.Mensagens.Count == 0; i++) await Task.Delay(25);
+
+        Assert.Equal(EstadoDaEtapa.Concluida, Assert.Single(gravacoes).EstadoFinal);
+        Assert.Equal(execucaoAoConcluir, controle.EstadoDaExecucao);
+        var aviso = Assert.Single(avisos.Mensagens);
+        Assert.Contains("D3", aviso);
+        Assert.Contains(esperado, aviso);
+        var entregue = execucaoAoConcluir == EstadoDaExecucao.Concluida;
+        Assert.Equal(entregue, aviso.Contains("executada em", StringComparison.Ordinal));
+        Assert.Equal(entregue, aviso.Contains("resultado foi gravado", StringComparison.Ordinal));
+        if (!entregue) Assert.Contains("o resultado ainda não foi gravado", aviso);
+    }
+
     [Fact]
     public void LimiteDoProviderEReconhecidoSemCopiarASaida()
     {
@@ -282,6 +315,19 @@ public sealed class ExecutorDeDemandasTests : IAsyncLifetime
     private sealed class FilaQueRegistra : IFilaDeExecucoesAppService
     {
         public List<ResultadoDaEtapaDto> Concluidas { get; } = [];
+        public EstadoDaExecucao ExecucaoAoConcluir { get; init; } = EstadoDaExecucao.Concluida;
+
+        public Task<ConclusaoDaEtapaDto> ConcluirEtapaComExecucaoAsync(PosseDoTrabalho posse, Guid idEtapa,
+            ResultadoDaEtapaDto resultado, CancellationToken cancellationToken = default)
+        {
+            Concluidas.Add(resultado);
+            return Task.FromResult(new ConclusaoDaEtapaDto(resultado.EstadoFinal, resultado.EstadoFinal switch
+            {
+                EstadoDaEtapa.Concluida => ExecucaoAoConcluir,
+                EstadoDaEtapa.Falhou => EstadoDaExecucao.Falhou,
+                _ => EstadoDaExecucao.Cancelada
+            }));
+        }
 
         public Task IniciarEtapaAsync(PosseDoTrabalho posse, Guid idEtapa, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;

@@ -21,7 +21,9 @@ namespace Dante.Infrastructure.Conectores;
 //     "leitura": ["/opt/mcp"],                                             (stdio, opcional: visível só leitura no sandbox)
 //     "credencial": { "referencia": "secret://host/BUSCA_TOKEN", "variavel": "BUSCA_API_KEY" },   (opcional; http sem variável)
 //     "limites": { "prazoSegundos": 20, "tamanhoMaximoDaRespostaKiB": 256, "memoriaMiB": 256, "tarefas": 32 },
-//     "ferramentas": [ { "nome": "buscar", "risco": "leitura", "schema": { "type": "object", ... } } ] }
+//     "ferramentas": [ { "nome": "buscar", "risco": "leitura", "schema": { "type": "object", ... } },
+//                      { "nome": "criar", "risco": "efeito_externo", "schema": { ... }, "conferencia": "buscar" } ] }
+//                                                         (conferencia, opcional, #426: leitura que informa o estado de um Incerto)
 //
 // Fail closed por arquivo: link, FIFO ou outro arquivo especial, arquivo grande demais, ilegível, JSON inválido, campo
 // desconhecido ou repetido, valor fora da faixa, id diferente do nome do arquivo, ou credencial que aponta para uma
@@ -37,7 +39,7 @@ internal sealed class CatalogoDeConectoresEmArquivo(string diretorio, Repository
         ["versao", "id", "transporte", "executavel", "argumentos", "leitura", "url", "credencial", "limites", "ferramentas"];
     private static readonly string[] CamposDaCredencial = ["referencia", "variavel"];
     private static readonly string[] CamposDosLimites = ["prazoSegundos", "tamanhoMaximoDaRespostaKiB", "memoriaMiB", "tarefas"];
-    private static readonly string[] CamposDaFerramenta = ["nome", "risco", "schema"];
+    private static readonly string[] CamposDaFerramenta = ["nome", "risco", "schema", "conferencia"];
 
     // Variáveis que o cliente sempre define no processo do conector; a credencial não pode substituí-las.
     internal static readonly string[] VariaveisFixas = ["PATH", "HOME", "TMPDIR", "LANG"];
@@ -223,7 +225,8 @@ internal sealed class CatalogoDeConectoresEmArquivo(string diretorio, Repository
             (hash, forma) = (SchemaCanonico.Hash(schema), SchemaCanonico.Forma(schema));
         }
         catch (FormatException) { throw new ArquivoInvalido("O schema de uma ferramenta precisa ser um objeto JSON sem chave repetida."); }
-        return new FerramentaDeclarada(Texto(elemento, "nome"), risco, hash, forma);
+        return new FerramentaDeclarada(Texto(elemento, "nome"), risco, hash, forma,
+            elemento.TryGetProperty("conferencia", out _) ? Texto(elemento, "conferencia") : null);
     }
 
     private static JsonElement Objeto(JsonElement elemento, string[] campos, string nome)

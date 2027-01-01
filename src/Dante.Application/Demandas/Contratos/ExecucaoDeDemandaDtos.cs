@@ -39,7 +39,15 @@ public sealed record PedidoDaDemandaDto
     public string Contexto { get; init; } = "";
     public long IdDoUsuarioNoCanal { get; init; }
     public bool SemRepositorio { get; init; }
+    // Pedidos de conector com efeito já encerrados nesta tentativa (#426, AD-125), dos mais antigos para os mais novos: a etapa
+    // retomada recebe o desfecho de cada um como dado não confiável.
+    public IReadOnlyList<DesfechoDePedidoDeConectorDto> DesfechosDosPedidos { get; init; } = [];
 }
+
+// O desfecho de um pedido conector.executar como o agente o recebe: código, conector, ferramenta, estado final, motivo e o
+// resultado (o texto do conector ou o estado lido pela conferência), já redigidos e cortados pelo gateway.
+public sealed record DesfechoDePedidoDeConectorDto(string Codigo, string Conector, string Ferramenta, string Estado, string? Motivo,
+    string? Resultado);
 
 // Último resultado gravado para a demanda, com a execução que o produziu.
 public sealed record ResultadoDaDemandaDto(string CodigoDaDemanda, string CodigoDaExecucao, string Resultado,

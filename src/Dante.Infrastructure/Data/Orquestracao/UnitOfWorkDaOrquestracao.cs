@@ -36,6 +36,18 @@ public sealed class UnitOfWorkDaOrquestracao(OrquestracaoDbContext context) : Un
             entrada.State = EntityState.Detached;
     }
 
+    public async Task RecarregarAsync(IEnumerable<object> entidades, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(entidades);
+        // Alteração só em memória aparece Unchanged até a detecção: ela não é sobrescrita.
+        context.ChangeTracker.DetectChanges();
+        foreach (var entidade in entidades)
+        {
+            var entrada = context.Entry(entidade);
+            if (entrada.State == EntityState.Unchanged) await entrada.ReloadAsync(cancellationToken);
+        }
+    }
+
     private static string? RecusaDasDemandas(DbUpdateException exception)
     {
         if (exception.InnerException is not PostgresException { SqlState: PostgresErrorCodes.RestrictViolation } banco

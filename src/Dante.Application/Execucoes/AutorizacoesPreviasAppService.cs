@@ -22,8 +22,14 @@ public sealed class AutorizacoesPreviasAppService(
     // Autorização por projeto (#419, AD-112): sem o cadastro de projetos e agentes, ela não é proposta.
     Dante.Application.Demandas.IProjetoOperacionalRepository? projetos = null,
     Dante.Application.Agentes.IAgenteRepository? agentes = null,
-    Dante.Application.Agentes.IVersaoDoAgenteRepository? versoes = null) : IAutorizacoesPreviasAppService
+    Dante.Application.Agentes.IVersaoDoAgenteRepository? versoes = null,
+    // A retomada da tentativa de demanda que esperava um pedido de conector que a pausa ou a revogação cancelou (#426, AD-125).
+    IEtapaDaExecucaoRepository? etapas = null,
+    IEventoDeOrquestracaoRepository? eventosDaOrquestracao = null) : IAutorizacoesPreviasAppService
 {
+    // Execuções de pedidos conector.executar que a transação corrente cancelou; só valem depois do commit dela.
+    private readonly HashSet<Guid> esperasACancelar = [];
+
     private const int LimiteDaLista = 20;
     // Uma operação permanente acumula Issues sem fim; a consulta mostra as em curso e estas últimas encerradas.
     private const int EncerradasNaConsulta = 50;
@@ -228,6 +234,7 @@ public sealed class AutorizacoesPreviasAppService(
         {
             await fila.ExecutarEmTransacaoAsync(async token =>
             {
+                esperasACancelar.Clear();
                 foreach (var idAutorizacao in ids)
                 {
                     if (await autorizacoes.ObterParaAtualizarAsync(idAutorizacao, token) is not { } a || !dono.EDono(a.CanalDoDono, a.IdDoDono) ||
@@ -247,6 +254,7 @@ public sealed class AutorizacoesPreviasAppService(
         {
             throw new InvalidOperationException("Nada mudou: uma autorização ou ação aprovada acabou de mudar. Consulte e tente de novo.");
         }
+        await RetomarEsperasAsync();
         var dtos = new List<AutorizacaoPreviaDto>();
         foreach (var a in mudadas) dtos.Add(await DtoAsync(a, cancellationToken));
         return dtos;
@@ -259,8 +267,24 @@ public sealed class AutorizacoesPreviasAppService(
         if (!autorizacao.PorProjeto || autorizacao.Estado is not (EstadoDaAutorizacaoPrevia.Pausada or EstadoDaAutorizacaoPrevia.Revogada)) return;
         var agora = relogio.GetUtcNow();
         foreach (var aprovada in await aprovacoes.ListarAprovadasPelaAutorizacaoAsync(autorizacao.Id, cancellationToken))
+        {
             aprovada.Cancelar(autorizacao.Estado == EstadoDaAutorizacaoPrevia.Pausada
                 ? "A autorização do projeto foi pausada; nada foi executado." : "A autorização do projeto foi revogada; nada foi executado.", agora);
+            if (aprovada.Acao == CatalogoDeAcoes.ExecutarConector.Nome) esperasACancelar.Add(aprovada.IdExecucao);
+        }
+    }
+
+    // Depois do commit do cancelamento (#426, AD-125): a tentativa da demanda que esperava o pedido cancelado, se era o último aberto
+    // da etapa, ganha a etapa nova com o desfecho, cada uma em transação própria. Falha aqui não desfaz a pausa nem a revogação; a
+    // varredura da manutenção das aprovações retoma depois. Sem as portas da orquestração, só a varredura.
+    private async Task RetomarEsperasAsync()
+    {
+        var ids = esperasACancelar.ToArray();
+        esperasACancelar.Clear();
+        if (ids.Length == 0 || etapas is null || eventosDaOrquestracao is null) return;
+        await EsperaDosPedidosDeConector.RetomarEmTransacoesAsync(
+            new EsperaDosPedidosDeConector.Servicos(aprovacoes, execucoes, etapas, eventosDaOrquestracao, fila, unidade), unidade, ids,
+            relogio, CancellationToken.None);
     }
 
     public async Task<IReadOnlyList<AutorizacaoPreviaDto>> ListarAsync(ProprietarioDaExecucao dono,
@@ -297,6 +321,7 @@ public sealed class AutorizacoesPreviasAppService(
                 // entre a consulta e esta gravação sem mudar a versão da autorização, e ficaria aprovada para depois da retomada.
                 await fila.ExecutarEmTransacaoAsync(async token =>
                 {
+                    esperasACancelar.Clear();
                     autorizacao = await autorizacoes.ObterParaAtualizarAsync(id, token) ??
                         throw new InvalidOperationException("Autorização prévia não encontrada.");
                     mudanca(autorizacao);
@@ -311,6 +336,7 @@ public sealed class AutorizacoesPreviasAppService(
             throw new InvalidOperationException(
                 $"Nada mudou: {autorizacao.Alias ?? "o projeto"} já tem outra autorização em vigor, ou esta acabou de mudar. Consulte e tente de novo.");
         }
+        await RetomarEsperasAsync();
         return await DtoAsync(autorizacao, cancellationToken);
     }
 

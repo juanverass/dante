@@ -42,6 +42,11 @@ public interface IFilaDeExecucoesAppService
     Task<Dante.Domain.Execucoes.EstadoDaEtapa> ConcluirEtapaAsync(PosseDoTrabalho posse, Guid idEtapa,
         ResultadoDaEtapaDto resultado, CancellationToken cancellationToken = default);
 
+    // O mesmo que ConcluirEtapaAsync, devolvendo também o estado gravado da execução (#426, AD-125): quem avisa o dono só diz que a
+    // execução terminou quando ela terminou.
+    Task<ConclusaoDaEtapaDto> ConcluirEtapaComExecucaoAsync(PosseDoTrabalho posse, Guid idEtapa,
+        ResultadoDaEtapaDto resultado, CancellationToken cancellationToken = default);
+
     // Pedido de cancelamento do dono (#305) honrado por quem tem a posse: etapa não terminal e execução Cancelada com o
     // motivo do pedido, trabalho Descartado, numa transação sob posse. Execução já terminal: só o trabalho termina, e o
     // resultado volta com PorCancelamento=false (nenhuma transição gravada, nenhum aviso a dar).
