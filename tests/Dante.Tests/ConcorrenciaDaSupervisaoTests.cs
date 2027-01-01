@@ -356,6 +356,8 @@ public sealed class ConcorrenciaDaSupervisaoTests
         await Esperar(() => Volatile.Read(ref emCurso) == SocketDaSupervisao.MaximoDeConexoes);
 
         var conectou = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Antes da conexão: a carência conta a partir dela, e um atraso da máquina no meio só aumenta o tempo medido.
+        var inicio = Environment.TickCount64;
         var lento = ClienteDaSupervisao.EnviarAsync(pasta.Canal, UidAtual, ["execucoes"], async token =>
         {
             conectou.SetResult();
@@ -364,7 +366,6 @@ public sealed class ConcorrenciaDaSupervisaoTests
         await conectou.Task.WaitAsync(Prazo);
         // Garante que o cliente lento é a recusa mais antiga antes de as outras ocuparem as vagas.
         await Task.Delay(100, prazo.Token);
-        var inicio = Environment.TickCount64;
         var parados = await Parados(pasta, SocketDaSupervisao.MaximoDeRecusas, prazo.Token);
         try
         {
