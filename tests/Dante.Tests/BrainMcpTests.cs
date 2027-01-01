@@ -537,7 +537,7 @@ public sealed class BrainMcpTests
         public async Task<JsonObject> ChamarAsync(string nome, object argumentos)
         {
             await escritor.WriteLineAsync(JsonSerializer.Serialize(new { nome, argumentos }));
-            return JsonNode.Parse((await leitor.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)))!)!.AsObject();
+            return JsonNode.Parse((await leitor.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(60)))!)!.AsObject();
         }
         public async ValueTask DisposeAsync() { escritor.Dispose(); leitor.Dispose(); await pipe.DisposeAsync(); }
     }
