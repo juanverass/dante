@@ -62,6 +62,9 @@ public sealed class FilaDeTrabalhoPostgreSql(OrquestracaoDbContext context, Time
         context.Set<TrabalhoDaFila>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.ChaveDeDeduplicacao == chaveDeDeduplicacao, cancellationToken);
 
+    public Task<TrabalhoDaFila?> ObterPorIdAsync(Guid idTrabalho, CancellationToken cancellationToken = default) =>
+        context.Set<TrabalhoDaFila>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == idTrabalho, cancellationToken);
+
     public async Task ExecutarEmTransacaoAsync(Func<CancellationToken, Task> gravacao,
         CancellationToken cancellationToken = default)
     {

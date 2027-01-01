@@ -31,6 +31,12 @@ public interface IAprovacoesDeAcaoAppService
     // equipe, agente, versão, projeto, modelo, prazo ou limite de uso): ForaDaAutorizacao, com o motivo, e o pedido continua pendente.
     Task<DecisaoDeAcaoDto> AprovarPorAutorizacaoPreviaAsync(Guid id, CancellationToken cancellationToken = default);
 
+    // Escrita em planilha numa execução automática (#430, AD-130): só a autorização por projeto conferida pelo chamador responde, e, com
+    // ela travada, a escrita precisa caber num limite dela para a planilha do ID que o pedido viu. Revogada, pausada, trocada por outra ou
+    // fora dos limites: ForaDaAutorizacao, o pedido continua pendente para o dono e nenhum uso é contado.
+    Task<DecisaoDeAcaoDto> AprovarEscritaEmPlanilhaPorAutorizacaoAsync(Guid id, Guid idAutorizacaoConferida, string idDaPlanilha,
+        CancellationToken cancellationToken = default);
+
     Task<DecisaoDeAcaoDto> RecusarAsync(ProprietarioDaExecucao decisor, Guid id, string? motivo,
         CancellationToken cancellationToken = default);
 

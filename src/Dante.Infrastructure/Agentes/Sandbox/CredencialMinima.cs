@@ -61,6 +61,9 @@ internal static class CredencialMinima
         if (oauth["expiresAt"] is not JsonValue expira || expira.GetValueKind() != JsonValueKind.Number ||
             !expira.TryGetValue<long>(out var milissegundos))
             throw new CredencialDoSandboxInsuficienteException("Credencial do Claude no host sem vencimento.");
+        // Fora do intervalo do DateTimeOffset, a conversão lançaria fora deste tratamento e derrubaria a conferência (#512).
+        if (milissegundos < DateTimeOffset.MinValue.ToUnixTimeMilliseconds() || milissegundos > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+            throw new CredencialDoSandboxInsuficienteException("Credencial do Claude no host com vencimento fora do intervalo de datas.");
         var vencimento = DateTimeOffset.FromUnixTimeMilliseconds(milissegundos);
         if (vencimento - agora < validadeMinima)
             throw new CredencialDoSandboxInsuficienteException(

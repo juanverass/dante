@@ -94,6 +94,55 @@ public sealed class PlanoDaEsteiraAppService(
         };
     }
 
+    // O plano da correção de uma PR devolvida pela revisão humana (#240, AD-165): os mesmos gates de agentes da escrita (grupo no modo
+    // Roteiro e no repositório, implementador com escrita confinada e cota, revisor independente confinado, mutações só com aprovação),
+    // sem a seleção da Issue nova (a devolvida está em revisão, não pronta, e a PR já existe). Pela diretriz do dono, quem corrige é
+    // Claude e quem revisa é Codex, e o roteiro termina na aprovação do resultado: sem isso, o grupo não corrige.
+    public async Task<PlanoDaEsteiraDto> PlanejarCorrecaoAsync(PedidoDoPlanoDaEsteiraDto pedido,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pedido);
+        var agentes = await AgentesAsync(pedido, pedido.Alias, null, cancellationToken);
+        // Todo papel que pode escrever na correção: o de cada passo que escreve (implementar e corrigir) e cada implementador da
+        // continuidade por cota, que pode receber a escrita no meio do passo (#344). Nenhum deles pode ser outro agente que não o Claude,
+        // para a escrita nunca passar a outro driver; e todo passo de revisão é do Codex.
+        var configuracao = agentes.Configuracao;
+        var escrevem = (configuracao?.Roteiro.Where(p => p.Escreve).Select(p => p.Papel) ?? [])
+            .Concat(configuracao?.Continuidade?.Implementadores ?? []).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var revisam = (configuracao?.Roteiro.Where(p => p.Tipo == TipoDePassoDoRoteiro.Revisar).Select(p => p.Papel) ?? [])
+            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var escritor = agentes.Escritor;
+        if (!escritor.Bloqueia && agentes.Lista.FirstOrDefault(a => escrevem.Contains(a.Papel) && a.Driver != AgentKind.Claude) is { } outro)
+            escritor = new(GateDaEsteira.AgenteEscritor, SituacaoDoGateDaEsteira.Bloqueado,
+                $"A correção devolvida pela revisão é do Claude; o papel {outro.Papel} ({outro.Handle}, {outro.Driver}) escreveria nela.");
+        var revisao = agentes.Revisao;
+        if (!revisao.Bloqueia && agentes.Lista.FirstOrDefault(a => revisam.Contains(a.Papel) && a.Driver != AgentKind.Codex) is { } revisor)
+            revisao = new(GateDaEsteira.RevisorIndependente, SituacaoDoGateDaEsteira.Bloqueado,
+                $"A correção devolvida pela revisão é revisada pelo Codex; o revisor seria {revisor.Papel} ({revisor.Handle}, {revisor.Driver}).");
+        if (!revisao.Bloqueia && agentes.Configuracao?.Roteiro.Any(p => p.Tipo == TipoDePassoDoRoteiro.AprovacaoHumana) != true)
+            revisao = new(GateDaEsteira.RevisorIndependente, SituacaoDoGateDaEsteira.Bloqueado,
+                $"O roteiro do grupo {agentes.Resolucao?.Nome} não termina na aprovação do resultado; a correção não seria publicada.");
+        var lida = new SelecaoDeCandidatasDto { Alias = pedido.Alias, Situacao = SituacaoDaSelecao.Concluida, ObtidaEm = relogio.GetUtcNow() };
+        var gates = new List<GateDaEsteiraDto> { escritor, revisao, GateDasMutacoes() };
+        return new PlanoDaEsteiraDto
+        {
+            Pedido = pedido,
+            ObtidoEm = relogio.GetUtcNow(),
+            Situacao = gates.Any(g => g.Bloqueia) ? SituacaoDoPlanoDaEsteira.Bloqueado : SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana,
+            Selecao = lida,
+            Grupo = agentes.Resolucao?.Nome,
+            VersaoDoGrupo = agentes.Resolucao?.Versao?.Numero,
+            HashDoGrupo = agentes.Resolucao?.Versao?.HashDaConfiguracao,
+            Agentes = agentes.Lista,
+            Implementador = escritor.Bloqueia ? null : agentes.Implementador,
+            Revisor = revisao.Bloqueia ? null : agentes.Revisor,
+            Etapas = Etapas(agentes),
+            Gates = gates,
+            Riscos = Riscos(agentes),
+            HashDaIdentidade = HashDaIdentidade(lida, null, agentes)
+        };
+    }
+
     // ---- (a) e (b): seleção da AD-80 ----
 
     // A seleção lê, nesta ordem, alias e política, a conexão e o repositório no provedor. Sem versão da política, a

@@ -1095,6 +1095,39 @@ public sealed class ProvedorDeCodigoGitHubTests : IDisposable
         }
     }
 
+    // #240 (AD-165): as revisões da PR, com o tipo da conta e a App que agiu, para o sinal de devolução. Só leitura.
+    [Fact]
+    public async Task RevisoesDaPrTrazemEstadoAutorCommitEAppQueAgiu()
+    {
+        Repositorio();
+        var repositorio = new RepositorioDeCodigo("@app", "dono/app", null, Conexao).Confirmado(42);
+        JsonObject Revisao(long id, string estado, long autor, string tipo, bool viaApp = false) => new()
+        {
+            ["id"] = id, ["state"] = estado, ["body"] = "Corrija o teste.", ["commit_id"] = Head.ToUpperInvariant(),
+            ["submitted_at"] = "2026-12-20T10:00:00Z",
+            ["user"] = new JsonObject { ["id"] = autor, ["login"] = tipo == "Bot" ? "app[bot]" : "pessoa", ["type"] = tipo },
+            ["performed_via_github_app"] = viaApp ? new JsonObject { ["id"] = 9 } : null
+        };
+        github.Em($"{Raiz}/pulls/12/reviews?per_page=100&page=1", Ok(new JsonArray(
+            Revisao(1, "CHANGES_REQUESTED", 7, "User"), Revisao(2, "APPROVED", 8, "Bot"), Revisao(3, "COMMENTED", 7, "User", viaApp: true),
+            Revisao(4, "DISMISSED", 7, "User"))));
+
+        var lista = await Provedor().ListarRevisoesAsync(repositorio, 12);
+        Assert.True(lista.Completa);
+        Assert.Equal([EstadoDaRevisaoDePullRequest.PedeAlteracoes, EstadoDaRevisaoDePullRequest.Aprovada, EstadoDaRevisaoDePullRequest.Comentario,
+            EstadoDaRevisaoDePullRequest.Descartada], lista.Revisoes.Select(r => r.Estado));
+        Assert.Equal([true, false, true, true], lista.Revisoes.Select(r => r.Autor!.Humano));
+        Assert.Equal([false, false, true, false], lista.Revisoes.Select(r => r.ViaApp));
+        Assert.All(lista.Revisoes, r => Assert.Equal(Head, r.ShaDoCommit));
+        Assert.Equal("Corrija o teste.", lista.Revisoes[0].CorpoNaoConfiavel);
+        // Além da emissão do token de instalação, só GET.
+        Assert.DoesNotContain(github.Requisicoes, r => r.Metodo != HttpMethod.Get && r.Url != Emissao);
+
+        github.Em($"{Raiz}/pulls/12/reviews?per_page=100&page=1", Ok(new JsonArray(Revisao(1, "SOMETHING", 7, "User"))));
+        Assert.Equal(MotivoDaFalhaDeCodigo.Inconsistente,
+            (await Assert.ThrowsAsync<FalhaNoProvedorDeCodigoException>(() => Provedor().ListarRevisoesAsync(repositorio, 12))).Motivo);
+    }
+
     [Fact]
     public void PortaNaoTemMetodoDeEscrita()
     {

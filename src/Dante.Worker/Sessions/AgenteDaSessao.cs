@@ -35,9 +35,18 @@ public sealed record AgenteDaSessao(string Handle, VersaoDoAgenteDto Versao, str
     // (sem banco, escopo autorizado ou credencial), a sessão é recusada.
     public bool LeituraIsolada { get; init; }
 
+    // Execução automática de uma demanda (#430, AD-130): a execução e a etapa, fixadas pelo executor, por onde o canal de planilhas da
+    // leitura isolada vê só as planilhas do projeto e transforma a escrita em pedido no gateway. Nulo nas sessões interativas.
+    public Dante.Application.Planilhas.EscopoDePlanilhasDaExecucao? PlanilhasDaExecucao { get; init; }
+
     // Delegação (#309, PR 3): a sessão da etapa de origem (delega) ou da subordinada (entrega o resultado) recebe o
     // dante_coordenacao no perfil deste escopo, fixado pelo orquestrador; o agente nunca informa execução, etapa nem dono.
     public Dante.Worker.Coordenacao.EscopoDeCoordenacao? Coordenacao { get; init; }
+
+    // Memória do projeto (#421, AD-123): sessão sem mensagem do Telegram cuja versão concede memória recebe o dante_brain neste
+    // escopo, fixado pelo orquestrador na abertura (dono da raiz, espaço/projeto do Brain do projeto operacional). Null: sem
+    // memória, como antes.
+    public Dante.Application.SegurancaDoBrain.MemoriaDaSessaoDto? Memoria { get; init; }
 
     public AgentPermissionProfile PerfilMaximo => TetoDaExecucao is { } teto &&
         ConfiguracaoDoAgente.Amplitude(teto) < ConfiguracaoDoAgente.Amplitude(Configuracao.PerfilMaximo)

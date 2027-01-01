@@ -72,8 +72,9 @@ public sealed record ReivindicacaoDeIssue : ComandoDeMutacaoDeCodigo
         IdDaIssue = CodigoValidator.ExigirPositivo(idDaIssue, nameof(idDaIssue));
         Remover = CodigoValidator.ExigirLabels([remover], nameof(remover))[0];
         Adicionar = CodigoValidator.ExigirLabels([adicionar], nameof(adicionar))[0];
-        // Só a transição do claim: a de revisão é de outra ação (#352).
-        if (!TransicoesDeStatus.Permitida(Remover, Adicionar) || Remover != PoliticaDaEsteira.LabelPronta)
+        // Só as transições do claim: a da Issue pronta e a da PR devolvida pela revisão humana (#240, AD-165). A de revisão é de outra
+        // ação (#352).
+        if (!TransicoesDeStatus.Permitida(Remover, Adicionar) || Adicionar != TransicoesDeStatus.EmAndamento)
             throw new ArgumentException("Transição de status fora das definidas.", nameof(adicionar));
         Comentario = CodigoValidator.ExigirTextoLongo(comentario, 2000, nameof(comentario));
         BranchDaBase = CodigoValidator.ExigirBranch(branchDaBase, nameof(branchDaBase));
@@ -132,6 +133,9 @@ public sealed record PublicacaoDeBranch : ComandoDeMutacaoDeCodigo
     public string BranchDaBase { get; }
     public int Commits { get; }
     public int Arquivos { get; }
+    // Os merges da branch principal que o ledger da execução prova (#423, AD-134), para a inspeção imediatamente antes do push.
+    // Não vão ao payload: são relidos dos eventos na remontagem, e a inspeção só os aceita com os pais registrados.
+    public IReadOnlyDictionary<string, MergeAutorizadoDto> Merges { get; init; } = new Dictionary<string, MergeAutorizadoDto>();
 
     public override IReadOnlyDictionary<string, string> Parametros() => new Dictionary<string, string>
     {
@@ -322,6 +326,9 @@ public sealed record AtualizacaoDeBranch : ComandoDeMutacaoDeCodigo
     public string BranchDaBase { get; }
     public int Commits { get; }
     public int Arquivos { get; }
+    // Os merges da branch principal que o ledger da execução prova (#423, AD-134), para a inspeção imediatamente antes do push.
+    // Não vão ao payload: são relidos dos eventos na remontagem, e a inspeção só os aceita com os pais registrados.
+    public IReadOnlyDictionary<string, MergeAutorizadoDto> Merges { get; init; } = new Dictionary<string, MergeAutorizadoDto>();
 
     public override IReadOnlyDictionary<string, string> Parametros() => new Dictionary<string, string>
     {
@@ -359,15 +366,17 @@ public abstract record DesfechoDaMutacaoDeCodigo
     public sealed record Incerta(string Mensagem, string? EstadoObservado) : DesfechoDaMutacaoDeCodigo;
 }
 
-// Transições de status que uma mutação pode fazer (backlog.md): o claim (ready → in-progress, #350) e o encaminhamento
-// para revisão (in-progress → review, #352), cada uma só pela própria ação. Qualquer outra é recusada.
+// Transições de status que uma mutação pode fazer (backlog.md): o claim (ready → in-progress, #350), a retomada da PR devolvida pela
+// revisão humana (review → in-progress, #240, AD-165, também pelo claim) e o encaminhamento para revisão (in-progress → review, #352),
+// cada uma só pela própria ação. Qualquer outra é recusada.
 public static class TransicoesDeStatus
 {
     public const string EmAndamento = "status:in-progress";
     public const string EmRevisao = "status:review";
 
     public static bool Permitida(string de, string para) =>
-        (de == PoliticaDaEsteira.LabelPronta && para == EmAndamento) || (de == EmAndamento && para == EmRevisao);
+        (de == PoliticaDaEsteira.LabelPronta && para == EmAndamento) || (de == EmRevisao && para == EmAndamento) ||
+        (de == EmAndamento && para == EmRevisao);
 }
 
 // O que o D.A.N.T.E. encontrou ao inspecionar localmente uma branch para publicação (#350): o commit dela, quantos
@@ -377,4 +386,8 @@ public sealed record InspecaoDePublicacaoDto(string Commit, string Base, int Com
 // O que o D.A.N.T.E. encontrou ao inspecionar localmente o avanço de uma branch já publicada (#416): o commit da branch local,
 // o head esperado (ancestral dele, sobre a base), quantos commits há de head a commit, quantos arquivos de base a commit, e a
 // primeira violação (nula quando pode avançar).
+// Um merge da branch principal na branch da PR que o ledger prova (#423, AD-134): os pais registrados, na ordem, e a árvore Git
+// exata que foi validada (e revisada, no conflito). O commit publicado precisa ter exatamente essa árvore.
+public sealed record MergeAutorizadoDto(string PrimeiroPai, string Principal, string Arvore);
+
 public sealed record InspecaoDeAtualizacaoDto(string Commit, string Base, string Head, int Commits, int Arquivos, string? Violacao);

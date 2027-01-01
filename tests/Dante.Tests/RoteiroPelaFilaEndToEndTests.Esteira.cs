@@ -267,14 +267,22 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
 
         public async Task AteAsync(Func<Task<bool>> condicao)
         {
+            // Cada volta rearma o trabalho devolvido, que é reivindicado na hora. Entre as voltas, a condição é observada por uma janela
+            // crescente, sem rearmar: com a máquina lenta, um estado de passagem (devolvido à fila, com o motivo) ainda é visto.
             var limite = DateTime.UtcNow.AddSeconds(40);
+            var janela = TimeSpan.FromMilliseconds(50);
             while (!await condicao())
             {
                 if (DateTime.UtcNow > limite)
                     throw new TimeoutException("Esteira não chegou lá: " + string.Join(" | ", Servico.Selecoes.Select(s => s.Motivo)) + " | " +
                         await TextoAsync("SELECT coalesce(string_agg(issue || ':' || estado || ':' || coalesce(motivo, '-'), '; '), '-') FROM orquestracao.issues_da_esteira"));
                 await VoltaAsync();
-                await Task.Delay(50);
+                for (var ate = DateTime.UtcNow + janela; DateTime.UtcNow < ate;)
+                {
+                    await Task.Delay(50);
+                    if (await condicao()) return;
+                }
+                if (janela < TimeSpan.FromSeconds(3)) janela *= 1.5;
             }
         }
 
@@ -445,16 +453,23 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
     {
         public bool Declarada { get; set; } = true;
         public bool Configurada(string alias) => Declarada;
-        public Task<ResultadoDaValidacaoDto> ValidarAsync(WorktreePlanejada worktree, string hashDoArtefato,
+        public async Task<ResultadoDaValidacaoDto> ValidarAsync(WorktreePlanejada worktree, string hashDoArtefato,
             CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref chamadas);
-            return Task.FromResult(new ResultadoDaValidacaoDto(Situacao, hashDoArtefato));
+            AoValidar?.Invoke();
+            // Segura a validação em curso até o teste soltar (o que acontece no host enquanto ela roda).
+            if (Segurar is { } segurar) await segurar.Task.WaitAsync(cancellationToken);
+            return new ResultadoDaValidacaoDto(Situacao, hashDoArtefato);
         }
+
+        public volatile TaskCompletionSource? Segurar;
 
         private int chamadas;
         public int Chamadas => Volatile.Read(ref chamadas);
         public volatile SituacaoDaValidacao Situacao = SituacaoDaValidacao.Aprovada;
+        // Chamado durante a validação: o que muda no mundo enquanto build e testes rodam.
+        public volatile Action? AoValidar;
     }
 
     private sealed class EspacoFalso : IEspacoDoHost
@@ -477,12 +492,15 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
 
         public EstadoDoCheckDeCi Estado { get; set; } = EstadoDoCheckDeCi.EmAndamento;
         public GitHubSimulado GitHub { get; set; } = null!;
+        // #240 (AD-165): com o CI inacessível, toda leitura dele falha. A correção devolvida não depende dele para voltar à revisão.
+        public volatile bool Inacessivel;
 
         public RepositorioDeCi Resolver(string alias) => new(alias, "dono/app", null, Conexao);
 
         public Task<SituacaoDoCiDoPullRequestDto> ConsultarPullRequestAsync(PedidoDeCiDoPullRequestDto pedido,
             CancellationToken cancellationToken = default)
         {
+            if (Inacessivel) throw new HttpRequestException("CI inacessível no teste.");
             var pr = GitHub.Prs.Single(p => p.Numero == pedido.NumeroDoPr);
             var consulta = new ConsultaDeCi(new RepositorioDeCi(pedido.AliasExplicito!, "dono/app", 42, Conexao), pr.Head, pr.Numero);
             return Task.FromResult(new SituacaoDoCiDoPullRequestDto

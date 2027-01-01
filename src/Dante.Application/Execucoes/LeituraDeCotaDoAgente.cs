@@ -10,7 +10,7 @@ namespace Dante.Application.Execucoes;
 internal static class LeituraDeCotaDoAgente
 {
     internal static async Task<LeituraDeCota> LerAsync(IUsageQuotaReader cotas, AgentKind driver, int limiar,
-        Func<DateTimeOffset> agora, CancellationToken cancellationToken)
+        Func<DateTimeOffset> agora, CancellationToken cancellationToken, Action<UsageQueryFailure?>? aoLer = null)
     {
         try
         {
@@ -31,6 +31,7 @@ internal static class LeituraDeCotaDoAgente
         }
         catch (UsageQueryException exception)
         {
+            aoLer?.Invoke(exception.Failure);
             return LeituraDeCota.Indisponivel(exception.Failure.ToString());
         }
         catch (Exception exception) when (exception is not OperationCanceledException)

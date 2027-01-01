@@ -29,7 +29,7 @@ namespace Dante.Tests;
 // sessão nova → resposta ao dono. O mesmo fluxo é repetido parando o Worker no meio da filha e no meio da retomada:
 // nada é perdido nem gravado duas vezes.
 [Collection("FilaDuravel")]
-public sealed class DelegacaoPelaFilaEndToEndTests
+public sealed partial class DelegacaoPelaFilaEndToEndTests
 {
     private const string Json = """{"resposta":"Sim: ix_estado cobre a consulta.","confianca":"alta","evidencias":[{"tipo":"arquivo","referencia":"README.md:1"}]}""";
 
@@ -61,7 +61,8 @@ public sealed class DelegacaoPelaFilaEndToEndTests
         Assert.Equal((AgentPermissionProfile.Plan, a.Repositorio), (opcoes.Profile, opcoes.WorkingDirectory));
         var servidorDaFilha = Assert.Single(opcoes.ToolServers!);
         Assert.Equal(["--perfil", "delegacao"], servidorDaFilha.Arguments.SkipLast(2).TakeLast(2));
-        Assert.Equal(["entregar_resultado"], servidorDaFilha.PreAuthorizedTools);
+        // entregar_artefato (#425, AD-109): mundo fechado, validado contra a etapa sob posse da filha.
+        Assert.Equal(["entregar_resultado", "entregar_artefato"], servidorDaFilha.PreAuthorizedTools);
         Assert.DoesNotContain(opcoes.EnvironmentVariables ?? new Dictionary<string, string>(), v => v.Key == "DANTE_SEGREDO_DE_TESTE");
         var prompt = filha.TurnInputs[0].Text;
         Assert.Contains("<<<DADO_NAO_CONFIAVEL", prompt);
@@ -358,6 +359,7 @@ public sealed class DelegacaoPelaFilaEndToEndTests
         }
 
         public Task<long> Escalar(string sql) => FilaDuravelPostgreSqlTests.Escalar(banco, sql);
+        public Banco Banco => banco;
 
         // O turno da origem: o agente pede ao revisor pela ferramenta e termina.
         public async Task OrigemDelegaAsync()

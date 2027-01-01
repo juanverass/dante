@@ -255,7 +255,8 @@ internal static class FakeClaude
                         break;
                     }
 
-                    switch ((string?)message["message"]!["content"])
+                    var scenario = (string?)message["message"]!["content"];
+                    switch (scenario)
                     {
                         case "session":
                             Assistant($"session:{sessionId};turn:{turns};mode:{mode}");
@@ -393,6 +394,89 @@ internal static class FakeClaude
                             RateLimitEvent("allowed");
                             Assistant("still allowed");
                             Result(true, "done");
+                            break;
+                        case "auth-unknown" or "auth-after-limit" or "auth-failed" or "auth-revoked-twice":
+                            // Credential refusals of the provider (#511): an API error envelope with a 401 and error unknown; a
+                            // 401 "OAuth token revoked" with error rate_limit after a rejected window; authentication_failed with
+                            // a text that does not name it; two envelopes 401 "OAuth token revoked" with error rate_limit and no
+                            // rejected window. Each followed by a generic result.
+                            if (scenario == "auth-after-limit") RateLimitEvent("rejected");
+                            for (var envelope = scenario == "auth-revoked-twice" ? 2 : 1; envelope > 0; envelope--)
+                            Send(new JsonObject
+                            {
+                                ["type"] = "assistant",
+                                ["message"] = new JsonObject
+                                {
+                                    ["id"] = $"msg_{turns}", ["role"] = "assistant",
+                                    ["content"] = new JsonArray(new JsonObject
+                                    {
+                                        ["type"] = "text", ["text"] = scenario switch
+                                        {
+                                            "auth-unknown" => "HTTP 401 Unauthorized",
+                                            "auth-after-limit" or "auth-revoked-twice" => "HTTP 401 OAuth token revoked",
+                                            _ => "Please run /login."
+                                        }
+                                    })
+                                },
+                                ["error"] = scenario switch
+                                {
+                                    "auth-unknown" => "unknown", "auth-after-limit" or "auth-revoked-twice" => "rate_limit",
+                                    _ => "authentication_failed"
+                                },
+                                ["isApiErrorMessage"] = true
+                            });
+                            turnActive = false;
+                            waitingFor = null;
+                            Send(new JsonObject
+                            {
+                                ["type"] = "result", ["subtype"] = "error_during_execution", ["is_error"] = true,
+                                ["result"] = "Execution error"
+                            });
+                            break;
+                        case "auth-errors" or "auth-result":
+                            // The 401 only in errors of a generic result, or the revoked token in the result itself (#511).
+                            turnActive = false;
+                            waitingFor = null;
+                            Send(new JsonObject
+                            {
+                                ["type"] = "result", ["subtype"] = "error_during_execution", ["is_error"] = true,
+                                ["result"] = scenario == "auth-result" ? "OAuth token revoked. Please run /login." : "Execution error",
+                                ["errors"] = scenario == "auth-errors"
+                                    ? new JsonArray("API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}")
+                                    : new JsonArray()
+                            });
+                            break;
+                        case "auth-limit-mixed-errors" or "auth-limit-mixed-assistant" or "auth-limit-mixed-after-limit":
+                            // A 401 and a 429 in the same text (#511): after an assistant 401 with error unknown, a generic result whose
+                            // only error carries both; or one assistant envelope (error rate_limit) carrying both, then a generic result;
+                            // or a rejected window, then the 401 envelope and the result with both.
+                            if (scenario == "auth-limit-mixed-after-limit") RateLimitEvent("rejected");
+                            Send(new JsonObject
+                            {
+                                ["type"] = "assistant",
+                                ["message"] = new JsonObject
+                                {
+                                    ["id"] = $"msg_{turns}", ["role"] = "assistant",
+                                    ["content"] = new JsonArray(new JsonObject
+                                    {
+                                        ["type"] = "text", ["text"] = scenario == "auth-limit-mixed-assistant"
+                                            ? "HTTP 401 OAuth token revoked; HTTP 429 Too Many Requests"
+                                            : "HTTP 401 Unauthorized"
+                                    })
+                                },
+                                ["error"] = scenario == "auth-limit-mixed-assistant" ? "rate_limit" : "unknown",
+                                ["isApiErrorMessage"] = true
+                            });
+                            turnActive = false;
+                            waitingFor = null;
+                            Send(new JsonObject
+                            {
+                                ["type"] = "result", ["subtype"] = "error_during_execution", ["is_error"] = true,
+                                ["result"] = "Execution error",
+                                ["errors"] = scenario == "auth-limit-mixed-assistant"
+                                    ? new JsonArray()
+                                    : new JsonArray("HTTP 401 Unauthorized; HTTP 429 Too Many Requests")
+                            });
                             break;
                         case "limit-errors":
                             // A generic result; the limit comes only in errors (#403).

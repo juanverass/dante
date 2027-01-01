@@ -58,8 +58,9 @@ public sealed class CodexSessionDriver(
     private bool confinada;
     // Confined review (#308): the only MCP approval accepted is dante_coordenacao.entregar_resultado.
     private bool revisaoConfinada;
-    // Delegation (#309): closed-world dante_coordenacao tools pre-authorized for this session, accepted in plan.
-    private IReadOnlyList<string> coordenacaoPreAutorizada = [];
+    // Closed-world tools pre-authorized for this session, per server, accepted in plan: dante_coordenacao (delegation, #309)
+    // and the capture of the project memory on dante_brain (#421, AD-123).
+    private IReadOnlyList<(string Servidor, string Ferramenta)> preAutorizadas = [];
     private bool closing;
     private bool ended;
     private long nextRequestId;
@@ -131,9 +132,7 @@ public sealed class CodexSessionDriver(
             writableRoots = roots;
             confinada = options.EscritaConfinada || options.LeituraConfinada;
             revisaoConfinada = options.LeituraConfinada;
-            coordenacaoPreAutorizada = (options.ToolServers ?? [])
-                .Where(server => server.Name == ServidorMcpDeCoordenacao.Nome)
-                .SelectMany(server => server.PreAuthorizedTools ?? []).ToArray();
+            preAutorizadas = PreAutorizadas(options.ToolServers);
             effort = options.ModelSelection?.Effort;
             conversationInstructions = ContratoDaConversaParaAgentes.ParaSessao(options.ToolServers,
                 options.ContextInstructions);
@@ -866,11 +865,24 @@ public sealed class CodexSessionDriver(
     // Exactly one of the given tools of this session's coordination server, on this session's thread (#309).
     internal static bool FerramentaDeCoordenacaoAutorizada(JsonObject parameters, string? thread,
         IReadOnlyCollection<string> ferramentas) =>
-        GetString(parameters, "serverName") == ServidorMcpDeCoordenacao.Nome &&
-        ferramentas.Any(ferramenta => GetString(parameters, "message") ==
-            $"Allow the {ServidorMcpDeCoordenacao.Nome} MCP server to run tool \"{ferramenta}\"?") &&
+        FerramentaPreAutorizada(parameters, thread, ferramentas.Select(ferramenta => (ServidorMcpDeCoordenacao.Nome, ferramenta)).ToArray());
+
+    // Exactly one of the (server, tool) pairs pre-authorized for this session, on this session's thread (#309, #421).
+    internal static bool FerramentaPreAutorizada(JsonObject parameters, string? thread,
+        IReadOnlyCollection<(string Servidor, string Ferramenta)> autorizadas) =>
+        GetString(parameters, "serverName") is { } servidor &&
+        autorizadas.Any(par => par.Servidor == servidor && GetString(parameters, "message") ==
+            $"Allow the {par.Servidor} MCP server to run tool \"{par.Ferramenta}\"?") &&
         thread is not null && GetString(parameters, "threadId") == thread &&
         parameters["_meta"] is JsonObject meta && GetString(meta, "codex_approval_kind") == "mcp_tool_call";
+
+    // Only the servers that pre-authorize closed-world tools: dante_coordenacao (#309) and dante_brain in project-memory
+    // mode (#421); a tool the server does not list as pre-authorized keeps being declined in plan.
+    internal static IReadOnlyList<(string Servidor, string Ferramenta)> PreAutorizadas(IReadOnlyList<AgentToolServer>? servidores) =>
+        (servidores ?? []).Where(server => server.Name == ServidorMcpDeCoordenacao.Nome ||
+                                           server.Name == Dante.Worker.Brain.ServidorMcpDoBrain.Nome &&
+                                           Dante.Worker.Brain.ContratoDoBrainParaAgentes.EmModoMemoria(server))
+            .SelectMany(server => (server.PreAuthorizedTools ?? []).Select(tool => (server.Name, tool))).ToArray();
 
     // The same confinement as a SandboxPolicy object (command/exec, turn/start): used by the live evidence that runs real
     // commands under it, so the policy proved is the one this driver confirms.
@@ -1166,16 +1178,17 @@ public sealed class CodexSessionDriver(
                                         GetString(meta, "codex_approval_kind") == "mcp_tool_call":
                 bool planning;
                 string? sessionThread;
-                IReadOnlyList<string> preAutorizadas;
-                lock (gate) (planning, sessionThread, preAutorizadas) =
-                    (profile == AgentPermissionProfile.Plan, threadId, coordenacaoPreAutorizada);
+                IReadOnlyList<(string Servidor, string Ferramenta)> autorizadas;
+                lock (gate) (planning, sessionThread, autorizadas) =
+                    (profile == AgentPermissionProfile.Plan, threadId, preAutorizadas);
                 if (planning)
                 {
                     // Planning never changes anything outside the conversation: an MCP tool that writes is declined.
-                    // The only exception is a closed-world coordination tool pre-authorized for this session (#309),
-                    // validated by the Worker against the session scope; nothing reaches a person.
-                    var aceita = preAutorizadas.Count > 0 &&
-                                 FerramentaDeCoordenacaoAutorizada(parameters, sessionThread, preAutorizadas);
+                    // The only exception is a closed-world tool pre-authorized for this session: coordination (#309) or
+                    // the pending-candidate capture of the project memory (#421), validated by the Worker against the
+                    // session scope; nothing reaches a person.
+                    var aceita = autorizadas.Count > 0 &&
+                                 FerramentaPreAutorizada(parameters, sessionThread, autorizadas);
                     await WriteAsync(RequireOpen(), Response(id.DeepClone(), new JsonObject
                     {
                         ["action"] = aceita ? "accept" : "decline", ["content"] = null

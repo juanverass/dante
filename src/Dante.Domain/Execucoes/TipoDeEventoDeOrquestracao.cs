@@ -73,5 +73,16 @@ public enum TipoDeEventoDeOrquestracao
     ResultadoDaDemandaRegistrado,
     // Uma parte do documento do ResultadoDaDemandaRegistrado (#406, AD-108), para caber no limite dos dados do evento.
     // Dados: hash do documento, número da parte e o trecho.
-    TrechoDoResultadoDaDemanda
+    TrechoDoResultadoDaDemanda,
+    // Recusa da credencial pelo provider na sessão da etapa (#511, AD-168): a etapa voltou a pronta e a execução espera a conta, sem
+    // falhar. Dados: só o motivo da espera (conta, sessão, instantes), nunca texto do provider nem credencial.
+    CredencialRecusada,
+    // Atualização da PR atrasada em relação à branch principal (#423, AD-134): cada passo dela (integração, rodada, revisão,
+    // validação, conclusão, parada). Dados: a fase, PR, head, principal, árvore, commit e hashes, situação, aprovação e motivo
+    // curto do D.A.N.T.E.; nunca texto do agente nem conteúdo. É o registro durável que prova o merge a publicar e conta o limite.
+    AtualizacaoDaPr,
+    // A esteira decidiu interromper a correção de uma PR devolvida pela revisão humana (#240, AD-165). Dados: o motivo, já redigido. A
+    // partir dele, a vez só devolve a Issue a status:review e termina: nada mais é escrito nem publicado, mesmo que a recusa que a parou
+    // desapareça depois. Acrescentado no fim: o tipo é gravado como número.
+    CorrecaoInterrompida
 }

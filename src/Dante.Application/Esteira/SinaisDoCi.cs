@@ -57,10 +57,55 @@ public sealed class SinaisDoCiDasPrs
 {
     private readonly ConcurrentDictionary<(string Alias, int Pr), SinalDoCiDaPr> sinais = new();
     private readonly ConcurrentDictionary<(string Alias, int Pr), byte> encerradas = new();
+    // As PRs que a leitura da devolução (#240, AD-165) viu mesclada, fechada ou de fork, com o motivo de não corrigir quando uma revisão
+    // pedia alterações nela (nulo sem pedido) e até quando a conclusão vale (nulo: para sempre). Separada da leitura do CI: a PR que o CI
+    // viu encerrada antes ainda é lida pela devolução, que só então guarda a conclusão dela. Mesclada e de fork não voltam; a fechada sem
+    // merge pode ser reaberta e receber outro pedido, e é relida quando o prazo da conclusão passa.
+    private readonly ConcurrentDictionary<(string Alias, int Pr), (string? Aviso, DateTimeOffset? Ate)> devolucoesEncerradas = new();
 
     public SinalDoCiDaPr? Obter(string alias, int pullRequest) => sinais.GetValueOrDefault((alias, pullRequest));
 
+    // Os avisos de impedimento da devolução (#240, AD-165) já mostrados no resumo de cada projeto, com a ordem da última exibição. O resumo
+    // de uma escolha tem limite; o aviso nunca mostrado vem antes, e depois o que está há mais tempo sem aparecer, para que o motivo de cada
+    // impedimento apareça numa escolha seguinte, por mais avisos antigos que se repitam (de PRs mescladas com pedido pendente, por exemplo).
+    private readonly ConcurrentDictionary<string, Dictionary<string, long>> avisosExibidos = new(StringComparer.OrdinalIgnoreCase);
+    private long exibicoes;
+
+    // Até limite avisos para o resumo desta escolha, em rodízio: os nunca mostrados primeiro, na ordem da leitura, depois os mostrados há
+    // mais tempo. Os escolhidos contam como mostrados agora; o aviso que deixou de existir sai do registro, e volta como novo se reaparecer.
+    public IReadOnlyList<string> AvisosDaEscolha(string alias, IReadOnlyList<string> avisos, int limite)
+    {
+        ArgumentNullException.ThrowIfNull(avisos);
+        ArgumentOutOfRangeException.ThrowIfNegative(limite);
+        var exibidos = avisosExibidos.GetOrAdd(alias, _ => new Dictionary<string, long>(StringComparer.Ordinal));
+        lock (exibidos)
+        {
+            var distintos = avisos.Distinct(StringComparer.Ordinal).ToArray();
+            foreach (var antigo in exibidos.Keys.Except(distintos, StringComparer.Ordinal).ToArray()) exibidos.Remove(antigo);
+            var escolhidos = distintos.Select((aviso, indice) => (aviso, indice))
+                .OrderBy(a => exibidos.TryGetValue(a.aviso, out var ordem) ? ordem : long.MinValue).ThenBy(a => a.indice)
+                .Take(limite).Select(a => a.aviso).ToArray();
+            foreach (var aviso in escolhidos) exibidos[aviso] = Interlocked.Increment(ref exibicoes);
+            return escolhidos;
+        }
+    }
+
+
     public bool Encerrada(string alias, int pullRequest) => encerradas.ContainsKey((alias, pullRequest));
+
+    // A conclusão que ainda vale agora; a vencida sai, e a PR é lida de novo.
+    public bool DevolucaoEncerrada(string alias, int pullRequest, DateTimeOffset agora, out string? aviso)
+    {
+        aviso = null;
+        if (!devolucoesEncerradas.TryGetValue((alias, pullRequest), out var encerrada)) return false;
+        if (encerrada.Ate is { } ate && agora >= ate)
+        {
+            devolucoesEncerradas.TryRemove(KeyValuePair.Create((alias, pullRequest), encerrada));
+            return false;
+        }
+        aviso = encerrada.Aviso;
+        return true;
+    }
 
     // Mudou: o sinal ou a descrição não são os da leitura anterior (nula na primeira). A leitura igual mantém o registro de antes.
     internal (bool Mudou, SinalDoCiDaPr? Anterior) Registrar(string alias, int pullRequest, SinalDoCiDaPr atual)
@@ -76,10 +121,38 @@ public sealed class SinaisDoCiDasPrs
         return (true, anterior);
     }
 
+    // As confirmações do CI verde ainda não gravadas no ledger (#478, AD-153), uma por projeto, PR e head, com a Issue e o instante da
+    // primeira confirmação: a reconsulta não troca o instante, e a confirmação fica até ser gravada, mesmo que a PR saia da leitura.
+    private readonly ConcurrentDictionary<(string Alias, int Pr, string Head), (IssueDaEsteira Issue, DateTimeOffset Quando)> verdesPorGravar = new();
+
+    // Quantas confirmações pendentes o host guarda com o banco fora do ar: as mais antigas saem primeiro.
+    internal const int MaximoDeVerdesPendentes = 1024;
+
+    internal void GuardarVerde(IssueDaEsteira issue, int pullRequest, string head, DateTimeOffset quando)
+    {
+        verdesPorGravar.TryAdd((issue.Alias, pullRequest, head.ToLowerInvariant()), (issue, quando));
+        foreach (var antiga in verdesPorGravar.OrderBy(v => v.Value.Quando).Take(Math.Max(0, verdesPorGravar.Count - MaximoDeVerdesPendentes))
+                     .ToArray())
+            verdesPorGravar.TryRemove(antiga);
+    }
+
+    internal IReadOnlyList<(string Alias, int Pr, string Head, IssueDaEsteira Issue, DateTimeOffset Quando)> VerdesPorGravar() =>
+        verdesPorGravar.OrderBy(v => v.Value.Quando).Select(v => (v.Key.Alias, v.Key.Pr, v.Key.Head, v.Value.Issue, v.Value.Quando)).ToArray();
+
+    internal void VerdeGravado(string alias, int pullRequest, string head) => verdesPorGravar.TryRemove((alias, pullRequest, head), out _);
+
     internal void Encerrar(string alias, int pullRequest)
     {
         encerradas[(alias, pullRequest)] = 0;
         sinais.TryRemove((alias, pullRequest), out _);
+    }
+
+    // A devolução leu a PR encerrada, e o motivo (se havia pedido) fica visível. Mesclada ou de fork (ate nulo): nenhuma das duas leituras
+    // a lê de novo. Fechada sem merge: só a devolução guarda a conclusão, até ate; a leitura do CI decide sozinha sobre ela.
+    internal void EncerrarDevolucao(string alias, int pullRequest, string? aviso, DateTimeOffset? ate = null)
+    {
+        devolucoesEncerradas[(alias, pullRequest)] = (aviso, ate);
+        if (ate is null) Encerrar(alias, pullRequest);
     }
 
     // Depois de uma leitura completa, só fica o sinal das PRs que ela acompanhou: nenhum sinal sobrevive à PR que saiu de cena.
@@ -105,13 +178,17 @@ public sealed class LeituraDoCiDasPrs(
     IAcompanhamentoDeCiAppService ci,
     SinaisDoCiDasPrs sinais,
     IFilaDeTrabalho fila,
-    IMutacoesDeCodigoAppService mutacoes) : ILeituraDoCiDasPrs
+    IMutacoesDeCodigoAppService mutacoes,
+    IRegistroDaEsteira? registro = null) : ILeituraDoCiDasPrs
 {
     public async Task<IReadOnlyList<MudancaDoSinalDoCi>> LerAsync(Action<MudancaDoSinalDoCi>? aoMudar = null,
         CancellationToken cancellationToken = default)
     {
         var mudancas = new List<MudancaDoSinalDoCi>();
         var lidas = new HashSet<(string Alias, int Pr)>();
+        // O verde confirmado antes e não gravado vai primeiro, no instante da confirmação: não depende do sinal desta leitura, nem de a PR
+        // ainda estar aberta, nem de a leitura chegar até ela.
+        await GravarVerdesAsync(cancellationToken);
         // A pausada também: pausar para a esteira, não a PR que já está na revisão humana, e o sinal dela não some na pausa.
         foreach (var autorizacao in await autorizacoes.ListarEmVigorAsync(cancellationToken))
         {
@@ -162,7 +239,11 @@ public sealed class LeituraDoCiDasPrs(
                     // outras PRs seguem.
                     atual = new(SinalDoCi.Indisponivel, "a PR não pôde ser conferida", fila.Agora) { Head = situacao.PullRequest?.ShaDoHead };
                 }
+                // O verde fica guardado antes de qualquer aviso, no instante da leitura: o aviso pode demorar, e o relógio de depois dele
+                // não é o da confirmação.
+                GuardarVerde(issue, pr, atual);
                 Registrar(dono, issue, pr, atual, mudancas, aoMudar);
+                await GravarVerdesAsync(cancellationToken);
             }
         }
         sinais.Manter(lidas);
@@ -179,6 +260,39 @@ public sealed class LeituraDoCiDasPrs(
         aoMudar?.Invoke(mudanca);
     }
 
+    // O verde confirmado no head da esteira vai ao ledger para o relatório da operação (#478, AD-153), no instante da primeira confirmação
+    // e uma vez por head. O instante é o da leitura (atual.Desde) ou, se o mesmo verde no mesmo head já tinha sido lido, o da primeira
+    // leitura dele: a reconsulta não o troca. Fica pendente no host até ser gravado; sem gravar, a leitura segue, e a próxima o tenta de
+    // novo com o mesmo instante, antes de qualquer consulta.
+    private void GuardarVerde(IssueDaEsteira issue, int pr, SinalDoCiDaPr atual)
+    {
+        if (registro is null || atual is not { Sinal: SinalDoCi.Verde, Head: { } head }) return;
+        var quando = sinais.Obter(issue.Alias, pr) is { Sinal: SinalDoCi.Verde } visto && Igual(visto.Head, head) &&
+                     visto.Descricao == atual.Descricao ? visto.Desde : atual.Desde;
+        sinais.GuardarVerde(issue, pr, head, quando);
+    }
+
+    private async Task GravarVerdesAsync(CancellationToken cancellationToken)
+    {
+        if (registro is null) return;
+        foreach (var (alias, pr, head, issue, quando) in sinais.VerdesPorGravar())
+        {
+            try
+            {
+                await registro.RegistrarCiVerdeAsync(issue, pr, head, quando, cancellationToken);
+            }
+            catch (ArgumentException)
+            {
+                // Recusada por inválida, nunca seria gravada.
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                continue;
+            }
+            sinais.VerdeGravado(alias, pr, head);
+        }
+    }
+
     // A entregue fica em revisão humana até a PR ser mesclada ou fechada, por mais que demore: é a leitura que a encerra, não o tempo.
     private static bool Acompanhada(IssueDaEsteira issue) =>
         issue.Estado is EstadoDaIssueDaEsteira.Entregue or EstadoDaIssueDaEsteira.EmAndamento or EstadoDaIssueDaEsteira.AguardandoPessoa;
@@ -188,7 +302,10 @@ public sealed class LeituraDoCiDasPrs(
         CancellationToken cancellationToken)
     {
         if (situacao.PullRequest is not { } lida) return new(SinalDoCi.Indisponivel, "a PR não pôde ser lida", fila.Agora);
-        var ledger = (await aprovacoes.ListarDaExecucaoAsync(issue.IdExecucao, cancellationToken)).Where(a => a.Alvo == issue.Alias).ToArray();
+        // Todas as vezes da Issue nesta PR: a correção devolvida pela revisão (#240, AD-165) avança a branch que outra vez publicou.
+        var vezes = await ContinuacaoDaPr.VezesAsync(issues, issue.Alias, issue.Issue, issue.PullRequest!.Value, cancellationToken);
+        var ledger = await ContinuacaoDaPr.LedgerAsync(aprovacoes, vezes.Any(v => v.Id == issue.Id) ? vezes : [issue, .. vezes], issue.Alias,
+            cancellationToken);
         if (!Igual(await PublicadoAsync(ledger, lida.ShaDoHead, cancellationToken), lida.ShaDoHead))
             return new(SinalDoCi.Indisponivel, "a PR tem commits que não são da esteira", fila.Agora) { Head = lida.ShaDoHead };
         var sinal = ClassificacaoDoCi.De(situacao.Check?.Estado, situacao.Check?.Completo == true);

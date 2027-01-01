@@ -22,7 +22,11 @@ public sealed class AutorizacoesPreviasAppService(
     // Autorização por projeto (#419, AD-112): sem o cadastro de projetos e agentes, ela não é proposta.
     Dante.Application.Demandas.IProjetoOperacionalRepository? projetos = null,
     Dante.Application.Agentes.IAgenteRepository? agentes = null,
-    Dante.Application.Agentes.IVersaoDoAgenteRepository? versoes = null) : IAutorizacoesPreviasAppService
+    Dante.Application.Agentes.IVersaoDoAgenteRepository? versoes = null,
+    // A pendência da PR entregue (#423, AD-134) é lida do ledger; sem ele, nada é mostrado.
+    IEventoDeOrquestracaoRepository? eventosDaExecucao = null,
+    // Limites de planilha (#430, AD-130): presos ao ID da planilha concedida ao projeto; sem o cadastro de planilhas, não são propostos.
+    Dante.Application.Planilhas.ICadastroDePlanilhas? planilhas = null) : IAutorizacoesPreviasAppService
 {
     private const int LimiteDaLista = 20;
     // Uma operação permanente acumula Issues sem fim; a consulta mostra as em curso e estas últimas encerradas.
@@ -100,10 +104,28 @@ public sealed class AutorizacoesPreviasAppService(
                 throw new InvalidOperationException($"O agente {handle} não está ativo.");
             admitidos.Add(new GrupoAutorizado(agente.Handle, versao.HashDaConfiguracao));
         }
+        var limites = new List<LimiteDePlanilha>();
+        foreach (var limite in nova.Planilhas ?? []) limites.Add(await LimiteAsync(projeto.Chave, limite, cancellationToken));
         var agora = relogio.GetUtcNow();
         var proposta = AutorizacaoPrevia.DoProjeto(projeto.Id, projeto.CanalDoDono, projeto.IdDoDono, equipes, admitidos, nova.Acoes ?? [],
-            nova.Modelos, nova.MaximoDeUsos, nova.MaximoDeUsosPorDia, agora, agora + nova.Validade);
+            nova.Modelos, nova.MaximoDeUsos, nova.MaximoDeUsosPorDia, agora, agora + nova.Validade, limites);
         return await GravarPropostaAsync(dono, proposta, cancellationToken);
+    }
+
+    // O limite na forma do pedido: o alias como o cadastro o guarda, o ID estável da planilha que o alias tem agora no cadastro visto pelo
+    // projeto e o intervalo na forma canônica ('Aba'!A1:B2), com a aba. Planilha não concedida ao projeto é como inexistente.
+    private async Task<LimiteDePlanilha> LimiteAsync(string chaveDoProjeto, LimiteDePlanilhaDto limite, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(limite);
+        var intervalo = Dante.Application.Planilhas.PlanilhaValidator.ExigirIntervaloComAba(limite.Intervalo, nameof(limite));
+        if (intervalo.AbaInteira) throw new ArgumentException("O limite de planilha exige um retângulo exato, não a aba inteira.", nameof(limite));
+        var alias = Dante.Application.Planilhas.PlanilhaValidator.ExigirAlias(limite.Planilha);
+        if (planilhas is null)
+            throw new InvalidOperationException("O cadastro de planilhas não está disponível; limites de planilha não podem ser propostos.");
+        if (await new Dante.Application.Planilhas.CadastroDoProjeto(planilhas, chaveDoProjeto).ObterAsync(alias, cancellationToken) is not
+            { } cadastrada)
+            throw new InvalidOperationException($"A planilha {alias} não está cadastrada.");
+        return new LimiteDePlanilha(cadastrada.Alias, cadastrada.IdDaPlanilha, intervalo.ToString(), limite.MaximoDeCelulas);
     }
 
     private async Task<Dante.Domain.Demandas.ProjetoOperacional> ProjetoDoDonoAsync(ProprietarioDaExecucao dono, string? chave,
@@ -369,7 +391,7 @@ public sealed class AutorizacoesPreviasAppService(
             // A falta de autorização acabou com esta confirmação. Quem parou por outro motivo continua esperando a resposta dele.
             if (!nova.EhPermanente) return;
             foreach (var issue in seguem.Concat(orfas.Select(o => o.Issue)))
-                if (issue is { Estado: EstadoDaIssueDaEsteira.AguardandoPessoa, Motivo: IssueDaEsteira.SemAutorizacao }) issue.Retomar(agora);
+                if (issue is { Estado: EstadoDaIssueDaEsteira.AguardandoPessoa, Motivo: IssueDaEsteira.SemAutorizacao }) issue.Retomar(agora, OrigemDaTransicao.TrocaDeAutorizacao);
             await unidade.SalvarAlteracoesAsync(token);
         }, cancellationToken);
 
@@ -446,16 +468,37 @@ public sealed class AutorizacoesPreviasAppService(
 
     private static bool EmCurso(IssueDaEsteira issue) => issue.Estado is EstadoDaIssueDaEsteira.EmAndamento or EstadoDaIssueDaEsteira.AguardandoPessoa;
 
+    // A atualização da PR entregue que parou à espera do dono (#423, AD-134). A Issue entregue não muda de estado (o banco não deixa),
+    // então o aviso é o evento da parada, durável: fica na consulta da esteira até um ciclo novo começar, depois de quantas chamadas
+    // e reinícios forem, e a parada nunca é registrada duas vezes para a mesma situação. Lidas de uma vez, para todas as Issues
+    // entregues da autorização: a pendência é estado ativo, não histórico, e nunca some pelo corte das encerradas.
+    private async Task<Dictionary<Guid, string>> PendenciasDasPrsAsync(IEnumerable<IssueDaEsteira> todas,
+        CancellationToken cancellationToken)
+    {
+        var entregues = todas.Where(i => i is { Estado: EstadoDaIssueDaEsteira.Entregue, PullRequest: not null }).ToArray();
+        if (eventosDaExecucao is null || entregues.Length == 0) return new Dictionary<Guid, string>();
+        var lidos = (await eventosDaExecucao.ConsultarDoTipoAsync(entregues.Select(i => i.IdExecucao).Distinct().ToArray(),
+            TipoDeEventoDeOrquestracao.AtualizacaoDaPr, cancellationToken)).ToLookup(e => e.IdExecucao);
+        var pendencias = new Dictionary<Guid, string>();
+        foreach (var issue in entregues)
+            if (Esteira.RegistroDaAtualizacaoDaPr.Pendencia(Esteira.RegistroDaAtualizacaoDaPr.Ler(lidos[issue.IdExecucao],
+                    issue.PullRequest!.Value)) is { } pendencia)
+                pendencias[issue.Id] = pendencia;
+        return pendencias;
+    }
+
     private async Task<AutorizacaoPreviaDto> DtoAsync(AutorizacaoPrevia a, CancellationToken cancellationToken)
     {
         var assumidas = new List<IssueDaEsteiraDto>();
         var todas = await issues.ListarDaAutorizacaoAsync(a.Id, cancellationToken);
+        var pendencias = await PendenciasDasPrsAsync(todas, cancellationToken);
         if (a.EhPermanente)
         {
+            // As em curso, as encerradas mais recentes e toda entregue cuja PR espera o dono, por mais antiga que seja.
             var encerradas = todas.Where(i => !EmCurso(i)).OrderByDescending(i => i.AtualizadaEm).Take(EncerradasNaConsulta).ToHashSet();
             // A entregue cuja PR o host ainda acompanha (aberta, com sinal do CI) fica fora do corte do histórico até o merge ou o
             // fechamento (#497, AD-163): é a revisão humana em curso, não história.
-            todas = todas.Where(i => EmCurso(i) || encerradas.Contains(i) || EmRevisao(i)).ToArray();
+            todas = todas.Where(i => EmCurso(i) || encerradas.Contains(i) || EmRevisao(i) || pendencias.ContainsKey(i.Id)).ToArray();
         }
         foreach (var issue in todas) assumidas.Add(await ResumoAsync(issue));
         // A entregue em revisão que uma troca deixou na autorização encerrada do mesmo dono continua à vista na que está em vigor, até o
@@ -463,8 +506,12 @@ public sealed class AutorizacoesPreviasAppService(
         // (a vez gasta continua valendo para a cadeia de trocas). Sem leitura do CI no host, nada a acompanhar.
         var herdadas = new List<IssueDaEsteiraDto>();
         if (sinais is not null)
-            foreach (var issue in (await Dante.Application.Esteira.EntregasHerdadas.ListarAsync(issues, autorizacoes, a, cancellationToken)).Where(EmRevisao))
-                herdadas.Add(await ResumoAsync(issue));
+        {
+            var emRevisao = (await Dante.Application.Esteira.EntregasHerdadas.ListarAsync(issues, autorizacoes, a, cancellationToken)).Where(EmRevisao).ToArray();
+            // A herdada que também espera o dono pela atualização da PR (#423, AD-134) mostra a pendência, não só o sinal do CI.
+            foreach (var (id, pendencia) in await PendenciasDasPrsAsync(emRevisao, cancellationToken)) pendencias[id] = pendencia;
+            foreach (var issue in emRevisao) herdadas.Add(await ResumoAsync(issue));
+        }
         var recebe = new List<IssueDaEsteiraDto>();
         if (a is { EhPermanente: true, Estado: EstadoDaAutorizacaoPrevia.Proposta })
         {
@@ -481,6 +528,7 @@ public sealed class AutorizacoesPreviasAppService(
         {
             Sessoes = a.Sessoes, Substitui = a.Substitui, Refazer = a.Refazer, Recebe = recebe, EmRevisaoHerdadas = herdadas,
             IdProjeto = a.IdProjeto, Agentes = a.Agentes, Modelos = a.Modelos, MaximoDeUsos = a.MaximoDeUsos,
+            Planilhas = a.Planilhas.Select(l => new LimiteDePlanilhaDto(l.Alias, l.Intervalo, l.MaximoDeCelulas) { IdDaPlanilha = l.IdDaPlanilha }).ToArray(),
             MaximoDeUsosPorDia = a.MaximoDeUsosPorDia, Usos = usos, UsosNasUltimas24Horas = naJanela
         };
 
@@ -489,7 +537,8 @@ public sealed class AutorizacoesPreviasAppService(
             var execucao = await execucoes.ObterPorIdAsync(issue.IdExecucao, cancellationToken);
             return new(issue.Issue, execucao?.Codigo, execucao?.Estado, issue.Estado, issue.Motivo, issue.PullRequest, issue.AtualizadaEm)
             {
-                Ci = issue.PullRequest is { } pr ? sinais?.Obter(issue.Alias, pr) : null
+                Ci = issue.PullRequest is { } pr ? sinais?.Obter(issue.Alias, pr) : null,
+                PendenciaDaPr = pendencias.GetValueOrDefault(issue.Id)
             };
         }
     }

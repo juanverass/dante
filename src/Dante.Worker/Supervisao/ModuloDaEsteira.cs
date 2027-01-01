@@ -25,6 +25,14 @@ internal sealed class ModuloDaEsteira : IModuloDaSupervisao
             Autorizacoes = (await ModuloDeAutorizacoes.Autorizacoes(c.Servicos).ListarAsync(c.Dono, t)).Where(a => a.Estado is
                 EstadoDaAutorizacaoPrevia.Ativa or EstadoDaAutorizacaoPrevia.Pausada).ToArray()
         })),
+        // Só leitura do ledger (#478, AD-153): [desde] [até], em qualquer fuso, viram UTC antes do banco.
+        new("esteira-relatorio", TipoDeComandoDaSupervisao.Leitura, 0, 2, async (c, t) =>
+        {
+            if (c.Servicos.GetService<IRelatorioDaEsteiraAppService>() is not { } relatorio)
+                return Recusar("O relatório exige a orquestração com banco neste Worker.", 4);
+            var (desde, ate) = RelatorioDaEsteiraAppService.Interpretar(c.Argumentos);
+            return Ok(await relatorio.GerarAsync(desde, ate, t));
+        }),
         Alteracao("esteira-retomar", 1, async (c, t) =>
             await c.Servicos.GetRequiredService<IEsteiraAppService>().RetomarAsync(c.Dono, c.Argumentos[0], t) is { } retomada
                 ? Ok(retomada) : Recusar("Issue da esteira não encontrada.")),

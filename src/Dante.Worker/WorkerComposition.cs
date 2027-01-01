@@ -45,6 +45,8 @@ internal static class WorkerComposition
         // Acompanhamento e controle de execuções (#305): mesma condição; sem ele, /execucoes, /execucao e /aguardando
         // respondem que não está habilitado, e /cancel segue só com os jobs em memória.
         if (OrquestracaoHabilitada(configuration)) services.AddSingleton<TelegramExecucoes>();
+        // Artefatos versionados (#425, AD-109): mesma condição; sem ela, /artefatos responde que não está habilitado.
+        if (OrquestracaoHabilitada(configuration)) services.AddSingleton<TelegramArtefatos>();
         // Aprovações de ação protegida (AD-72, #311): mesma condição; sem ela, /acoes responde que não está habilitado.
         // A manutenção (Incerto depois de reinício, expiração e avisos) começa antes do polling do Telegram.
         if (OrquestracaoHabilitada(configuration))
@@ -76,6 +78,8 @@ internal static class WorkerComposition
         services.AddSingleton<IAgentSessionEventSink>(provider => new MetricasDeSessaoDoBrain(
             provider.GetRequiredService<TelegramShowcase>(), provider.GetRequiredService<TelegramBrain>()));
         services.AddSingleton<OperacoesMcpDoBrain>();
+        // Memória do projeto (#421, AD-123): o dante_brain das sessões do orquestrador sem mensagem do Telegram.
+        services.AddSingleton<OperacoesDaMemoriaDoProjeto>();
         services.AddSingleton<IProvedorDeFerramentas, FerramentasDePlanilhaParaAgentes>();
         services.AddSingleton<IProvedorDeFerramentas, FerramentasDoBrainParaAgentes>();
         // dante_coordenacao (#308): só a sessão de revisão confinada de um roteiro o recebe.
@@ -192,6 +196,10 @@ internal static class WorkerComposition
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<ExecutorDeRoteirosDaFila>(provider,
             (Func<SessionRegistry>)provider.GetRequiredService<SessionRegistry>));
         services.AddSingleton<IExecutorDeEtapa>(provider => provider.GetRequiredService<ExecutorDeRoteirosDaFila>());
+        // Atualização da PR em conflito com a branch principal (#423, AD-134): o Worker conduz o passo com a rodada do implementador
+        // e a revisão nas sessões do roteiro da execução. Registrar não executa nada: nenhum laço chama a atualização.
+        services.AddSingleton(provider => ActivatorUtilities.CreateInstance<AgentesDaAtualizacaoDaPrNoRoteiro>(provider,
+            (Func<SessionRegistry>)provider.GetRequiredService<SessionRegistry>));
         // Delegação rastreada (#309, PR 2): o executor de TipoDeExecucao.Delegada, uma subordinada por trabalho, só
         // leitura. Nada cria delegações em produção até o PR 3 (dante_coordenacao).
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<ExecutorDeDelegacoesDaFila>(provider,
@@ -225,8 +233,8 @@ internal static class WorkerComposition
             provider.GetService<TimeProvider>())));
     }
 
-    // Orquestracao:Contas:<Claude|Codex>:{SessoesSimultaneas, LimiarPercentual, ReservaParaPessoas}; ausentes ficam no padrão (1 sessão,
-    // 95% e nenhuma vaga reservada).
+    // Orquestracao:Contas:<Claude|Codex>:{SessoesSimultaneas, LimiarPercentual, ReservaParaPessoas, RecusasDeCredencialAteOAviso};
+    // ausentes ficam no padrão (1 sessão, 95%, nenhuma vaga reservada e 3 recusas de credencial seguidas).
     internal static IReadOnlyDictionary<Dante.Domain.Agentes.AgentKind, OpcoesDaConta> OpcoesDasContas(IConfiguration configuration)
     {
         var contas = Enum.GetValues<Dante.Domain.Agentes.AgentKind>().ToDictionary(agente => agente, _ => new OpcoesDaConta());
@@ -236,7 +244,8 @@ internal static class WorkerComposition
                 !Enum.IsDefined(agente) || agente.ToString() != secao.Key)
                 throw new ArgumentException($"Conta desconhecida em Orquestracao:Contas: {secao.Key}.");
             var opcoes = new OpcoesDaConta(Inteiro(secao["SessoesSimultaneas"]) ?? 1,
-                Inteiro(secao["LimiarPercentual"]) ?? OpcoesDaConta.LimiarPadrao, Inteiro(secao["ReservaParaPessoas"]) ?? 0);
+                Inteiro(secao["LimiarPercentual"]) ?? OpcoesDaConta.LimiarPadrao, Inteiro(secao["ReservaParaPessoas"]) ?? 0,
+                Inteiro(secao["RecusasDeCredencialAteOAviso"]) ?? OpcoesDaConta.RecusasDeCredencialPadrao);
             opcoes.Validar();
             contas[agente] = opcoes;
         }
