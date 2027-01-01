@@ -28,7 +28,15 @@ public static class ConclusaoDaDemanda
         "Esta demanda roda em modo somente leitura: pesquise, analise, escreva ou planeje e entregue o resultado na sua " +
         "resposta. Não altere arquivos nem execute ações de escrita.";
 
-    public static string Prompt(PedidoDaDemandaDto pedido)
+    // Memória do projeto com LeituraECaptura (#421, AD-123): a única escrita permitida é o candidato pendente no dante_brain,
+    // que continua conclusão do agente, não confirmada, para o dono decidir. Arquivos e qualquer outra ação seguem proibidos.
+    public const string AvisoDaExecucaoComCaptura = AvisoDaExecucao + " A única exceção é a memória do projeto: pelo " +
+        "dante_brain você pode registrar ou corrigir candidatos pendentes (brain_capturar_conhecimento e " +
+        "brain_corrigir_candidato), que ficam como conclusão do agente, não confirmada, para o dono decidir.";
+
+    public static string Aviso(bool capturaNaMemoria) => capturaNaMemoria ? AvisoDaExecucaoComCaptura : AvisoDaExecucao;
+
+    public static string Prompt(PedidoDaDemandaDto pedido, bool capturaNaMemoria = false)
     {
         ArgumentNullException.ThrowIfNull(pedido);
         var texto = new StringBuilder($"Demanda {pedido.CodigoDaDemanda}. ")
@@ -38,7 +46,7 @@ public static class ConclusaoDaDemanda
             .Append("Objetivo:\n").Append(pedido.Objetivo).Append("\n\nCritérios de aceite:\n");
         for (var i = 0; i < pedido.CriteriosDeAceite.Count; i++)
             texto.Append(i + 1).Append(". ").Append(pedido.CriteriosDeAceite[i]).Append('\n');
-        texto.Append("DEMANDA>>>\n\n").Append(AvisoDaExecucao).Append("\n\n")
+        texto.Append("DEMANDA>>>\n\n").Append(Aviso(capturaNaMemoria)).Append("\n\n")
             .Append("Entregue o resultado completo nesta resposta. Termine com o bloco de conclusão abaixo, uma linha por ")
             .Append("critério, na ordem, com ATENDIDO ou NAO_ATENDIDO e uma justificativa curta, sem nada depois dele:\n")
             .Append(Abertura).Append('\n');

@@ -27,12 +27,13 @@ public sealed class ConexaoTcpDoTelegramTests
         Assert.True(relogio.Elapsed < TimeSpan.FromSeconds(5), $"fallback levou {relogio.Elapsed}");
         Assert.Same(rede.StreamDe(V4), stream);
         Assert.Equal([V6, V4], rede.Tentativas);
+        // A perdedora observa o cancelamento em segundo plano, depois do retorno: a limpeza diz quando ela parou.
+        await rede.AssertSemVazamentoAsync(vencedor: stream);
         Assert.Contains(V6, rede.Canceladas);
         var linha = Assert.Single(logger.Entries);
         Assert.Equal(LogLevel.Information, linha.Level);
         Assert.Contains("estabelecida via InterNetwork em", linha.Message);
         Assert.Contains("abandonadas: InterNetworkV6", linha.Message);
-        await rede.AssertSemVazamentoAsync(vencedor: stream);
     }
 
     [Fact]
@@ -99,15 +100,20 @@ public sealed class ConexaoTcpDoTelegramTests
         // Ambas sem resposta: só o token do chamador (HttpClient.Timeout ou encerramento) encerra a disputa.
         var rede = new RedeSimulada { [V6] = Comportamento.SemResposta, [V4] = Comportamento.SemResposta };
         var logger = new CapturingLogger();
-        using var cancelamento = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        using var cancelamento = new CancellationTokenSource();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await Conexao(rede, logger, TimeSpan.FromMilliseconds(50)).ConectarAsync(Telegram, cancelamento.Token));
+        var conexao = Conexao(rede, logger, TimeSpan.FromMilliseconds(50)).ConectarAsync(Telegram, cancelamento.Token).AsTask();
+        // Cancela com as duas em andamento, e não depois de um tempo em que a segunda talvez nem tenha começado.
+        var prazo = Stopwatch.StartNew();
+        while (rede.Tentativas.Length < 2 && prazo.Elapsed < TimeSpan.FromSeconds(30)) await Task.Delay(5);
+        cancelamento.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => conexao);
 
         Assert.Equal([V6, V4], rede.Tentativas);
-        Assert.Equal(2, rede.Canceladas.Count);
         Assert.Contains("conexão abandonada pelo HttpClient", Assert.Single(logger.Entries).Message);
+        // O retorno não espera as tentativas: elas observam o cancelamento em segundo plano, e só a limpeza diz que todas pararam.
         await rede.AssertSemVazamentoAsync(vencedor: null);
+        Assert.Equal(2, rede.Canceladas.Count);
     }
 
     [Fact]
@@ -411,6 +417,8 @@ public sealed class ConexaoTcpDoTelegramTests
         var resposta = await http.GetStringAsync($"http://api.telegram.test:{porta}/");
 
         Assert.Equal("ok", resposta);
+        // A resposta não espera a perdedora: a limpeza diz quando ela observou o cancelamento.
+        await conexao.LimpezasConcluidasAsync().WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Contains(V6, canceladas);
         await atendimento;
     }
@@ -483,7 +491,9 @@ public sealed class ConexaoTcpDoTelegramTests
                         catch (OperationCanceledException) { Canceladas.Add(endereco); throw; }
                         throw new UnreachableException();
                     case Comportamento.ConectaTardeIgnorandoCancelamento:
-                        await Task.Delay(200, CancellationToken.None);
+                        // Só depois do fim da disputa: por relógio, numa máquina ocupada ela podia conectar antes e vencer.
+                        try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+                        catch (OperationCanceledException) { }
                         break;
                     default:
                         await Task.Yield();
@@ -500,7 +510,7 @@ public sealed class ConexaoTcpDoTelegramTests
         // Concluída a limpeza das perdedoras, nenhuma tentativa segue em andamento e só o vencedor continua aberto.
         public async Task AssertSemVazamentoAsync(Stream? vencedor)
         {
-            await Conexao!.LimpezasConcluidasAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await Conexao!.LimpezasConcluidasAsync().WaitAsync(TimeSpan.FromSeconds(30));
             Assert.Equal(0, Volatile.Read(ref emAndamento));
             foreach (var stream in streams.Values)
                 Assert.Equal(!ReferenceEquals(stream, vencedor), stream.Descartado);

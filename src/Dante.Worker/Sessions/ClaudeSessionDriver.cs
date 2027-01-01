@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Dante.Application.Anexos;
+using Dante.Application.Execucoes;
 using Dante.Infrastructure.Agentes;
 using Dante.Infrastructure.Agentes.Sandbox;
 
@@ -54,6 +55,9 @@ public sealed class ClaudeSessionDriver(
     // The assistant error rate_limit and the failed result carry no window: they repeat whatever was already reported and only
     // count when nothing was. The result ends the turn and clears the set; an allowed status closes the rejection of its window.
     private readonly HashSet<string> reportedRefusals = new(StringComparer.Ordinal);
+    // A credential refusal already reported in the active turn (#511, AD-168): the API error envelope and the failed result that
+    // follows are the same refusal. Separate from the limits: a credential refusal after a rejected window is still reported.
+    private bool credentialReported;
 
     public AgentDriverCapabilities Capabilities => AgentDriverCapabilities.Claude;
 
@@ -97,10 +101,23 @@ public sealed class ClaudeSessionDriver(
                 throw new AgentProtocolException(
                     "Um servidor de ferramentas concedido não tem processo confinado para a ponte do sandbox; nada foi iniciado.");
         }
-        // #308: the same holds for the confined review of a Roteiro: no OS read-only sandbox here.
+        // #518 (AD-173): the confined review of a Roteiro runs the whole CLI in the OS sandbox with the worktree read-only, and
+        // dante_coordenacao is the only server, through the per-session bridge. It needs its own host authorization (allowing
+        // writes does not allow reviews) and the sandbox; without either, or without the bridge, no process exists.
         if (options.LeituraConfinada)
-            throw new AgentProtocolException(
-                "Revisão confinada via Claude está desabilitada: o fluxo atual do Claude CLI não tem sandbox de SO.");
+        {
+            if (confinamento.OrigemDaRevisao(AgentKind.Claude) != Dante.Application.Agentes.OrigemDoConfinamento.SandboxDeSo ||
+                !launcher.SuportaSandboxDeSo(AgentKind.Claude))
+                throw new AgentProtocolException("Revisão confinada via Claude recusada: " +
+                    Dante.Application.Agentes.ConfinamentoDeEscrita.RecusaDaRevisao);
+            if (options.Profile != AgentPermissionProfile.Plan || options.IsGeneral || options.EscritaConfinada ||
+                options.AdditionalDirectories is { Count: > 0 })
+                throw new AgentProtocolException("Revisão confinada via Claude exige perfil plan e só a worktree revisada, sem escrita.");
+            if (options.ToolServers is not [{ Confinado: not null } unico] ||
+                unico.Name != Coordenacao.ServidorMcpDeCoordenacao.Nome)
+                throw new AgentProtocolException("Revisão confinada via Claude exige o dante_coordenacao, e só ele, pela ponte do " +
+                    "sandbox; nada foi iniciado.");
+        }
         // Build tools of the write step's project (#463, AD-146): the sandbox mounts them, and the prompt says where they are
         // and which command validates the delivery. Without a section for the alias, nothing changes.
         var projeto = options.EscritaConfinada ? options.Projeto : null;
@@ -118,8 +135,8 @@ public sealed class ClaudeSessionDriver(
             options.EnvironmentVariables,
             options.EscritaConfinada
                 ? new PedidoDeSandboxDeSo(ModoDoSandbox.Escrita, options.AdditionalDirectories ?? []) { Projeto = projeto }
-                : options.LeituraIsolada
-                    ? new PedidoDeSandboxDeSo(ModoDoSandbox.LeituraIsolada)
+                : options.LeituraIsolada || options.LeituraConfinada
+                    ? new PedidoDeSandboxDeSo(options.LeituraConfinada ? ModoDoSandbox.Leitura : ModoDoSandbox.LeituraIsolada)
                     {
                         // Mesma ordem dos servidores no --mcp-config: o índice liga cada um ao seu socket.
                         Ferramentas = (options.ToolServers ?? []).Select(server =>
@@ -130,7 +147,7 @@ public sealed class ClaudeSessionDriver(
         lock (gate)
         {
             process = agent;
-            confined = options.EscritaConfinada;
+            confined = options.EscritaConfinada || options.LeituraConfinada;
         }
 
         _ = ReadOutputAsync(agent);
@@ -149,10 +166,10 @@ public sealed class ClaudeSessionDriver(
 
     public async Task ChangeModeAsync(AgentPermissionProfile profile, CancellationToken cancellationToken = default)
     {
-        // The confined write session has no interactive approval; its mode is fixed for the whole session (#341).
+        // The confined write (#341) and review (#518) sessions have a fixed mode for the whole session.
         lock (gate)
         {
-            if (confined) throw new AgentModeRejectedException("A sessão de escrita confinada não troca de modo.");
+            if (confined) throw new AgentModeRejectedException("A sessão confinada não troca de modo.");
         }
         var result = await SendControlAsync(new JsonObject
         {
@@ -438,7 +455,10 @@ public sealed class ClaudeSessionDriver(
         }
         else
         {
-            arguments.AddRange(["--permission-mode", PermissionMode(options.Profile),
+            // The review is manual, not plan (#518): in plan the CLI asks for approval of entregar_resultado even when it is in
+            // --allowedTools, and nobody approves it. Read-only comes from the sandbox and from --tools, not from the mode.
+            arguments.AddRange(["--permission-mode",
+                PermissionMode(options.LeituraConfinada ? AgentPermissionProfile.Manual : options.Profile),
                 // Without it Claude denies escalations itself instead of asking the host.
                 "--permission-prompt-tool", "stdio"]);
         }
@@ -450,6 +470,12 @@ public sealed class ClaudeSessionDriver(
             // isolated read session (#401) has no repository either: same tools, inside the OS sandbox.
             arguments.AddRange(["--restricted", "--strict-mcp-config", "--tools", "Read,Write,Edit,AskUserQuestion"]);
         }
+        else if (options.LeituraConfinada)
+        {
+            // The reviewed worktree is untrusted (#518, AD-173): its hooks, settings, .mcp.json, skills, commands, agents and
+            // CLAUDE.md are ignored, and the only built-in tools read files. Proven against 2.1.357 with a hostile repository.
+            arguments.AddRange(["--restricted", "--strict-mcp-config", "--tools", "Read,Grep,Glob", "--disable-slash-commands"]);
+        }
 
         // Linked repositories (AD-58) get the same tool access as the working directory; never in General Mode.
         foreach (var directory in DiretoriosVinculados.Validar(options.AdditionalDirectories, options.IsGeneral))
@@ -460,7 +486,7 @@ public sealed class ClaudeSessionDriver(
         // can_use_tool. The config holds no secret (it is visible on the command line).
         if (options.ToolServers is { Count: > 0 } servers)
         {
-            arguments.AddRange(["--mcp-config", McpConfig(options.LeituraIsolada ? NoSandbox(servers) : servers)]);
+            arguments.AddRange(["--mcp-config", McpConfig(options.LeituraIsolada || options.LeituraConfinada ? NoSandbox(servers) : servers)]);
             var readOnly = servers.SelectMany(server => server.ReadOnlyTools.Concat(server.PreAuthorizedTools ?? [])
                 .Select(tool => $"mcp__{server.Name}__{tool}")).ToArray();
             if (readOnly.Length > 0) arguments.AddRange(["--allowedTools", string.Join(',', readOnly)]);
@@ -472,7 +498,7 @@ public sealed class ClaudeSessionDriver(
         return arguments;
     }
 
-    // Isolated read (#401): the CLI inside the sandbox starts the fixed relay to the session socket of each server, in list
+    // Isolated read (#401) and confined review (#518): the CLI inside the sandbox starts the fixed relay to the session socket of each server, in list
     // order, with an empty environment. The host command, its arguments (pipe name) and its environment (session token)
     // never reach the sandbox.
     private static IReadOnlyList<AgentToolServer> NoSandbox(IReadOnlyList<AgentToolServer> servers) => servers
@@ -610,7 +636,12 @@ public sealed class ClaudeSessionDriver(
         lock (gate) current = operation;
         if (current is not null && HandleOperation(current, message))
         {
-            if (GetString(message, "type") == "result") lock (gate) reportedRefusals.Clear();
+            if (GetString(message, "type") == "result")
+                lock (gate)
+                {
+                    reportedRefusals.Clear();
+                    credentialReported = false;
+                }
             return;
         }
         switch (GetString(message, "type"))
@@ -653,7 +684,7 @@ public sealed class ClaudeSessionDriver(
     // failed result that follows are the same refusal and are not reported again.
     private void ReportLimitSignal(JsonObject message)
     {
-        string? refused = null;
+        var refused = new List<string>(2);
         lock (gate)
         {
             switch (GetString(message, "type"))
@@ -666,9 +697,9 @@ public sealed class ClaudeSessionDriver(
                     {
                         if (reportedRefusals.Add(RefusalKey(window, info?["resetsAt"]?.ToJsonString())))
                         {
-                            refused = AgentProviderRefusal.Limit(
+                            refused.Add(AgentProviderRefusal.Limit(
                                 "O Claude recusou o turno pelo limite de uso" + (window is not null ? $" ({window})" : "") + ".",
-                                "rate_limit_event rejected");
+                                "rate_limit_event rejected"));
                         }
                     }
                     else if (status is not null)
@@ -680,18 +711,51 @@ public sealed class ClaudeSessionDriver(
                     }
 
                     break;
-                case "assistant" when GetString(message, "error") == "rate_limit" && reportedRefusals.Count == 0:
-                    reportedRefusals.Add(AssistantRefusal);
-                    refused = AgentProviderRefusal.Limit(AssistantText(message["message"] as JsonObject),
-                        "assistant error rate_limit");
+                // The API error envelope (#511, AD-168): the credential refusal (HTTP 401, authentication_failed or the revoked OAuth
+                // token, whatever the error field says) and the limit are two signals, classified and deduplicated on their own. A
+                // repeated credential envelope is the same credential refusal, and its error field rate_limit alone is not a limit
+                // (the CLI labels it so after a rejected window); a limit already reported does not hide the credential. A limit that
+                // the text itself names (429 in the same envelope as the 401) is still a limit, reported once per turn like the
+                // other limit signals, so the credential never hides it either.
+                case "assistant" when ApiError(message):
+                    var text = AssistantText(message["message"] as JsonObject);
+                    var error = GetString(message, "error");
+                    var credential = error == "authentication_failed" || ErroDeCredencialDoProvedor.Parece(text);
+                    if (credential && !credentialReported)
+                    {
+                        credentialReported = true;
+                        // The indicator never repeats a limit's error field (rate_limit): the credential's refusal must not read as a limit.
+                        refused.Add(CredentialOnly(text,
+                            $"assistant error {(error == "authentication_failed" ? error : "api")}"));
+                    }
+
+                    if ((ErroDeLimiteDoProvedor.Parece(text) || (error == "rate_limit" && !credential)) &&
+                        reportedRefusals.Count == 0)
+                    {
+                        reportedRefusals.Add(AssistantRefusal);
+                        refused.Add(LimitOnly(text, $"assistant error {error ?? "api"}"));
+                    }
+
                     break;
             }
         }
 
-        AgentProviderRefusal.Report(providerError, refused);
+        foreach (var refusal in refused) AgentProviderRefusal.Report(providerError, refusal);
     }
 
     private const string AssistantRefusal = "assistant";
+
+    // Each signal's own refusal (#511, AD-168): a text that carries both (a 401 and a 429 together) goes on as each one by its
+    // indicator, without the other's text, so the credential's refusal is only a credential refusal and the limit's only a limit.
+    private static string CredentialOnly(string? text, string indicator) =>
+        ErroDeLimiteDoProvedor.Parece(text) ? AgentProviderRefusal.Credential(null, indicator) : AgentProviderRefusal.Credential(text, indicator);
+
+    private static string LimitOnly(string? text, string indicator) =>
+        ErroDeCredencialDoProvedor.Parece(text) ? AgentProviderRefusal.Limit(null, indicator) : AgentProviderRefusal.Limit(text, indicator);
+
+    // An assistant message the CLI made from a provider error: the error field or the isApiErrorMessage flag. Never the model's text.
+    private static bool ApiError(JsonObject message) =>
+        GetString(message, "error") is not null || message["isApiErrorMessage"]?.GetValueKind() == JsonValueKind.True;
 
     private static string RefusalKey(string? window, string? resetsAt) => $"{window ?? "?"}|{resetsAt ?? "?"}";
 
@@ -891,12 +955,15 @@ public sealed class ClaudeSessionDriver(
     {
         bool interrupted;
         bool alreadyReported;
+        bool credentialAlreadyReported;
         lock (gate)
         {
             interrupted = interruptRequested;
             interruptRequested = false;
             alreadyReported = reportedRefusals.Count > 0;
+            credentialAlreadyReported = credentialReported;
             reportedRefusals.Clear();
+            credentialReported = false;
             pendingControls.Clear();
             tools.Clear();
         }
@@ -909,9 +976,19 @@ public sealed class ClaudeSessionDriver(
         // before the outcome is chosen: a generic result with the 429 only in errors, or an interrupt already requested, still
         // closes the account, and before the bounded channel, whose consumer may be late. A limit already reported in this turn
         // by an explicit signal is the same refusal and is not reported again.
+        // #511 (AD-168): the credential refusal and the limit are two signals, classified and deduplicated on their own, field by
+        // field. A credential refusal in the result or in errors is reported once, even with a generic result and after a limit.
+        // The limit's refusal carries every field except those that are only a credential refusal: a field with both (a 401 and
+        // a 429 in the same text) goes on as the limit too, so neither hides the other. The credential already reported in the
+        // turn does not suppress the limit, nor the limit the credential.
+        var fields = new[] { GetString(result, "result") }.Concat(errors).Where(text => !string.IsNullOrWhiteSpace(text))
+            .Select(text => text!).ToArray();
+        if (!succeeded && !credentialAlreadyReported && fields.FirstOrDefault(ErroDeCredencialDoProvedor.Parece) is { } credential)
+            AgentProviderRefusal.Report(providerError, CredentialOnly(credential, "result"));
         if (!succeeded && !alreadyReported)
-            AgentProviderRefusal.Report(providerError, string.Join("; ",
-                new[] { GetString(result, "result") }.Concat(errors).Where(text => !string.IsNullOrWhiteSpace(text))));
+            AgentProviderRefusal.Report(providerError, string.Join("; ", fields
+                .Where(text => ErroDeLimiteDoProvedor.Parece(text) || !ErroDeCredencialDoProvedor.Parece(text))
+                .Select(text => ErroDeCredencialDoProvedor.Parece(text) ? LimitOnly(text, "result") : text)));
         if (succeeded)
         {
             await EmitAsync(new TurnCompletedEvent(AgentTurnOutcome.Completed, Usage: Usage(result["usage"] as JsonObject)));

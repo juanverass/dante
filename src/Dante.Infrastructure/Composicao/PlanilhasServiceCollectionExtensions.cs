@@ -29,5 +29,7 @@ internal static class PlanilhasServiceCollectionExtensions
         });
         services.AddSingleton<ICadastroDePlanilhas>(_ => new CadastroDePlanilhasEmArquivo(diretorio));
         services.AddSingleton<IAuditoriaDePlanilhas>(_ => new AuditoriaDePlanilhasEmArquivo(diretorio));
+        // Pedidos de escrita das execuções automáticas (#430, AD-130): nada é gravado até um pedido existir.
+        services.AddSingleton<IInstantaneosDePedidosDePlanilha>(_ => new InstantaneosDePedidosDePlanilhaEmArquivo(diretorio));
     }
 }

@@ -24,11 +24,13 @@ public sealed class OrquestracaoDbContext(DbContextOptions<OrquestracaoDbContext
     private const string NamespaceDosMappingsDeGrupos = "Dante.Infrastructure.Modulos.Grupos";
     // Projetos operacionais e demandas (AD-103): idem.
     private const string NamespaceDosMappingsDeDemandas = "Dante.Infrastructure.Modulos.Demandas";
+    // Artefatos versionados das execuções (#425, AD-109): idem.
+    private const string NamespaceDosMappingsDeArtefatos = "Dante.Infrastructure.Modulos.Artefatos";
 
     // Os mappings do ledger vivem no mesmo assembly do Brain; cada contexto carrega só os seus.
     internal static bool PertenceAoLedger(Type tipo) =>
         tipo.Namespace is NamespaceDosMappings or NamespaceDosMappingsDeAgentes or NamespaceDosMappingsDeGrupos
-            or NamespaceDosMappingsDeDemandas;
+            or NamespaceDosMappingsDeDemandas or NamespaceDosMappingsDeArtefatos;
 
     // Eventos adicionados e ainda sem sequência, na ordem em que foram adicionados.
     private readonly List<EventoDeOrquestracao> eventosSemSequencia = [];
@@ -43,6 +45,7 @@ public sealed class OrquestracaoDbContext(DbContextOptions<OrquestracaoDbContext
     // quem abriu (fila, aprovação), que segura a trava até o seu commit ou rollback.
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
+        RegistrarTransicoesDaEsteira();
         eventosSemSequencia.RemoveAll(evento => Entry(evento).State != EntityState.Added);
         if (eventosSemSequencia.Count == 0) return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         var propria = Database.CurrentTransaction is null ? await Database.BeginTransactionAsync(cancellationToken) : null;
@@ -57,6 +60,26 @@ public sealed class OrquestracaoDbContext(DbContextOptions<OrquestracaoDbContext
         finally
         {
             if (propria is not null) await propria.DisposeAsync();
+        }
+    }
+
+    // Toda mudança de estado de uma Issue da esteira vira um marco na mesma gravação (#478, AD-153), qualquer que seja o caso de uso que
+    // a fez: o relatório conta o estado no período, não o atual, e a mudança só existe para ele depois de gravada. A tentativa anterior
+    // que falhou deixa o marco dela sem gravar: ele é refeito aqui, nunca duplicado.
+    internal void RegistrarTransicoesDaEsteira()
+    {
+        foreach (var entrada in ChangeTracker.Entries<IssueDaEsteira>().ToList())
+        {
+            EstadoDaIssueDaEsteira? de;
+            if (entrada.State == EntityState.Added) de = null;
+            else if (entrada.State == EntityState.Modified && entrada.Property(i => i.Estado) is { IsModified: true } estado &&
+                     estado.OriginalValue != estado.CurrentValue) de = estado.OriginalValue;
+            else continue;
+            var issue = entrada.Entity;
+            foreach (var pendente in ChangeTracker.Entries<MarcoDaEsteira>().Where(m => m.State == EntityState.Added &&
+                         m.Entity.Tipo == TipoDeMarcoDaEsteira.IssueTransitou && m.Entity.IdIssueDaEsteira == issue.Id).ToList())
+                pendente.State = EntityState.Detached;
+            Add(MarcoDaEsteira.Transicao(issue, de, issue.Estado, issue.Origem, issue.AtualizadaEm));
         }
     }
 

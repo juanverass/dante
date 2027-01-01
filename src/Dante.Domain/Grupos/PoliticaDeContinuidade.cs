@@ -17,13 +17,17 @@ namespace Dante.Domain.Grupos;
 // * MaximoDeTrocas: teto de trocas por execução; acima dele, a execução bloqueia em vez de alternar sem fim.
 // * MonitoramentoEmMinutos: intervalo de leitura da cota do agente ativo durante um passo de escrita; a leitura nunca
 //   interrompe o turno, só marca a troca para a próxima fronteira.
+// * Revisores (#518, AD-173): opcional, de 2 a 4 papéis em ordem de preferência. O primeiro é o do passo revisar; os demais são
+//   reservas, que só revisam com todos os anteriores sem cota. Nenhum deles implementa. Nula, a revisão é sempre do papel do passo, e o
+//   JSON (logo, o hash da versão) é byte a byte o de antes.
 public sealed record PoliticaDeContinuidade(
     IReadOnlyList<string> Implementadores,
     int LimiarPercentual = PoliticaDeContinuidade.LimiarPadrao,
     int HistereseEmPontos = PoliticaDeContinuidade.HisteresePadrao,
     int ReconsultaEmMinutos = PoliticaDeContinuidade.ReconsultaPadrao,
     int MaximoDeTrocas = PoliticaDeContinuidade.TrocasPadrao,
-    int MonitoramentoEmMinutos = PoliticaDeContinuidade.MonitoramentoPadrao)
+    int MonitoramentoEmMinutos = PoliticaDeContinuidade.MonitoramentoPadrao,
+    IReadOnlyList<string>? Revisores = null)
 {
     public const int LimiarPadrao = 98;
     public const int HisteresePadrao = 5;
@@ -32,6 +36,8 @@ public sealed record PoliticaDeContinuidade(
     public const int MonitoramentoPadrao = 10;
     public const int MinimoDeImplementadores = 1;
     public const int MaximoDeImplementadores = 4;
+    public const int MinimoDeRevisores = 2;
+    public const int MaximoDeRevisores = 4;
 
     // Forma validada: papéis normalizados (minúsculos, sem pontas), únicos, e limites dentro das faixas. A ordem dos
     // implementadores é a preferência e faz parte da configuração (não é ordenada).
@@ -60,7 +66,36 @@ public sealed record PoliticaDeContinuidade(
         Faixa(politica.ReconsultaEmMinutos, 1, 240, "Reconsulta da continuidade (minutos)");
         Faixa(politica.MaximoDeTrocas, 1, 20, "Máximo de trocas da continuidade");
         Faixa(politica.MonitoramentoEmMinutos, 1, 60, "Monitoramento da continuidade (minutos)");
-        return politica with { Implementadores = papeis.AsReadOnly() };
+        return politica with { Implementadores = papeis.AsReadOnly(), Revisores = NormalizarRevisores(politica.Revisores, papeis) };
+    }
+
+    private static IReadOnlyList<string>? NormalizarRevisores(IReadOnlyList<string>? informados, List<string> implementadores)
+    {
+        if (informados is null) return null;
+        var papeis = new List<string>();
+        foreach (var bruto in informados)
+        {
+            var papel = bruto?.Trim().ToLowerInvariant();
+            if (!ConfiguracaoDoGrupo.PapelValido(papel))
+                throw new ArgumentException($"Revisor inválido na continuidade: {bruto}.", nameof(informados));
+            if (papeis.Contains(papel!))
+                throw new ArgumentException($"O revisor {papel} aparece mais de uma vez na continuidade.", nameof(informados));
+            if (implementadores.Contains(papel!))
+                throw new ArgumentException($"O papel {papel} implementa na continuidade e não pode revisar.", nameof(informados));
+            papeis.Add(papel!);
+        }
+        if (papeis.Count is < MinimoDeRevisores or > MaximoDeRevisores)
+            throw new ArgumentException($"A continuidade lista de {MinimoDeRevisores} a {MaximoDeRevisores} papéis revisores: o do passo " +
+                "revisar e as reservas.", nameof(informados));
+        return papeis.AsReadOnly();
+    }
+
+    public bool Revisa(string? papel)
+    {
+        if (Revisores is null) return false;
+        foreach (var item in Revisores)
+            if (item == papel) return true;
+        return false;
     }
 
     public bool Implementa(string? papel)
@@ -87,6 +122,12 @@ public sealed record PoliticaDeContinuidade(
         json.WriteNumber("maximoDeTrocas", MaximoDeTrocas);
         json.WriteNumber("monitoramentoEmMinutos", MonitoramentoEmMinutos);
         json.WriteNumber("reconsultaEmMinutos", ReconsultaEmMinutos);
+        if (Revisores is not null)
+        {
+            json.WriteStartArray("revisores");
+            foreach (var papel in Revisores) json.WriteStringValue(papel);
+            json.WriteEndArray();
+        }
         json.WriteEndObject();
     }
 
@@ -110,8 +151,15 @@ public sealed record PoliticaDeContinuidade(
             "reconsultaEmMinutos"
         ];
         var lidas = 0;
+        List<string>? revisores = null;
         foreach (var propriedade in raiz.EnumerateObject())
         {
+            if (propriedade.Name == "revisores" && revisores is null)
+            {
+                revisores = [];
+                foreach (var item in propriedade.Value.EnumerateArray()) revisores.Add(item.GetString() ?? "");
+                continue;
+            }
             if (Array.IndexOf(esperadas, propriedade.Name) < 0)
                 throw new ArgumentException($"Campo desconhecido na continuidade: {propriedade.Name}.", nameof(json));
             lidas++;
@@ -121,7 +169,8 @@ public sealed record PoliticaDeContinuidade(
         foreach (var item in raiz.GetProperty("implementadores").EnumerateArray()) papeis.Add(item.GetString() ?? "");
         return Normalizar(new PoliticaDeContinuidade(papeis, raiz.GetProperty("limiarPercentual").GetInt32(),
             raiz.GetProperty("histereseEmPontos").GetInt32(), raiz.GetProperty("reconsultaEmMinutos").GetInt32(),
-            raiz.GetProperty("maximoDeTrocas").GetInt32(), raiz.GetProperty("monitoramentoEmMinutos").GetInt32()));
+            raiz.GetProperty("maximoDeTrocas").GetInt32(), raiz.GetProperty("monitoramentoEmMinutos").GetInt32(),
+            revisores));
     }
 
     public override string ToString() => string.Create(CultureInfo.InvariantCulture,

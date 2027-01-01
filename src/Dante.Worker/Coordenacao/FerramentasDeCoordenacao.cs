@@ -57,8 +57,10 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
         if (descartado || request.Observer is null || Perfil(request) is not { } perfil) return [];
         // Leitura isolada (#401, AD-105): a coordenação só é oferecida com o gateway, o caso de uso do perfil e o ledger
         // respondendo. Sem eles, nada é oferecido e o SessionRegistry recusa a sessão antes da CLI, em vez de a falha
-        // aparecer só na primeira chamada. As demais sessões (inclusive a revisão confinada do Codex) não mudam.
-        if (request.RegisteredAgent!.LeituraIsolada && !await DisponivelAsync(request.RegisteredAgent.Coordenacao, perfil, ct))
+        // aparecer só na primeira chamada. A revisão pelo sandbox de SO (#518, AD-173) segue a mesma regra; a do Codex e as demais
+        // sessões não mudam.
+        if ((request.RegisteredAgent!.LeituraIsolada || perfil == PerfilDeCoordenacao.Revisao && request.Agent != AgentKind.Codex) &&
+            !await DisponivelAsync(request.RegisteredAgent, perfil, ct))
             return [];
         return Abrir(sessionId, request, perfil);
     }
@@ -90,7 +92,10 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
             new(ServidorMcpDeCoordenacao.Nome, executavel,
                 [.. prefixo, ServidorMcpDeCoordenacao.Argumento, .. doPerfil, "--pipe", nome],
                 new Dictionary<string, string> { [ServidorMcpDeCoordenacao.VariavelDoToken] = token },
-                ServidorMcpDeCoordenacao.DeLeitura(perfil), ServidorMcpDeCoordenacao.PreAutorizadas(perfil))
+                // Na revisão pelo sandbox de SO (#518, AD-173), entregar o veredito não pede aprovação: ninguém a daria, e o caso de
+                // uso já o confere pelo escopo da sessão. O Codex continua com a autorização da própria CLI.
+                ServidorMcpDeCoordenacao.DeLeitura(perfil), perfil == PerfilDeCoordenacao.Revisao && request.Agent != AgentKind.Codex
+                    ? [ServidorMcpDeCoordenacao.EntregarResultado] : ServidorMcpDeCoordenacao.PreAutorizadas(perfil))
             {
                 // Leitura isolada (#401, AD-105): o mesmo processo stdio, num sandbox próprio, com o pipe, o token e o perfil
                 // deste canal. O token vai só ao ambiente desse processo, nunca ao sandbox do agente.
@@ -101,39 +106,43 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
         ];
     }
 
-    // Disponibilidade da coordenação para a leitura isolada (#401, AD-105): o gateway, o caso de uso que o perfil usa e uma
+    // Disponibilidade da coordenação para as sessões do sandbox de SO (#401, AD-105; revisão, #518): o gateway, o caso de uso que o perfil usa e uma
     // leitura real do ledger pela execução do escopo, com prazo curto. Qualquer falha (sem banco, serviço não registrado,
     // conexão recusada, prazo) é indisponibilidade; nada é criado.
-    private async Task<bool> DisponivelAsync(EscopoDeCoordenacao? coordenacao, PerfilDeCoordenacao perfil, CancellationToken ct)
+    private async Task<bool> DisponivelAsync(AgenteDaSessao agente, PerfilDeCoordenacao perfil, CancellationToken ct)
     {
-        var controle = coordenacao switch
+        var execucao = agente.Coordenacao switch
         {
-            CoordenacaoDaOrigem origem => origem.Controle,
-            CoordenacaoDaDelegacao delegacao => delegacao.Entrega.Controle,
-            CoordenacaoDoCoordenador coordenador => coordenador.Entrega.Controle,
-            _ => null
+            CoordenacaoDaOrigem origem => origem.Controle.Alvo.IdExecucao,
+            CoordenacaoDaDelegacao delegacao => delegacao.Entrega.Controle.Alvo.IdExecucao,
+            CoordenacaoDoCoordenador coordenador => coordenador.Entrega.Controle.Alvo.IdExecucao,
+            _ => agente.EscopoDaRevisao?.IdExecucao
         };
-        if (controle is null) return false;
+        if (execucao is not { } idExecucao) return false;
         try
         {
             using var prazo = CancellationTokenSource.CreateLinkedTokenSource(ct);
             prazo.CancelAfter(TimeSpan.FromSeconds(5));
             await using var escopo = escopos.CreateAsyncScope();
             var servicos = escopo.ServiceProvider;
-            object? doPerfil = perfil is PerfilDeCoordenacao.Planejamento or PerfilDeCoordenacao.Sintese
-                ? servicos.GetService<ICoordenacoesAppService>() : servicos.GetService<IDelegacoesAppService>();
+            object? doPerfil = perfil switch
+            {
+                PerfilDeCoordenacao.Planejamento or PerfilDeCoordenacao.Sintese => servicos.GetService<ICoordenacoesAppService>(),
+                PerfilDeCoordenacao.Revisao => servicos.GetService<IRoteirosAppService>(),
+                _ => servicos.GetService<IDelegacoesAppService>()
+            };
             if (servicos.GetService<IGatewayDeFerramentas>() is null || doPerfil is null ||
                 servicos.GetService<IFilaDeExecucoesAppService>() is not { } fila)
             {
-                logger.LogWarning("dante_coordenacao indisponível para a sessão isolada: serviços da orquestração ausentes.");
+                logger.LogWarning("dante_coordenacao indisponível para a sessão no sandbox: serviços da orquestração ausentes.");
                 return false;
             }
-            await fila.CancelamentoSolicitadoAsync(controle.Alvo.IdExecucao, prazo.Token);
+            await fila.CancelamentoSolicitadoAsync(idExecucao, prazo.Token);
             return true;
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            logger.LogWarning("dante_coordenacao indisponível para a sessão isolada ({ErrorType}).", exception.GetType().Name);
+            logger.LogWarning("dante_coordenacao indisponível para a sessão no sandbox ({ErrorType}).", exception.GetType().Name);
             return false;
         }
     }
@@ -248,7 +257,9 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
             nome, argumentos, a => ServidorMcpDeCoordenacao.Validar(nome, a, perfil));
         try
         {
-            var resposta = await gateway.ChamarAsync(chamada, token => perfil switch
+            var resposta = await gateway.ChamarAsync(chamada, token => nome == ServidorMcpDeCoordenacao.EntregarArtefato
+                ? ChamarEntregaDeArtefatoAsync(canal.Coordenacao, argumentos, token)
+                : perfil switch
             {
                 PerfilDeCoordenacao.Origem => ChamarDaOrigemAsync((CoordenacaoDaOrigem)canal.Coordenacao!, nome, argumentos,
                     token),
@@ -318,7 +329,8 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
         var roteiros = escopoDeServicos.ServiceProvider.GetRequiredService<IRoteirosAppService>();
         if (nome == ServidorMcpDeCoordenacao.EstadoDaExecucao)
         {
-            var estado = await roteiros.ObterEstadoDaRevisaoAsync(escopo, ct);
+            // Fora das etapas (#423): o estado é o que o orquestrador fixou no destino.
+            var estado = escopo.Destino?.Estado ?? await roteiros.ObterEstadoDaRevisaoAsync(escopo, ct);
             return ServidorMcpDeCoordenacao.Resultado(new
             {
                 execucao = estado.Codigo, grupo = estado.Grupo, rodada = estado.Rodada,
@@ -345,7 +357,9 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
             : [];
         var resumo = argumentos.GetProperty("resumo").ValueKind == JsonValueKind.String
             ? argumentos.GetProperty("resumo").GetString()! : throw new ArgumentException("resumo é um texto.");
-        var registro = await roteiros.RegistrarVereditoAsync(escopo, new VereditoInformadoDto(veredito, resumo, itens), sessao, ct);
+        var registro = escopo.Destino is { } destino
+            ? destino.Entregar(new VereditoInformadoDto(veredito, resumo, itens))
+            : await roteiros.RegistrarVereditoAsync(escopo, new VereditoInformadoDto(veredito, resumo, itens), sessao, ct);
         return ServidorMcpDeCoordenacao.Resultado(new
         {
             registrado = true, veredito = Nome(registro.Veredito), ja_registrado = registro.JaRegistrado,
@@ -393,6 +407,35 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
                 ? "Delegação registrada e enfileirada. Termine este turno: a tarefa aguarda as delegações e é " +
                   "retomada com os resultados."
                 : "Esta unidade já estava delegada a este agente; nada novo foi criado."
+        });
+    }
+
+    // Artefato (#425, AD-109): texto ou arquivo da área da execução, gravado na hora sob a posse da etapa e pela sessão
+    // vinculada a ela. Execução, etapa, sessão e dono vêm do escopo do canal; do agente vêm só o nome e o conteúdo.
+    private static async Task<JsonObject> ChamarEntregaDeArtefatoAsync(EscopoDeCoordenacao? escopo, JsonElement argumentos,
+        CancellationToken ct)
+    {
+        var controle = escopo switch
+        {
+            CoordenacaoDaOrigem origem => origem.Controle,
+            CoordenacaoDaDelegacao delegacao => delegacao.Entrega.Controle,
+            _ => throw new InvalidOperationException("Esta sessão não entrega artefatos.")
+        };
+        var nome = Texto(argumentos.GetProperty("nome"), "nome");
+        var temConteudo = argumentos.TryGetProperty("conteudo", out var conteudo);
+        var temCaminho = argumentos.TryGetProperty("caminho", out var caminho);
+        if (temConteudo == temCaminho) throw new ArgumentException("Informe exatamente um entre conteudo e caminho.");
+        var bytes = temConteudo
+            ? Encoding.UTF8.GetBytes(Texto(conteudo, "conteudo"))
+            : ArquivoDaAreaDaExecucao.Ler(Texto(caminho, "caminho"), escopo.AreaDaExecucao);
+        var entregue = await controle.EntregarArtefatoAsync(nome, bytes, ct);
+        return ServidorMcpDeCoordenacao.Resultado(new
+        {
+            registrado = true, execucao = entregue.Execucao, nome = entregue.Nome, versao = entregue.Versao,
+            sha256 = entregue.Sha256, tamanho = entregue.Tamanho, nova = entregue.Nova,
+            mensagem = entregue.Nova
+                ? $"Artefato guardado como versão {entregue.Versao}."
+                : $"O conteúdo é o da versão {entregue.Versao}; nada novo foi criado."
         });
     }
 

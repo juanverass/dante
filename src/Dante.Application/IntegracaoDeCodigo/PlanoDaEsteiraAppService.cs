@@ -94,6 +94,55 @@ public sealed class PlanoDaEsteiraAppService(
         };
     }
 
+    // O plano da correção de uma PR devolvida pela revisão humana (#240, AD-165): os mesmos gates de agentes da escrita (grupo no modo
+    // Roteiro e no repositório, implementador com escrita confinada e cota, revisor independente confinado, mutações só com aprovação),
+    // sem a seleção da Issue nova (a devolvida está em revisão, não pronta, e a PR já existe). Pela diretriz do dono, quem corrige é
+    // Claude e quem revisa é Codex, e o roteiro termina na aprovação do resultado: sem isso, o grupo não corrige.
+    public async Task<PlanoDaEsteiraDto> PlanejarCorrecaoAsync(PedidoDoPlanoDaEsteiraDto pedido,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pedido);
+        var agentes = await AgentesAsync(pedido, pedido.Alias, null, cancellationToken);
+        // Todo papel que pode escrever na correção: o de cada passo que escreve (implementar e corrigir) e cada implementador da
+        // continuidade por cota, que pode receber a escrita no meio do passo (#344). Nenhum deles pode ser outro agente que não o Claude,
+        // para a escrita nunca passar a outro driver; e todo passo de revisão é do Codex.
+        var configuracao = agentes.Configuracao;
+        var escrevem = (configuracao?.Roteiro.Where(p => p.Escreve).Select(p => p.Papel) ?? [])
+            .Concat(configuracao?.Continuidade?.Implementadores ?? []).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var revisam = (configuracao?.Roteiro.Where(p => p.Tipo == TipoDePassoDoRoteiro.Revisar).Select(p => p.Papel) ?? [])
+            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var escritor = agentes.Escritor;
+        if (!escritor.Bloqueia && agentes.Lista.FirstOrDefault(a => escrevem.Contains(a.Papel) && a.Driver != AgentKind.Claude) is { } outro)
+            escritor = new(GateDaEsteira.AgenteEscritor, SituacaoDoGateDaEsteira.Bloqueado,
+                $"A correção devolvida pela revisão é do Claude; o papel {outro.Papel} ({outro.Handle}, {outro.Driver}) escreveria nela.");
+        var revisao = agentes.Revisao;
+        if (!revisao.Bloqueia && agentes.Lista.FirstOrDefault(a => revisam.Contains(a.Papel) && a.Driver != AgentKind.Codex) is { } revisor)
+            revisao = new(GateDaEsteira.RevisorIndependente, SituacaoDoGateDaEsteira.Bloqueado,
+                $"A correção devolvida pela revisão é revisada pelo Codex; o revisor seria {revisor.Papel} ({revisor.Handle}, {revisor.Driver}).");
+        if (!revisao.Bloqueia && agentes.Configuracao?.Roteiro.Any(p => p.Tipo == TipoDePassoDoRoteiro.AprovacaoHumana) != true)
+            revisao = new(GateDaEsteira.RevisorIndependente, SituacaoDoGateDaEsteira.Bloqueado,
+                $"O roteiro do grupo {agentes.Resolucao?.Nome} não termina na aprovação do resultado; a correção não seria publicada.");
+        var lida = new SelecaoDeCandidatasDto { Alias = pedido.Alias, Situacao = SituacaoDaSelecao.Concluida, ObtidaEm = relogio.GetUtcNow() };
+        var gates = new List<GateDaEsteiraDto> { escritor, revisao, GateDasMutacoes() };
+        return new PlanoDaEsteiraDto
+        {
+            Pedido = pedido,
+            ObtidoEm = relogio.GetUtcNow(),
+            Situacao = gates.Any(g => g.Bloqueia) ? SituacaoDoPlanoDaEsteira.Bloqueado : SituacaoDoPlanoDaEsteira.AguardandoAutorizacaoHumana,
+            Selecao = lida,
+            Grupo = agentes.Resolucao?.Nome,
+            VersaoDoGrupo = agentes.Resolucao?.Versao?.Numero,
+            HashDoGrupo = agentes.Resolucao?.Versao?.HashDaConfiguracao,
+            Agentes = agentes.Lista,
+            Implementador = escritor.Bloqueia ? null : agentes.Implementador,
+            Revisor = revisao.Bloqueia ? null : agentes.Revisor,
+            Etapas = Etapas(agentes),
+            Gates = gates,
+            Riscos = Riscos(agentes),
+            HashDaIdentidade = HashDaIdentidade(lida, null, agentes)
+        };
+    }
+
     // ---- (a) e (b): seleção da AD-80 ----
 
     // A seleção lê, nesta ordem, alias e política, a conexão e o repositório no provedor. Sem versão da política, a
@@ -214,7 +263,9 @@ public sealed class PlanoDaEsteiraAppService(
         // (b) bloqueando, nenhuma: a cota fica Indeterminada (fail-closed) e as recusas de estrutura do grupo continuam
         // avaliadas, porque não dependem de processo.
         var leituras = new Dictionary<AgentKind, LeituraDeCota>();
-        foreach (var papel in implementadores.Append(revisar).OfType<string>())
+        // As reservas da revisão (#518, AD-173) também revisariam: sem cota no preferido, a Issue segue com a reserva.
+        var revisores = continuidade?.Revisores ?? (revisar is null ? [] : [revisar]);
+        foreach (var papel in implementadores.Concat(revisores))
         {
             var driver = Participante(resolucao, papel).VersaoDoAgente.Configuracao.Driver;
             if (!leituras.ContainsKey(driver))
@@ -227,7 +278,7 @@ public sealed class PlanoDaEsteiraAppService(
         {
             var agente = p.VersaoDoAgente.Configuracao;
             var implementa = implementadores.Contains(p.Papel);
-            var precisaDeCota = implementa || p.Papel == revisar;
+            var precisaDeCota = implementa || revisores.Contains(p.Papel);
             return new AgenteDoPlanoDto(p.Papel, p.Handle, agente.Driver, p.VersaoDoAgente.Numero,
                 p.VersaoDoAgente.HashDaConfiguracao, p.PodeEscrever,
                 configuracao.Roteiro.Where(passo => passo.Papel == p.Papel).Select(passo => passo.Tipo.ToString()).ToArray(),
@@ -237,7 +288,7 @@ public sealed class PlanoDaEsteiraAppService(
         }).ToArray();
 
         var (escritor, implementador) = Escritor(resolucao, configuracao, implementar, lista);
-        var (revisao, revisor) = Revisao(resolucao, revisar, implementadores, lista);
+        var (revisao, revisor) = Revisao(resolucao, revisores, implementadores, lista);
         return new(resolucao, configuracao, lista, implementador, revisor, escritor, revisao);
     }
 
@@ -314,26 +365,41 @@ public sealed class PlanoDaEsteiraAppService(
         }
     }
 
-    private static (GateDaEsteiraDto Gate, string? Papel) Revisao(ResolucaoDeGrupoDto resolucao, string? revisar,
+    // O revisor do passo ou, só na falta de cota dele, a reserva (#518, AD-173), pela mesma decisão de cada revisão. Todos, reservas
+    // inclusive, são independentes de quem implementa e têm a revisão confinada autorizada: o grupo com um que não cumpra isso é recusado.
+    private (GateDaEsteiraDto Gate, string? Papel) Revisao(ResolucaoDeGrupoDto resolucao, IReadOnlyList<string> revisores,
         IReadOnlyList<string> implementadores, IReadOnlyList<AgenteDoPlanoDto> lista)
     {
         const GateDaEsteira gate = GateDaEsteira.RevisorIndependente;
-        if (revisar is null)
+        if (revisores.Count == 0)
             return (new(gate, SituacaoDoGateDaEsteira.Bloqueado, $"O roteiro do grupo {resolucao.Nome} não tem revisão."), null);
-        var revisor = lista.Single(a => a.Papel == revisar);
         var escritores = lista.Where(a => implementadores.Contains(a.Papel)).Select(a => a.Handle).ToHashSet();
-        if (revisor.Escreve || implementadores.Contains(revisar) || escritores.Contains(revisor.Handle))
-            return (new(gate, SituacaoDoGateDaEsteira.Bloqueado,
-                $"O revisor {revisar} ({revisor.Handle}) não é independente de quem implementa."), null);
-        if (ConfinamentoDeEscrita.RecusaDaRevisaoConfinada(revisor.Driver) is { } recusa)
-            return (new(gate, SituacaoDoGateDaEsteira.Bloqueado, $"{revisar} ({revisor.Handle}): {recusa}"), null);
-        var descricao = $"{revisar} ({revisor.Handle}, {revisor.Driver}, revisão confinada somente leitura): {revisor.Cota!.Motivo}";
-        return revisor.Cota.Situacao switch
+        foreach (var papel in revisores)
         {
-            SituacaoDaCota.Disponivel => (new(gate, SituacaoDoGateDaEsteira.Satisfeito, descricao + "."), revisar),
-            SituacaoDaCota.Saturada => (new(gate, SituacaoDoGateDaEsteira.Bloqueado, descricao + "; a revisão não roda."), null),
-            _ => (new(gate, SituacaoDoGateDaEsteira.Indeterminado, descricao + "; cota desconhecida."), null)
+            var candidato = Do(papel);
+            if (candidato.Escreve || implementadores.Contains(papel) || escritores.Contains(candidato.Handle))
+                return (new(gate, SituacaoDoGateDaEsteira.Bloqueado,
+                    $"O revisor {papel} ({candidato.Handle}) não é independente de quem implementa."), null);
+            if (confinamento.RecusaDaRevisaoConfinada(candidato.Driver) is { } recusa)
+                return (new(gate, SituacaoDoGateDaEsteira.Bloqueado, $"{papel} ({candidato.Handle}): {recusa}"), null);
+        }
+        var preferido = Do(revisores[0]);
+        if (preferido.Cota!.Situacao == SituacaoDaCota.Saturada && revisores.Count > 1 &&
+            DecisaoDoRevisor.Decidir(preferido.Papel, revisores.Select(r => new CandidatoARevisor(r, null, Do(r).Cota!)).ToArray(),
+                relogio.GetUtcNow()) is { Papel: { } escolhido })
+            return (new(gate, SituacaoDoGateDaEsteira.Satisfeito, $"{Descrever(preferido)}; revisor reserva {Descrever(Do(escolhido))}."),
+                escolhido);
+        return preferido.Cota.Situacao switch
+        {
+            SituacaoDaCota.Disponivel => (new(gate, SituacaoDoGateDaEsteira.Satisfeito, Descrever(preferido) + "."), preferido.Papel),
+            SituacaoDaCota.Saturada => (new(gate, SituacaoDoGateDaEsteira.Bloqueado, Descrever(preferido) +
+                (revisores.Count > 1 ? "; nenhum revisor reserva tem cota, e a revisão não roda." : "; a revisão não roda.")), null),
+            _ => (new(gate, SituacaoDoGateDaEsteira.Indeterminado, Descrever(preferido) + "; cota desconhecida."), null)
         };
+
+        AgenteDoPlanoDto Do(string papel) => lista.Single(a => a.Papel == papel);
+        static string Descrever(AgenteDoPlanoDto a) =>
+            $"{a.Papel} ({a.Handle}, {a.Driver}, revisão confinada somente leitura): {a.Cota!.Motivo}";
     }
 
     private static LeituraDeCota CotaNaoLida(GateDaEsteira gate) => new(SituacaoDaCota.Indeterminada, null, null, null,

@@ -6,4 +6,8 @@ public sealed record EscopoDaRevisaoDto(Guid IdExecucao, string Codigo, Guid IdE
 {
     // Contagens do canal para o diagnóstico de uma revisão sem veredito (#369); nunca decide nada.
     public RegistroDoCanalDaRevisao? Canal { get; init; }
+
+    // Revisão fora de uma etapa do roteiro: a resolução do conflito na atualização de uma PR entregue (#423, AD-134). O estado e o
+    // veredito são deste destino, fixado pelo orquestrador com a execução e o hash; nada vai ao ledger das etapas (IdEtapa é vazio).
+    public DestinoDoVereditoDaAtualizacao? Destino { get; init; }
 }

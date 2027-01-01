@@ -7,6 +7,19 @@ namespace Dante.Application;
 // com banco configurado, e o host decide usá-lo pela chave Orquestracao:Habilitada.
 internal static class ServicosDeExecucoes
 {
+    // Sem as portas de planilhas ou do ledger, o caso de uso não se compõe: a escrita aprovada fica sem quem a execute, e nada roda.
+    private static Dante.Application.Planilhas.IPlanilhasDaExecucaoAppService? PlanilhasDaExecucao(IServiceProvider provider)
+    {
+        try
+        {
+            return provider.GetService<Dante.Application.Planilhas.IPlanilhasDaExecucaoAppService>();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     internal static void Registrar(IServiceCollection services)
     {
         services.TryAddScoped<Dante.Application.Execucoes.ILedgerDeExecucoesAppService>(provider =>
@@ -48,15 +61,27 @@ internal static class ServicosDeExecucoes
             Dante.Application.Execucoes.GatewayDeFerramentas>();
         services.TryAddScoped<Dante.Application.Execucoes.IAprovacoesDeAcaoAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.AprovacoesDeAcaoAppService>(provider));
+        // Artefatos versionados das execuções (#425, AD-109): metadados no ledger, conteúdo no diretório privado do host.
+        services.TryAddScoped<Dante.Application.Artefatos.IArtefatosAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Artefatos.ArtefatosAppService>(provider));
         services.TryAddScoped<Dante.Application.Execucoes.ILiberacaoDoRoteiroAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.LiberacaoDoRoteiroAppService>(provider));
         // Execução contínua (AD-99, #369): escolhe e avança; quem marca o ritmo é o host que a habilitar.
         services.TryAddScoped<Dante.Application.Esteira.IEsteiraAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Esteira.EsteiraAppService>(provider));
+        // Relatório da operação (#478, AD-153): os marcos gravados pela esteira e a leitura do período, só do banco.
+        services.TryAddScoped<Dante.Application.Esteira.IRegistroDaEsteira>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Esteira.RegistroDaEsteira>(provider));
+        services.TryAddScoped<Dante.Application.Esteira.IRelatorioDaEsteiraAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Esteira.RelatorioDaEsteiraAppService>(provider));
         // O CI das PRs da esteira, só para mostrar (#497, AD-163): o último sinal fica na memória do host, e a leitura só lê.
         services.TryAddSingleton<Dante.Application.Esteira.SinaisDoCiDasPrs>();
         services.TryAddScoped<Dante.Application.Esteira.ILeituraDoCiDasPrs>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Esteira.LeituraDoCiDasPrs>(provider));
+        // Atualização da PR atrasada em relação à branch principal (#423, AD-134): registrada como a esteira, sem host que a chame.
+        // As portas do host (integração, base, validação, agentes, identidade) entram se existirem; sem elas, o passo recusa.
+        services.TryAddScoped<Dante.Application.Esteira.IAtualizacaoDaPrAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Esteira.AtualizacaoDaPrAppService>(provider));
         // Autorizações prévias por projeto (AD-97, #369): propor, confirmar pelo hash, pausar e revogar.
         services.TryAddScoped<Dante.Application.Execucoes.IAutorizacoesPreviasAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.AutorizacoesPreviasAppService>(provider));
@@ -73,7 +98,12 @@ internal static class ServicosDeExecucoes
             new Dante.Application.Execucoes.ConsumidorDeAcoesAprovadas(
                 provider.GetRequiredService<Dante.Application.Execucoes.IAprovacaoDeAcaoRepository>(),
                 () => provider.GetService<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>(),
-                () => provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>()));
+                () => provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>(),
+                () => PlanilhasDaExecucao(provider)));
+        // Planilhas em execuções automáticas (#430, AD-130): concessão do projeto, leitura e escrita pelo gateway. As portas de planilhas e
+        // do ledger são exigidas ao resolver; sem elas, nenhuma execução automática recebe planilhas.
+        services.TryAddScoped<Dante.Application.Planilhas.IPlanilhasDaExecucaoAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Planilhas.PlanilhasDaExecucaoAppService>(provider));
         // O estado real de uma ação que ficou Incerta, para o gateway: a entrega (sem o Git fechado, não observa nada) e
         // as mutações do provedor de código (#350; sem as portas de código, nada), num único observador composto.
         if (!services.Any(s => s.ServiceType == typeof(Dante.Application.Execucoes.IObservadorDeAcaoProtegida)))
@@ -83,7 +113,8 @@ internal static class ServicosDeExecucoes
                     ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.ObservadorDaEntregaDoArtefato>(provider),
                     new Dante.Application.IntegracaoDeCodigo.ObservadorDasMutacoesDeCodigo(
                         provider.GetService<Dante.Application.IntegracaoDeCodigo.IRepositoriosDeCodigo>(),
-                        provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigo>())
+                        provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigo>()),
+                    new Dante.Application.Planilhas.ObservadorDaEscritaEmPlanilha(() => PlanilhasDaExecucao(provider))
                 ]));
     }
 }

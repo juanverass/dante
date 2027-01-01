@@ -659,6 +659,8 @@ public sealed class ExecucaoDeDemandasTests : IAsyncLifetime
             int limiteDeEncerradas, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<TrabalhoDaFila?> ObterPorChaveAsync(string chaveDeDeduplicacao, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
+        public Task<TrabalhoDaFila?> ObterPorIdAsync(Guid idTrabalho, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
         public Task ExecutarEmTransacaoAsync(Func<CancellationToken, Task> gravacao, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
         public Task<TrabalhoReivindicado?> ReivindicarAsync(IdentidadeDoProcessador processador, TimeSpan lease,

@@ -143,7 +143,10 @@ public sealed class ExecucaoDeDemandasAppService(
             Versao = mapper.Mapear<VersaoDoAgente, VersaoDoAgenteDto>(versao),
             Contexto = execucao.Contexto,
             IdDoUsuarioNoCanal = execucao.IdDoUsuarioNoCanal,
-            SemRepositorio = Alias(projeto) is null
+            SemRepositorio = Alias(projeto) is null,
+            ChaveDoProjeto = projeto.Chave,
+            IdEspacoDoBrain = projeto.IdEspacoDoBrain,
+            IdProjetoDoBrain = projeto.IdProjetoDoBrain
         };
     }
 

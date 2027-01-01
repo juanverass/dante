@@ -56,7 +56,7 @@ public sealed class ConcorrenciaDaSupervisaoTests
             ["autorizacao-substituir"] = (Alteracao, 7, 7), ["operacao-propor"] = (Alteracao, 5, 5), ["operacao-capacidade"] = (Alteracao, 3, 3),
             ["autorizacao-confirmar"] = (Alteracao, 2, 2), ["autorizacao-pausar"] = (Alteracao, 1, 1),
             ["autorizacao-retomar"] = (Alteracao, 1, 1), ["autorizacao-revogar"] = (Alteracao, 1, 1),
-            ["esteira"] = (Leitura, 0, 0), ["esteira-retomar"] = (Alteracao, 1, 1), ["projetos"] = (Leitura, 0, 0),
+            ["esteira"] = (Leitura, 0, 0), ["esteira-relatorio"] = (Leitura, 0, 2), ["esteira-retomar"] = (Alteracao, 1, 1), ["projetos"] = (Leitura, 0, 0),
             ["grupos"] = (Leitura, 0, 0), ["grupo-criar"] = (Alteracao, 1, 1), ["grupo-ativar"] = (Alteracao, 3, 3),
             ["grupo-desativar"] = (Alteracao, 1, 1), ["grupo-reativar"] = (Alteracao, 1, 1),
             ["agentes"] = (Leitura, 0, 0), ["agente-criar"] = (Alteracao, 1, 1), ["agente-desativar"] = (Alteracao, 1, 1),
@@ -356,6 +356,8 @@ public sealed class ConcorrenciaDaSupervisaoTests
         await Esperar(() => Volatile.Read(ref emCurso) == SocketDaSupervisao.MaximoDeConexoes);
 
         var conectou = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Antes da conexão: a carência conta a partir dela, e um atraso da máquina no meio só aumenta o tempo medido.
+        var inicio = Environment.TickCount64;
         var lento = ClienteDaSupervisao.EnviarAsync(pasta.Canal, UidAtual, ["execucoes"], async token =>
         {
             conectou.SetResult();
@@ -364,7 +366,6 @@ public sealed class ConcorrenciaDaSupervisaoTests
         await conectou.Task.WaitAsync(Prazo);
         // Garante que o cliente lento é a recusa mais antiga antes de as outras ocuparem as vagas.
         await Task.Delay(100, prazo.Token);
-        var inicio = Environment.TickCount64;
         var parados = await Parados(pasta, SocketDaSupervisao.MaximoDeRecusas, prazo.Token);
         try
         {

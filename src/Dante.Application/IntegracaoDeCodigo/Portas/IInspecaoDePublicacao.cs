@@ -11,6 +11,10 @@ public interface IInspecaoDePublicacao
     // O avanço direto da branch de uma PR (#416): a mesma inspeção da publicação sobre base..commit e, além dela, o head
     // esperado é commit local, descende da base e é ancestral do commit da branch local (nenhum histórico reescrito ou
     // divergente), com ao menos um commit novo.
+    //
+    // merges (#423, AD-134): os merges que o ledger prova, pelo commit, com os pais registrados. Só eles podem aparecer no
+    // histórico, na cadeia de primeiros pais, e a contenção vale para o que cada um muda em relação aos dois pais.
     Task<InspecaoDeAtualizacaoDto> InspecionarAtualizacaoAsync(RepositorioDeCodigo repositorio, string branch,
-        string baseDoCommit, string headEsperado, CancellationToken cancellationToken = default);
+        string baseDoCommit, string headEsperado, IReadOnlyDictionary<string, MergeAutorizadoDto>? merges = null,
+        CancellationToken cancellationToken = default);
 }

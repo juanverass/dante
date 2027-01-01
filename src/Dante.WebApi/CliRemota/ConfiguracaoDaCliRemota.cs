@@ -72,7 +72,7 @@ public static class ConfiguracaoDaCliRemota
         var sandbox = ComposicaoDoSandboxDeSo.DaConfiguracao(configuracao,
             homeDoHost ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         if (sandbox is not null)
-            services.Replace(ServiceDescriptor.Singleton(new ConfinamentoDeEscrita(sandbox.EscritaAutorizada)));
+            services.Replace(ServiceDescriptor.Singleton(sandbox.Confinamento()));
         return services;
     }
 

@@ -53,11 +53,34 @@ public sealed class SandboxDeSo : ICredencialDoAgente
     // Trecho do prompt do implementador com as ferramentas de build do projeto (#463, AD-146); nulo sem seção para o alias.
     public string? InstrucoesDoProjeto(string? alias) => opcoes.FerramentasDe(alias)?.Instrucoes();
 
+    // Antecedência do aviso de vencimento do token de longa duração no painel (#512, AD-169).
+    internal static readonly TimeSpan AvisoDeVencimento = TimeSpan.FromDays(15);
+
+    // Última recusa da referência registrada no log: cada mudança é registrada uma vez, não a cada admissão.
+    private string? recusaDaReferencia;
+
     // Credencial do host conferida antes de um passo (#369, AD-96), pela mesma regra do lançamento, que confere de novo.
+    // Com a referência do token de longa duração configurada (#512, AD-169), ela é conferida antes: recusada ou vencendo antes da
+    // sessão, a conta espera e relê, sem renovar o login. Válida, vale a conferência de sempre do access token (o token de longa
+    // duração ainda não vai ao sandbox).
     public CredencialInsuficiente? Conferir(AgentKind agente)
     {
         if (!opcoes.Provedores.TryGetValue(agente, out var perfil) ||
             perfil.Credencial != TipoDeCredencialDoProvedor.ClaudeOAuthSemRenovacao) return null;
+        if (perfil.ReferenciaDoTokenDeLongaDuracao is { } referencia)
+        {
+            var agora = relogio.GetUtcNow();
+            var minima = perfil.Limites.PrazoMaximo + perfil.MargemDaCredencial;
+            CredencialInsuficiente? recusa = null;
+            if (ReferenciaDoTokenDeLongaDuracao.Ler(referencia, out var token) is { } motivo)
+                recusa = new CredencialInsuficiente($"referência do token de longa duração recusada: {motivo}", null, RenovavelNoHost: false);
+            else if (token!.VenceEm - agora < minima)
+                recusa = new CredencialInsuficiente(
+                    $"o token de longa duração vence em {token.VenceEm:u}, antes dos {minima.TotalMinutes:F0} min que a sessão exige; " +
+                    "gere outro token e atualize a referência", token.VenceEm, RenovavelNoHost: false);
+            RegistrarReferencia(agente, recusa?.Motivo);
+            if (recusa is not null) return recusa;
+        }
         try
         {
             CredencialMinima.DoClaude(perfil.OrigemDaCredencial!, relogio.GetUtcNow(),
@@ -68,6 +91,75 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         {
             return new CredencialInsuficiente(exception.Message, exception.VenceEm);
         }
+    }
+
+    // Só o vencimento do arquivo do host, nunca o token (#511, AD-168): muda a cada renovação ou novo login.
+    public DateTimeOffset? VencimentoAtual(AgentKind agente)
+    {
+        if (!opcoes.Provedores.TryGetValue(agente, out var perfil) ||
+            perfil.Credencial != TipoDeCredencialDoProvedor.ClaudeOAuthSemRenovacao) return null;
+        try
+        {
+            return CredencialMinima.DoClaude(perfil.OrigemDaCredencial!, DateTimeOffset.MinValue, TimeSpan.Zero).Vencimento;
+        }
+        catch (CredencialDoSandboxInsuficienteException)
+        {
+            return null;
+        }
+    }
+
+    // Marca do login do host (#511, AD-168), nunca o conteúdo: o vencimento da credencial do Claude; o instante da última gravação e o
+    // tamanho do arquivo de login do Codex ($CODEX_HOME/auth.json, ou ~/.codex/auth.json do host), que `codex login` e a renovação
+    // regravam. Só lê metadados do arquivo: nenhum token é aberto aqui, e o sandbox não muda.
+    public string? MarcaDoLogin(AgentKind agente)
+    {
+        if (agente == AgentKind.Codex)
+            return MarcaDoArquivo(ArquivoDoLoginDoCodex(opcoes.HomeDoHost, Environment.GetEnvironmentVariable("CODEX_HOME")));
+        return VencimentoAtual(agente) is { } vence
+            ? vence.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+    }
+
+    internal static string ArquivoDoLoginDoCodex(string homeDoHost, string? codexHome) =>
+        Path.Combine(codexHome is { Length: > 0 } ? codexHome : Path.Combine(homeDoHost, ".codex"), "auth.json");
+
+    internal static string? MarcaDoArquivo(string caminho)
+    {
+        try
+        {
+            var arquivo = new FileInfo(caminho);
+            return arquivo.Exists
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{arquivo.LastWriteTimeUtc.Ticks}:{arquivo.Length}")
+                : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    // Painel (#512, AD-169): a referência recusada ou o token de longa duração a 15 dias ou menos do vencimento. Sem referência, nulo.
+    public string? Aviso(AgentKind agente)
+    {
+        if (!opcoes.Provedores.TryGetValue(agente, out var perfil) || perfil.ReferenciaDoTokenDeLongaDuracao is not { } referencia)
+            return null;
+        if (ReferenciaDoTokenDeLongaDuracao.Ler(referencia, out var token) is { } motivo)
+            return $"referência do token de longa duração recusada: {motivo}";
+        var falta = token!.VenceEm - relogio.GetUtcNow();
+        if (falta <= TimeSpan.Zero) return $"token de longa duração vencido em {token.VenceEm:yyyy-MM-dd}";
+        if (falta > AvisoDeVencimento) return null;
+        var dias = (int)Math.Ceiling(falta.TotalDays);
+        return $"token de longa duração vence em {dias} dia{(dias == 1 ? "" : "s")} ({token.VenceEm:yyyy-MM-dd})";
+    }
+
+    // Diagnóstico da referência no log, só quando muda: a recusa com o motivo seguro e a volta depois de corrigida.
+    private void RegistrarReferencia(AgentKind agente, string? motivo)
+    {
+        var anterior = Interlocked.Exchange(ref recusaDaReferencia, motivo);
+        if (anterior == motivo) return;
+        if (motivo is not null)
+            logger?.LogWarning("Sessões de escrita do {Provider} aguardam: {Motivo}. A referência é relida em instantes.", agente, motivo);
+        else if (anterior is not null)
+            logger?.LogInformation("Referência do token de longa duração do {Provider} voltou a valer.", agente);
     }
 
     // Renovação preventiva no host (AD-141): só a credencial que o sandbox recebe sem refresh token. A CLI roda no host,
@@ -105,9 +197,12 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         // Só a leitura isolada roda sem repositório (#401): nas demais, o General Mode continua recusado.
         if (request.IsGeneral && !isolada) throw new AgentProcessStartException("O General Mode não roda no sandbox de repositório.");
         var ferramentas = pedido.Ferramentas ?? [];
-        // Ferramentas do D.A.N.T.E. só entram pela leitura isolada (#401, AD-105); a escrita e a revisão seguem sem elas.
-        if (ferramentas.Count > 0 && !isolada)
-            throw new AgentProcessStartException("Ferramentas do D.A.N.T.E. no sandbox só na leitura isolada; sessão recusada.");
+        // Ferramentas do D.A.N.T.E. só entram na leitura isolada (#401, AD-105) e na revisão (Leitura, #518, AD-173), que aceita
+        // uma só, a que registra o veredito; nunca na escrita.
+        if (ferramentas.Count > 0 && !isolada &&
+            (pedido.Modo != ModoDoSandbox.Leitura || ferramentas is not [{ Nome: PedidoDeSandboxDeSo.FerramentaDaRevisao }]))
+            throw new AgentProcessStartException("Ferramentas do D.A.N.T.E. no sandbox só na leitura isolada ou, na revisão, o " +
+                $"{PedidoDeSandboxDeSo.FerramentaDaRevisao} sozinho; sessão recusada.");
         if (ferramentas.Any(canal => canal is null || canal.Servidor is null || string.IsNullOrWhiteSpace(canal.Nome)) ||
             ferramentas.Select(canal => canal.Nome).Distinct(StringComparer.Ordinal).Count() != ferramentas.Count)
             throw new AgentProcessStartException("Canais de ferramenta do sandbox inválidos ou repetidos; sessão recusada.");

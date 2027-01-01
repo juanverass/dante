@@ -62,6 +62,9 @@ public sealed class FilaDeTrabalhoPostgreSql(OrquestracaoDbContext context, Time
         context.Set<TrabalhoDaFila>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.ChaveDeDeduplicacao == chaveDeDeduplicacao, cancellationToken);
 
+    public Task<TrabalhoDaFila?> ObterPorIdAsync(Guid idTrabalho, CancellationToken cancellationToken = default) =>
+        context.Set<TrabalhoDaFila>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == idTrabalho, cancellationToken);
+
     public async Task ExecutarEmTransacaoAsync(Func<CancellationToken, Task> gravacao,
         CancellationToken cancellationToken = default)
     {
@@ -185,7 +188,16 @@ public sealed class FilaDeTrabalhoPostgreSql(OrquestracaoDbContext context, Time
                    EXISTS (SELECT 1 FROM {OrquestracaoDbContext.Schema}.issues_da_esteira i WHERE i.id_execucao = x.id_execucao_raiz),
                    t.criado_em,
                    p.prioridade,
-                   CASE WHEN p.prioridade IS NOT NULL THEN r.criada_em END
+                   CASE WHEN p.prioridade IS NOT NULL THEN r.criada_em END,
+                   CASE WHEN {AbreSessao} AND e.passo = {(int)Dante.Domain.Grupos.TipoDePassoDoRoteiro.Revisar} THEN ARRAY(
+                     SELECT va.driver FROM {OrquestracaoDbContext.Schema}.roteiros_da_execucao ro
+                     JOIN {OrquestracaoDbContext.Schema}.versoes_de_grupo vg ON vg.id = ro.id_versao_do_grupo
+                     CROSS JOIN LATERAL jsonb_array_elements_text(vg.continuidade::jsonb -> 'revisores') WITH ORDINALITY AS rv(papel, ordem)
+                     JOIN {OrquestracaoDbContext.Schema}.participantes_da_execucao pa
+                       ON pa.id_execucao = ro.id_execucao AND pa.papel = rv.papel
+                     JOIN {OrquestracaoDbContext.Schema}.versoes_de_agente va ON va.id = pa.id_versao_do_agente
+                     WHERE ro.id_execucao = t.id_execucao AND rv.papel <> e.papel
+                     ORDER BY rv.ordem) END
             FROM {Tabela} t
             LEFT JOIN {OrquestracaoDbContext.Schema}.execucoes x ON x.id = t.id_execucao
             LEFT JOIN {OrquestracaoDbContext.Schema}.execucoes r ON r.id = x.id_execucao_raiz
@@ -214,7 +226,8 @@ public sealed class FilaDeTrabalhoPostgreSql(OrquestracaoDbContext context, Time
                 candidatos.Add(new CandidatoDaFila(leitor.GetGuid(0), leitor.IsDBNull(1) ? null : (AgentKind)leitor.GetInt32(1),
                     leitor.GetString(2), leitor.GetBoolean(3) ? ClasseDoTrabalho.Continuo : ClasseDoTrabalho.PedidoDePessoa,
                     leitor.GetFieldValue<DateTimeOffset>(4), leitor.IsDBNull(5) ? null : leitor.GetInt32(5),
-                    leitor.IsDBNull(6) ? null : leitor.GetFieldValue<DateTimeOffset>(6)));
+                    leitor.IsDBNull(6) ? null : leitor.GetFieldValue<DateTimeOffset>(6),
+                    leitor.IsDBNull(7) ? null : Array.ConvertAll(leitor.GetFieldValue<int[]>(7), driver => (AgentKind)driver)));
         }
         var (elegiveis, esperando) = DistribuicaoDaFila.Ordenar(candidatos, retrato);
         if (esperando.Count > 0)

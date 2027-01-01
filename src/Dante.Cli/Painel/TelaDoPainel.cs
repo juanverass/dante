@@ -27,6 +27,8 @@ public sealed record EstadoDoPainel
     // Eventos ao vivo chegando (#410): sem eles, a tela vale só do instante da última consulta.
     public bool AoVivo { get; init; }
     public DateTimeOffset? AtualizadoEm { get; init; }
+    // As últimas 24 h da operação (#478, AD-153); vazio sem relatório.
+    public string Resumo { get; init; } = "";
 
     public LinhaDoPainel? Atual => Selecionada >= 0 && Selecionada < Linhas.Count ? Linhas[Selecionada] : null;
 }
@@ -62,7 +64,7 @@ public static class TelaDoPainel
         {
             Forte + Caber(" D.A.N.T.E.   " + (estado.Contas.Length == 0 ? "" : "Contas: " + Limpar(estado.Contas)), largura) + Normal,
             Abas(estado.Secao, largura),
-            "",
+            estado.Resumo.Length == 0 ? "" : Fraco + Caber(" " + Limpar(estado.Resumo), largura) + Normal,
             Fraco + Celulas(secao.Colunas, secao.Pesos, largura) + Normal
         };
         var corpo = altura - 7;

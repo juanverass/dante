@@ -1,6 +1,11 @@
 using Dante.Application.Agentes;
+using Dante.Domain.Agentes;
+using Dante.Domain.Execucoes;
 
 namespace Dante.Application.Execucoes;
+
+// Uma troca de revisor gravada: quem saiu, quem assumiu e por quê.
+public sealed record TrocaDeRevisorDto(string De, AgentKind? ProviderDe, string Para, AgentKind ProviderPara, string Motivo, DateTimeOffset? ResetEm);
 
 // Continuidade por cota dos passos de escrita de um Roteiro (#344, AD-84). Neutra de provider: a mesma regra vale para
 // qualquer implementador da política congelada na versão do grupo. Só fala com o executor do roteiro; a interface lê o
@@ -28,5 +33,15 @@ public interface IContinuidadeDoRoteiroAppService
     // Checkpoint que entrega esta etapa a quem a continua (troca ou retomada), para o resumo do prompt; nulo se a etapa
     // não é continuação.
     Task<CheckpointDeContinuidadeDto?> ObterCheckpointDaContinuacaoAsync(Guid idEtapa,
+        CancellationToken cancellationToken = default);
+
+    // Revisores em ordem de preferência (#518, AD-173): quem revisa agora esta etapa de revisão ainda sem sessão, com a cota de cada conta
+    // lida em contas. Nulo sem a lista na política. Não grava nada.
+    Task<DecisaoDoRevisor?> DecidirRevisorAsync(Guid idEtapa, ConfinamentoDeEscrita confinamento, ControleDeContas contas,
+        CancellationToken cancellationToken = default);
+
+    // Grava a troca sob posse, numa transação: a etapa que não começou é ignorada, outra igual nasce com o papel e o agente que assumem, e o
+    // trabalho dela entra na fila no lugar do atual. Não consome rodada nem tentativa.
+    Task<TrocaDeRevisorDto> TrocarRevisorAsync(PosseDoTrabalho posse, Guid idEtapa, string papel, string motivo, DateTimeOffset? resetEm,
         CancellationToken cancellationToken = default);
 }

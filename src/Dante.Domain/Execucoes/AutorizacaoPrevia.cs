@@ -52,6 +52,7 @@ public sealed record FatosDoPedido(Guid? IdProjeto, GrupoAutorizado? Agente, Gru
 // repositório nem política da esteira; quem pede é um agente, admitido pela equipe da execução ou por ele mesmo, sempre preso ao hash da
 // versão; as ações são do catálogo sem repositório alvo; o limite é de usos (aprovações dadas) no total e nas últimas 24 horas, com
 // prazo de até 30 dias. Ação de texto livre só é aprovada quando o texto é o de um modelo cujo hash está no conteúdo.
+// A escrita em planilha (#430, AD-130) ainda pode ficar presa a limites de planilha, intervalo e quantidade de células, só no conteúdo.
 public sealed partial class AutorizacaoPrevia : EntidadeBase
 {
     // Decidir o artefato no gate do roteiro (AD-69) não é ação do catálogo; aqui ganha nome para ser concedido à parte.
@@ -90,6 +91,8 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     private readonly List<string> grupos = [];
     private readonly List<int> issues = [];
     private readonly List<int> refazer = [];
+    // Lidos do conteúdo canônico (a única fonte deles: não há coluna), uma vez por instância.
+    private IReadOnlyList<LimiteDePlanilha>? planilhas;
 
     private AutorizacaoPrevia()
     {
@@ -112,9 +115,10 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
 
     // Autorização por projeto (#419, AD-112): equipes e agentes com o hash da versão, ações sem repositório, modelos aprovados das de texto
     // livre, usos no total e por dia e um prazo de até 30 dias. O que não está aqui fica pendente para o dono.
+    // Limites de planilha (#430, AD-130): só com planilha.escrever; com eles, a escrita só é aprovada dentro de um deles.
     public static AutorizacaoPrevia DoProjeto(Guid idProjeto, string canalDoDono, long idDoDono, IEnumerable<GrupoAutorizado> equipes,
         IEnumerable<GrupoAutorizado> agentes, IEnumerable<string> acoes, IEnumerable<string>? modelos, int maximoDeUsos,
-        int maximoDeUsosPorDia, DateTimeOffset criadaEm, DateTimeOffset validaAte)
+        int maximoDeUsosPorDia, DateTimeOffset criadaEm, DateTimeOffset validaAte, IEnumerable<LimiteDePlanilha>? planilhas = null)
     {
         if (idProjeto == Guid.Empty) throw new ArgumentException("Projeto inválido na autorização.", nameof(idProjeto));
         if (string.IsNullOrWhiteSpace(canalDoDono) || canalDoDono.Length > Execucao.TamanhoMaximoDoCanal)
@@ -145,6 +149,17 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
             throw new ArgumentException("O máximo de usos por dia vai de 1 ao máximo total.", nameof(maximoDeUsosPorDia));
         if (validaAte <= criadaEm || validaAte - criadaEm > ValidadeMaxima)
             throw new ArgumentException($"A autorização vale no máximo {ValidadeMaxima.Days} dias.", nameof(validaAte));
+        var limites = (planilhas ?? []).Select(l => l ?? throw new ArgumentNullException(nameof(planilhas)))
+            .OrderBy(l => l.Alias, StringComparer.Ordinal).ThenBy(l => l.Intervalo, StringComparer.Ordinal).ToArray();
+        if (limites.Length > LimiteDePlanilha.MaximoPorAutorizacao ||
+            limites.Select(l => (l.Alias, l.Intervalo)).Distinct().Count() != limites.Length)
+            throw new ArgumentException($"Até {LimiteDePlanilha.MaximoPorAutorizacao} limites de planilha, sem repetir planilha e intervalo.",
+                nameof(planilhas));
+        if (limites.GroupBy(l => l.Alias, StringComparer.Ordinal).Any(g => g.Select(l => l.IdDaPlanilha).Distinct(StringComparer.Ordinal).Count() > 1))
+            throw new ArgumentException("Um alias de planilha nos limites é sempre a mesma planilha (o mesmo ID).", nameof(planilhas));
+        if (limites.Length > 0 && !autorizacao.acoes.Contains(CatalogoDeAcoes.EscreverPlanilha.Nome))
+            throw new ArgumentException("Limites de planilha só valem com a ação planilha.escrever.", nameof(planilhas));
+        autorizacao.planilhas = limites;
         autorizacao.MaximoDeUsos = maximoDeUsos;
         autorizacao.MaximoDeUsosPorDia = maximoDeUsosPorDia;
         autorizacao.CriadaEm = Truncar(criadaEm);
@@ -222,6 +237,9 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
     public IReadOnlyList<string> Modelos => modelos;
     public int? MaximoDeUsos { get; private set; }
     public int? MaximoDeUsosPorDia { get; private set; }
+    // Limites de planilha, intervalo e células da escrita em planilha (#430, AD-130); vazio quando não há. Vêm do conteúdo canônico, preso
+    // ao hash e imutável no banco: não têm coluna, e uma autorização gravada sem eles continua sem eles.
+    public IReadOnlyList<LimiteDePlanilha> Planilhas => planilhas ??= LerPlanilhas(Conteudo);
     public bool PorProjeto => IdProjeto is not null;
     public IReadOnlyList<string> Acoes => acoes;
     // Vazia: qualquer Issue elegível pela política, até o máximo.
@@ -346,9 +364,64 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
             return "a equipe ou o agente, nesta versão, não está autorizado";
         if (CatalogoDeAcoes.Obter(pedido.Acao) is { } definicao && TextoLivre(definicao) && !TextoDeModeloAprovado(definicao, pedido.Payload))
             return "o texto não é o de um modelo aprovado";
+        if (pedido.Acao == CatalogoDeAcoes.EscreverPlanilha.Nome && Planilhas.Count > 0 && !DentroDosLimites(pedido.Payload, null))
+            return "a planilha, o intervalo ou a quantidade de células não está nos limites da autorização";
         if (usos >= MaximoDeUsos) return $"a autorização já foi usada {usos} vez(es), o máximo dela";
         if (usosNaJanela >= MaximoDeUsosPorDia) return $"a autorização já foi usada {usosNaJanela} vez(es) nas últimas 24 horas, o máximo por dia";
         return null;
+    }
+
+    // Cobertura explícita da escrita em planilha (#430, AD-130): a autorização declara limites e a escrita cabe num deles. É o que a execução
+    // automática exige para deixar a autorização responder e para executar o que ela aprovou; sem limites, o pedido fica com o dono. Não muda
+    // FaltaParaAprovar: sem limites, a autorização continua cobrindo planilha.escrever como na #419 (AD-112).
+    // A planilha é a do ID estável que o pedido viu (o do instantâneo), e precisa ser a do limite: o payload só carrega o alias, e o alias
+    // removido e reutilizado para outra planilha não herda o limite da anterior.
+    public bool CobreEscritaEmPlanilha(string payload, string idDaPlanilha)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentException.ThrowIfNullOrEmpty(idDaPlanilha);
+        return Planilhas.Count > 0 && DentroDosLimites(payload, idDaPlanilha);
+    }
+
+    // A escrita cabe num limite: a planilha e o intervalo pedidos, e os valores formam exatamente o retângulo do intervalo (tantas linhas
+    // quanto as dele, cada uma com a largura dele). Valores em outra forma não cabem em nenhum limite. Sem o ID (a regra do domínio, que só
+    // tem o payload), confere o alias; com ele, também o ID do limite.
+    private bool DentroDosLimites(string payload, string? idDaPlanilha)
+    {
+        var alias = PayloadDaAcao.Parametro(payload, "alias");
+        var intervalo = PayloadDaAcao.Parametro(payload, "intervalo");
+        if (LimiteDePlanilha.DimensoesDoIntervalo(intervalo) is not { } dimensoes ||
+            !FormaORetangulo(PayloadDaAcao.Parametro(payload, "valores"), dimensoes.Linhas, dimensoes.Colunas))
+            return false;
+        foreach (var limite in Planilhas)
+            if (idDaPlanilha is null ? limite.CobrePeloAlias(alias, intervalo) : limite.Cobre(alias, idDaPlanilha, intervalo)) return true;
+        return false;
+    }
+
+    private static bool FormaORetangulo(string? valores, long linhas, long colunas)
+    {
+        if (valores is null) return false;
+        try
+        {
+            using var documento = JsonDocument.Parse(valores, new JsonDocumentOptions { MaxDepth = InspecaoDeCredenciais.ProfundidadeMaxima });
+            if (documento.RootElement.ValueKind != JsonValueKind.Array || documento.RootElement.GetArrayLength() != linhas) return false;
+            foreach (var linha in documento.RootElement.EnumerateArray())
+                if (linha.ValueKind != JsonValueKind.Array || linha.GetArrayLength() != colunas) return false;
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static IReadOnlyList<LimiteDePlanilha> LerPlanilhas(string conteudo)
+    {
+        if (string.IsNullOrEmpty(conteudo)) return [];
+        using var documento = JsonDocument.Parse(conteudo);
+        if (!documento.RootElement.TryGetProperty("planilhas", out var lista)) return [];
+        return lista.EnumerateArray().Select(l => new LimiteDePlanilha(l.GetProperty("alias").GetString()!,
+            l.GetProperty("idDaPlanilha").GetString()!, l.GetProperty("intervalo").GetString()!, l.GetProperty("maximoDeCelulas").GetInt32())).ToArray();
     }
 
     public bool AdmiteIssue(int issue) => issues.Count == 0 || issues.Contains(issue);
@@ -497,6 +570,21 @@ public sealed partial class AutorizacaoPrevia : EntidadeBase
         json.WriteNumber("maximoDeUsos", MaximoDeUsos!.Value);
         json.WriteNumber("maximoDeUsosPorDia", MaximoDeUsosPorDia!.Value);
         Lista(json, "modelos", modelos);
+        // Sem limites de planilha, a chave não existe: o conteúdo e o hash das autorizações sem eles não mudam.
+        if (Planilhas.Count > 0)
+        {
+            json.WriteStartArray("planilhas");
+            foreach (var limite in Planilhas)
+            {
+                json.WriteStartObject();
+                json.WriteString("alias", limite.Alias);
+                json.WriteString("idDaPlanilha", limite.IdDaPlanilha);
+                json.WriteString("intervalo", limite.Intervalo);
+                json.WriteNumber("maximoDeCelulas", limite.MaximoDeCelulas);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+        }
         json.WriteString("projeto", projeto.ToString("D"));
         json.WriteString("validaAte", Instante(ValidaAte!.Value));
     }

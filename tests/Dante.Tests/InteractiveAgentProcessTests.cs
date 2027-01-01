@@ -257,14 +257,14 @@ public sealed class InteractiveAgentProcessTests
     [Fact]
     public async Task GracefulExitDoesNotLeaveOrphanedChildProcess()
     {
-        await using var stopped = await StartAsync("spawn-until-eof", RuntimeConfig);
+        await using var stopped = ComFolgaNaLimpeza();
         var stoppedChild = int.Parse(await NextStdoutAsync(stopped));
-        var exit = await stopped.StopAsync(Timeout).WaitAsync(Timeout);
+        var exit = await stopped.StopAsync(Folga).WaitAsync(Folga);
 
-        await using var closed = await StartAsync("spawn-until-eof", RuntimeConfig);
+        await using var closed = ComFolgaNaLimpeza();
         var closedChild = int.Parse(await NextStdoutAsync(closed));
         await closed.CloseInputAsync();
-        await closed.Completion.WaitAsync(Timeout);
+        await closed.Completion.WaitAsync(Folga);
 
         // The parent left on its own; its child, still running when it exited, was killed.
         Assert.False(exit.Killed);
@@ -280,10 +280,10 @@ public sealed class InteractiveAgentProcessTests
     [InlineData(4)]
     public async Task ConclusaoConfirmaSaidaDeTodosOsDescendentesEPermiteEncerrarNovamente(int quantidade)
     {
-        await using var process = await StartAsync("spawn-until-eof", RuntimeConfig, quantidade.ToString());
+        await using var process = ComFolgaNaLimpeza(quantidade.ToString());
         var filhos = new List<int>();
         for (var i = 0; i < quantidade; i++) filhos.Add(int.Parse(await NextStdoutAsync(process)));
-        var result = await process.StopAsync(Timeout).WaitAsync(Timeout);
+        var result = await process.StopAsync(Folga).WaitAsync(Folga);
         Assert.False(result.Killed); Assert.Equal(0, result.ExitCode);
         Assert.All(filhos, pid => Assert.True(HasExited(pid)));
         Assert.Equal(result, await process.StopAsync(Timeout));
@@ -578,6 +578,13 @@ public sealed class InteractiveAgentProcessTests
 
     private static InteractiveAgentProcess IniciarComLimpeza(Func<int, DateTime, CancellationToken, Task> limpeza,
         TimeSpan? prazo = null) => new(IniciarProbe("spawn-until-eof", RuntimeConfig), null, limpeza, prazo);
+
+    // Com a máquina sem CPU livre, os 5 s do produto para confirmar a saída dos descendentes vencem e ele recusa, como deve (o prazo tem
+    // teste próprio). Quem confere a confirmação, e não o prazo, usa a limpeza real com folga.
+    private static readonly TimeSpan Folga = TimeSpan.FromSeconds(60);
+
+    private static InteractiveAgentProcess ComFolgaNaLimpeza(params string[] argumentos) =>
+        new(IniciarProbe(["spawn-until-eof", RuntimeConfig, .. argumentos]), null, prazoDaLimpeza: Folga);
 
     private static Process IniciarProbe(params string[] argumentos)
     {

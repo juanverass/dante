@@ -1,4 +1,5 @@
 using Dante.Application.Execucoes;
+using Dante.Domain.Execucoes;
 
 namespace Dante.Worker.Execucoes;
 
@@ -43,6 +44,33 @@ public sealed class ExecucaoSobPosse
         Iniciada = true;
     }
 
+    // Recusa de credencial do provider na sessão desta etapa (#511, AD-168): a etapa iniciada volta a pronta sob posse e o trabalho
+    // volta à fila em espera, sem falhar nem contar tentativa (ContaIndisponivelException, sempre lançada). A gravação vem antes de
+    // qualquer aviso: avisar (o Telegram do dono) roda depois dela e nenhuma falha dele, nem timeout nem cancelamento, muda a
+    // devolução. Posse perdida lança PosseDoTrabalhoPerdidaException, nada é gravado e ninguém é avisado.
+    public async Task AguardarCredencialAsync(EsperaPorCredencialDto espera, CancellationToken cancellationToken,
+        Func<Task>? avisar = null)
+    {
+        ArgumentNullException.ThrowIfNull(espera);
+        if (Iniciada)
+        {
+            await using var escopo = escopos.CreateAsyncScope();
+            await escopo.ServiceProvider.GetRequiredService<IFilaDeExecucoesAppService>()
+                .AguardarCredencialAsync(posse, Alvo.IdEtapa, espera.Motivo, cancellationToken);
+            Iniciada = false;
+        }
+        if (avisar is not null)
+            try
+            {
+                await avisar();
+            }
+            catch (Exception)
+            {
+                // O aviso é melhor esforço: a espera já está gravada e o trabalho volta à fila do mesmo jeito.
+            }
+        throw new ContaIndisponivelException(espera.Motivo, espera.DisponivelEm);
+    }
+
     // Sessão do ledger (S…) que executa a etapa (#305), gravada sob posse antes do turno. Posse perdida lança
     // PosseDoTrabalhoPerdidaException e nada é gravado.
     public async Task VincularSessaoAsync(long numeroDaSessao, CancellationToken cancellationToken)
@@ -66,6 +94,18 @@ public sealed class ExecucaoSobPosse
         await using var escopo = escopos.CreateAsyncScope();
         return await escopo.ServiceProvider.GetRequiredService<IDelegacoesAppService>()
             .SolicitarSobPosseAsync(posse, numero, solicitacao, cancellationToken);
+    }
+
+    // Artefato entregue pela sessão desta etapa (#425, AD-109): sob esta posse e só da sessão vinculada. Sem vínculo, ou com
+    // a etapa já concluída, nada é gravado.
+    internal async Task<Dante.Application.Artefatos.ArtefatoEntregueDto> EntregarArtefatoAsync(string nome, byte[] conteudo,
+        CancellationToken cancellationToken)
+    {
+        if (Concluida || NumeroDaSessao is not { } numero)
+            throw new InvalidOperationException("A sessão não está vinculada a esta etapa; o artefato não é aceito.");
+        await using var escopo = escopos.CreateAsyncScope();
+        return await escopo.ServiceProvider.GetRequiredService<Dante.Application.Artefatos.IArtefatosAppService>()
+            .EntregarSobPosseAsync(posse, Alvo.IdEtapa, numero, nome, conteudo, cancellationToken);
     }
 
     // Worktrees prontas da execução (#307), entregues à sessão da etapa de escrita; vazio numa etapa de leitura.
@@ -150,6 +190,27 @@ public sealed class ExecucaoSobPosse
             .AplicarAsync(posse, avaliacao, cancellationToken);
         if (!avaliacao.MantemOPasso) Concluida = true;
         return aplicada;
+    }
+
+    // Revisor reserva (#518, AD-173): a decisão não grava nada; a troca termina este trabalho na mesma transação em que cria o da etapa nova.
+    internal async Task<DecisaoDoRevisor?> DecidirRevisorAsync(Dante.Application.Agentes.ConfinamentoDeEscrita confinamento,
+        ControleDeContas contas, CancellationToken cancellationToken)
+    {
+        await using var escopo = escopos.CreateAsyncScope();
+        return await escopo.ServiceProvider.GetRequiredService<IContinuidadeDoRoteiroAppService>()
+            .DecidirRevisorAsync(Alvo.IdEtapa, confinamento, contas, cancellationToken);
+    }
+
+    internal async Task<TrocaDeRevisorDto> TrocarRevisorAsync(string papel, string motivo, DateTimeOffset? resetEm,
+        CancellationToken cancellationToken)
+    {
+        if (Concluida) throw new InvalidOperationException("Etapa já concluída.");
+        await pararHeartbeat();
+        await using var escopo = escopos.CreateAsyncScope();
+        var troca = await escopo.ServiceProvider.GetRequiredService<IContinuidadeDoRoteiroAppService>()
+            .TrocarRevisorAsync(posse, Alvo.IdEtapa, papel, motivo, resetEm, cancellationToken);
+        Concluida = true;
+        return troca;
     }
 
     // Continuidade (#344): leitura da cota do ativo durante o passo; só marca a troca pendente, nunca interrompe.

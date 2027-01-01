@@ -1,8 +1,11 @@
 using Dante.Application.Agentes;
+using Dante.Application.Artefatos;
 using Dante.Application.Demandas;
 using Dante.Application.Execucoes;
 using Dante.Application.Grupos;
+using Dante.Infrastructure.Artefatos;
 using Dante.Infrastructure.Data.Orquestracao;
+using Dante.Infrastructure.Modulos.Artefatos;
 using Dante.Infrastructure.Modulos.Agentes;
 using Dante.Infrastructure.Modulos.Demandas;
 using Dante.Infrastructure.Modulos.Execucoes;
@@ -46,6 +49,9 @@ internal static class OrquestracaoServiceCollectionExtensions
         services.AddScoped<IAutorizacaoPreviaRepository, AutorizacaoPreviaRepository>();
         services.AddScoped<IIssueDaEsteiraRepository, IssueDaEsteiraRepository>();
         services.AddScoped<IEventoDaAutorizacaoRepository, EventoDaAutorizacaoRepository>();
+        // Marcos da operação contínua (#478, AD-153): o que o relatório de produtividade lê, só acrescentado.
+        services.AddScoped<IMarcoDaEsteiraRepository, MarcoDaEsteiraRepository>();
+        services.AddScoped<Dante.Application.Esteira.ILeituraDoRelatorioDaEsteira, LeituraDoRelatorioDaEsteira>();
         services.AddScoped<IUnitOfWorkDaOrquestracao, UnitOfWorkDaOrquestracao>();
         // Cadastro de agentes (AD-68): mesmo contexto e mesma unidade de trabalho do ledger.
         services.AddScoped<IAgenteRepository, AgenteRepository>();
@@ -58,5 +64,9 @@ internal static class OrquestracaoServiceCollectionExtensions
         services.AddScoped<IProjetoOperacionalRepository, ProjetoOperacionalRepository>();
         services.AddScoped<IDemandaRepository, DemandaRepository>();
         services.AddScoped<IDependenciaDeDemandaRepository, DependenciaDeDemandaRepository>();
+        // Artefatos versionados (#425, AD-109): metadados no ledger, conteúdo no diretório privado do host. Registrar não cria
+        // o diretório nem apaga nada.
+        services.AddScoped<IArtefatoRepository, ArtefatoRepository>();
+        services.AddSingleton<IConteudoDeArtefatos>(_ => new ConteudoDeArtefatosEmDisco());
     }
 }
