@@ -347,7 +347,7 @@ public sealed class TelegramExecucoes(IServiceScopeFactory escopos, ILogger<Tele
         };
         if (r.ObjetivoAlteradoPelaRedacao) linhas.Add("A tarefa foi protegida pela redação; o original não foi guardado.");
         if (r.Continuidade is { } c) linhas.AddRange(Continuidade(c));
-        linhas.Add("Passos: " + string.Join(" → ", r.Etapas.Select(e => $"{Passo(e.Passo)} r{e.Rodada} ({Estado(e.Estado)})")));
+        linhas.Add("Passos: " + string.Join(" → ", r.Etapas.Select(e => $"{Passo(e.Passo)}{QuemRevisa(r, e)} r{e.Rodada} ({Estado(e.Estado)})")));
         if (r.PedidoPendente is { } pedido)
             linhas.Add($"Aguardando sua decisão sobre o resultado da rodada {pedido.Rodada} (hash {pedido.HashDoArtefato[..12]}):\n" +
                 $"/execucao aprovar {r.Codigo} {pedido.HashDoArtefato[..12]}\n" +
@@ -365,6 +365,7 @@ public sealed class TelegramExecucoes(IServiceScopeFactory escopos, ILogger<Tele
         yield return $"Continuidade por cota: {string.Join(" → ", c.Politica.Implementadores)} (limiar " +
             $"{c.Politica.LimiarPercentual}%); ativo: {c.PapelAtivo ?? "nenhum ainda"}; trocas: {c.Trocas} de até " +
             $"{c.Politica.MaximoDeTrocas}" + (c.TrocaPendente ? "; troca pendente para a próxima fronteira" : "");
+        if (c.Politica.Revisores is { } revisores) yield return $"Revisores por cota: {string.Join(" → ", revisores)}";
         if (c.Estado == EstadoDaContinuidade.AguardandoCota && c.AguardandoAte is { } ate)
             yield return $"Pausado aguardando cota; reconsulta em {Instante(ate)}. Motivo: {c.Motivo}";
         else if (c.Estado == EstadoDaContinuidade.Bloqueada)
@@ -376,6 +377,10 @@ public sealed class TelegramExecucoes(IServiceScopeFactory escopos, ILogger<Tele
                 $"{k.PapelDeOrigem ?? "—"} → {k.PapelDeDestino ?? "pausa"}; branch {k.Branch ?? "—"}; " +
                 $"{k.ArquivosAlterados.Count + k.ArquivosOmitidos} arquivo(s) alterado(s); próxima ação: {k.ProximaAcao}";
     }
+
+    // Com a lista de revisores (#518, AD-173), cada revisão diz o papel que a fez ou fará.
+    private static string QuemRevisa(RoteiroDaExecucaoDto r, PassoExecutadoDto e) =>
+        r.Continuidade?.Politica.Revisores is not null && e.Passo == Dante.Domain.Grupos.TipoDePassoDoRoteiro.Revisar ? $" por {e.Papel}" : "";
 
     private static string Passo(Dante.Domain.Grupos.TipoDePassoDoRoteiro passo) => passo switch
     {

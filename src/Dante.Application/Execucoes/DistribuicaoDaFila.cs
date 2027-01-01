@@ -15,12 +15,15 @@ public enum ClasseDoTrabalho
 // A prioridade legada do trabalho não entra aqui: ela só vale na ordem de sempre, com a distribuição desligada. PrioridadeDaIssue e
 // RaizCriadaEm (#500, AD-166) vêm da raiz da execução: a posição da Issue na política, gravada pela esteira (nula sem Issue), e a
 // criação da raiz, que nenhum passo, devolução ou retomada muda (nula sem execução).
+// Reservas (#518, AD-173): só numa revisão com lista de revisores, as contas dos outros revisores, em ordem de preferência.
 public sealed record CandidatoDaFila(Guid Id, AgentKind? Conta, string Projeto, ClasseDoTrabalho Classe, DateTimeOffset CriadoEm,
-    int? PrioridadeDaIssue = null, DateTimeOffset? RaizCriadaEm = null);
+    int? PrioridadeDaIssue = null, DateTimeOffset? RaizCriadaEm = null, IReadOnlyList<AgentKind>? Reservas = null);
 
 // Uma conta no instante da reivindicação. Com vaga para pessoa, a vaga já está reservada para esta reivindicação; Motivo diz por que
-// a classe recusada espera (sem vaga ou saturada vale para as duas; só a reserva recusa apenas o contínuo).
-public sealed record ContaNoRetrato(AgentKind Conta, bool AdmitePessoa, bool AdmiteContinuo, string? Motivo);
+// a classe recusada espera (sem vaga ou saturada vale para as duas; só a reserva recusa apenas o contínuo). Saturada: fechada pelo limite
+// do provider, e não por falta de vaga.
+public sealed record ContaNoRetrato(AgentKind Conta, bool AdmitePessoa, bool AdmiteContinuo, string? Motivo,
+    bool Saturada = false);
 
 // Vagas que um projeto ocupa agora numa conta e a vez em que recebeu a última (0: nunca). A vez é um contador, não um instante.
 public sealed record ProjetoNaConta(AgentKind Conta, string Projeto, int EmUso, long UltimaVez);
@@ -49,8 +52,9 @@ public static class DistribuicaoDaFila
         var projetos = retrato.Projetos.ToDictionary(p => (p.Conta, p.Projeto));
         var elegiveis = new List<CandidatoDaFila>();
         var esperando = new List<TrabalhoEsperando>();
-        foreach (var candidato in candidatos)
+        foreach (var lido in candidatos)
         {
+            var candidato = ComReserva(lido);
             if (candidato.Conta is { } conta && contas.TryGetValue(conta, out var situacao) &&
                 !(candidato.Classe == ClasseDoTrabalho.PedidoDePessoa ? situacao.AdmitePessoa : situacao.AdmiteContinuo))
                 esperando.Add(new TrabalhoEsperando(candidato.Id, situacao.Motivo ?? $"Aguardando vaga da conta {conta}"));
@@ -75,6 +79,19 @@ public static class DistribuicaoDaFila
             .ThenBy(c => c.Id)
             .Select(c => dentroDoGrupo[Grupo(c)].Dequeue())
             .ToArray(), esperando);
+
+        // A revisão da conta saturada sai pela conta do primeiro outro revisor que admite a classe (#518, AD-173), com a vaga dele; quem
+        // decide o revisor, com a cota lida, é o executor. Conta cheia não é saturada: a revisão espera a vaga do preferido.
+        CandidatoDaFila ComReserva(CandidatoDaFila candidato)
+        {
+            if (candidato is not { Conta: { } preferida, Reservas: { Count: > 0 } reservas } ||
+                !contas.TryGetValue(preferida, out var situacao) || !situacao.Saturada) return candidato;
+            foreach (var reserva in reservas)
+                if (reserva != preferida && contas.TryGetValue(reserva, out var outra) &&
+                    (candidato.Classe == ClasseDoTrabalho.PedidoDePessoa ? outra.AdmitePessoa : outra.AdmiteContinuo))
+                    return candidato with { Conta = reserva };
+            return candidato;
+        }
 
         (ClasseDoTrabalho, string, int, long) Grupo(CandidatoDaFila candidato) =>
             (candidato.Classe, candidato.Projeto, Projeto(candidato)?.EmUso ?? 0, Projeto(candidato)?.UltimaVez ?? 0);

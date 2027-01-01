@@ -33,6 +33,14 @@ internal static class ParticipacaoNoRoteiro
             if (agente.PerfilPadrao == AgentPermissionProfile.Plan)
                 return $"O agente {handle} não tem modo padrão de escrita, exigido na continuidade (papel {participante.Papel}).";
         }
+        // Reserva da revisão (#518, AD-173): o mesmo que se exige do revisor do passo, que passa pela conferência do roteiro logo abaixo.
+        if (continuidade?.Revisa(participante.Papel) == true && roteiro.All(passo => passo.Papel != participante.Papel))
+        {
+            if (!agente.Capacidades.Contains(CapacidadeDoAgente.Revisar))
+                return $"O agente {handle} não declara a capacidade revisar, exigida na lista de revisores (papel {participante.Papel}).";
+            if (confinamento.RecusaDaRevisaoConfinada(agente.Driver) is { } recusaDaReserva)
+                return $"O papel {participante.Papel} ({handle}) revisa: {recusaDaReserva}";
+        }
         foreach (var passo in roteiro.Where(passo => passo.Papel == participante.Papel))
         {
             var (capacidade, acao) = passo.Tipo switch

@@ -205,6 +205,23 @@ public sealed partial class ControleDeContas(
         lock (gate) return devolvida.Task;
     }
 
+    // A cota da conta para escolher o revisor (#518, AD-173), sem ocupar vaga: o limite real do provider vale mais que a leitura.
+    public async Task<LeituraDeCota> LerCotaAsync(AgentKind conta, CancellationToken cancellationToken)
+    {
+        if (Limitada() is { } antes) return antes;
+        var leitura = await LerAsync(conta, cancellationToken);
+        return Limitada() ?? leitura;
+
+        LeituraDeCota? Limitada()
+        {
+            lock (gate)
+                return SaturadaAte(conta) is { } ate
+                    ? new LeituraDeCota(SituacaoDaCota.Saturada, null, null, ate, relogio.GetUtcNow(),
+                        $"a conta {conta} atingiu o limite do provider{(DetalheDaSaturacao(conta) is { } detalhe ? $": {detalhe}" : "")}")
+                    : null;
+        }
+    }
+
     public IReadOnlyList<SituacaoDaContaDto> Situacao()
     {
         // Fora do gate: o aviso pode ler arquivo do host.

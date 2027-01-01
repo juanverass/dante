@@ -46,6 +46,22 @@ dev=claude-dev escrita: implementa e corrige
 rev=codex-rev: revisa o diff contra a Issue
 ```
 
+Com um revisor reserva, o Claude revisa enquanto o Codex está sem cota (AD-173), em sessão própria, confinada e somente leitura. O host
+precisa autorizar com `SandboxDeSo__RevisaoAutorizada__0=Claude`; a reserva é outro agente, nunca o que implementa:
+
+```text
+/agente criar claude-rev driver=claude model=opus capacidades=revisar repos=@dante
+Revise o diff contra a Issue.
+
+/grupo criar engenharia-reserva roteiro=implementar:dev,revisar:rev,corrigir:dev,aprovar rodadas=2 repos=@dante continuidade=dev revisores=rev,reserva
+dev=claude-dev escrita: implementa e corrige
+rev=codex-rev: revisa o diff contra a Issue
+reserva=claude-rev: revisa o diff contra a Issue, na falta de cota do Codex
+```
+
+A troca vale por revisão: a seguinte volta ao Codex se ele tiver cota. A PR diz o provider que revisou. Num grupo que já existe, a lista
+entra numa versão nova (`/grupo editar`), que precisa ser ativada, e a operação da esteira é autorizada de novo para essa versão.
+
 Vários Claude ao mesmo tempo não exigem vários agentes: cada Issue é uma execução própria, com sessão e worktree próprias, limitada pela
 autorização e pelas vagas da conta. Use mais de um grupo no projeto quando quiser modelos ou instruções diferentes; a esteira escolhe o
 menos ocupado.

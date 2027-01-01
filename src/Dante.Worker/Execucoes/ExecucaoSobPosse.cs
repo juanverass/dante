@@ -1,4 +1,5 @@
 using Dante.Application.Execucoes;
+using Dante.Domain.Execucoes;
 
 namespace Dante.Worker.Execucoes;
 
@@ -189,6 +190,27 @@ public sealed class ExecucaoSobPosse
             .AplicarAsync(posse, avaliacao, cancellationToken);
         if (!avaliacao.MantemOPasso) Concluida = true;
         return aplicada;
+    }
+
+    // Revisor reserva (#518, AD-173): a decisão não grava nada; a troca termina este trabalho na mesma transação em que cria o da etapa nova.
+    internal async Task<DecisaoDoRevisor?> DecidirRevisorAsync(Dante.Application.Agentes.ConfinamentoDeEscrita confinamento,
+        ControleDeContas contas, CancellationToken cancellationToken)
+    {
+        await using var escopo = escopos.CreateAsyncScope();
+        return await escopo.ServiceProvider.GetRequiredService<IContinuidadeDoRoteiroAppService>()
+            .DecidirRevisorAsync(Alvo.IdEtapa, confinamento, contas, cancellationToken);
+    }
+
+    internal async Task<TrocaDeRevisorDto> TrocarRevisorAsync(string papel, string motivo, DateTimeOffset? resetEm,
+        CancellationToken cancellationToken)
+    {
+        if (Concluida) throw new InvalidOperationException("Etapa já concluída.");
+        await pararHeartbeat();
+        await using var escopo = escopos.CreateAsyncScope();
+        var troca = await escopo.ServiceProvider.GetRequiredService<IContinuidadeDoRoteiroAppService>()
+            .TrocarRevisorAsync(posse, Alvo.IdEtapa, papel, motivo, resetEm, cancellationToken);
+        Concluida = true;
+        return troca;
     }
 
     // Continuidade (#344): leitura da cota do ativo durante o passo; só marca a troca pendente, nunca interrompe.

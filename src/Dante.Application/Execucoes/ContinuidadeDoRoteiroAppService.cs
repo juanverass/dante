@@ -10,7 +10,7 @@ using Dante.Domain.Grupos;
 
 namespace Dante.Application.Execucoes;
 
-public sealed class ContinuidadeDoRoteiroAppService(
+public sealed partial class ContinuidadeDoRoteiroAppService(
     IFilaDeTrabalho fila,
     IExecucaoRepository execucoes,
     IEtapaDaExecucaoRepository etapas,
@@ -284,14 +284,15 @@ public sealed class ContinuidadeDoRoteiroAppService(
         if (etapa is not { Passo: { } passo, Papel: not null } || !new PassoDoRoteiro(passo).Escreve) return null;
         var execucao = await execucoes.ObterPorIdAsync(etapa.IdExecucao, cancellationToken);
         if (execucao is not { Tipo: TipoDeExecucao.Roteiro } || execucao.Terminal) return null;
-        var roteiro = await roteiros.ObterDaExecucaoAsync(execucao.Id, cancellationToken);
-        if (roteiro is null) return null;
+        return await PoliticaAsync(execucao.Id, cancellationToken) is { } politica ? (execucao, etapa, politica) : null;
+    }
+
+    // A política vale só da versão íntegra e congelada no roteiro (o executor confere a integridade antes).
+    private async Task<PoliticaDeContinuidade?> PoliticaAsync(Guid idExecucao, CancellationToken cancellationToken)
+    {
+        if (await roteiros.ObterDaExecucaoAsync(idExecucao, cancellationToken) is not { } roteiro) return null;
         var versao = await versoesDeGrupo.ObterComParticipantesAsync(roteiro.IdVersaoDoGrupo, cancellationToken);
-        // A política vale só da versão íntegra e congelada no roteiro (o executor confere a integridade antes).
-        if (versao is null || versao.HashDaConfiguracao != roteiro.HashDaVersaoDoGrupo ||
-            versao.Configuracao?.Continuidade is not { } politica)
-            return null;
-        return (execucao, etapa, politica);
+        return versao is null || versao.HashDaConfiguracao != roteiro.HashDaVersaoDoGrupo ? null : versao.Configuracao?.Continuidade;
     }
 
     // O que o destinatário precisa para escrever neste passo, conferido de novo a cada fronteira: participante com

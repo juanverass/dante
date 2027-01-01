@@ -263,7 +263,9 @@ public sealed class PlanoDaEsteiraAppService(
         // (b) bloqueando, nenhuma: a cota fica Indeterminada (fail-closed) e as recusas de estrutura do grupo continuam
         // avaliadas, porque não dependem de processo.
         var leituras = new Dictionary<AgentKind, LeituraDeCota>();
-        foreach (var papel in implementadores.Append(revisar).OfType<string>())
+        // As reservas da revisão (#518, AD-173) também revisariam: sem cota no preferido, a Issue segue com a reserva.
+        var revisores = continuidade?.Revisores ?? (revisar is null ? [] : [revisar]);
+        foreach (var papel in implementadores.Concat(revisores))
         {
             var driver = Participante(resolucao, papel).VersaoDoAgente.Configuracao.Driver;
             if (!leituras.ContainsKey(driver))
@@ -276,7 +278,7 @@ public sealed class PlanoDaEsteiraAppService(
         {
             var agente = p.VersaoDoAgente.Configuracao;
             var implementa = implementadores.Contains(p.Papel);
-            var precisaDeCota = implementa || p.Papel == revisar;
+            var precisaDeCota = implementa || revisores.Contains(p.Papel);
             return new AgenteDoPlanoDto(p.Papel, p.Handle, agente.Driver, p.VersaoDoAgente.Numero,
                 p.VersaoDoAgente.HashDaConfiguracao, p.PodeEscrever,
                 configuracao.Roteiro.Where(passo => passo.Papel == p.Papel).Select(passo => passo.Tipo.ToString()).ToArray(),
@@ -286,7 +288,7 @@ public sealed class PlanoDaEsteiraAppService(
         }).ToArray();
 
         var (escritor, implementador) = Escritor(resolucao, configuracao, implementar, lista);
-        var (revisao, revisor) = Revisao(resolucao, revisar, implementadores, lista);
+        var (revisao, revisor) = Revisao(resolucao, revisores, implementadores, lista);
         return new(resolucao, configuracao, lista, implementador, revisor, escritor, revisao);
     }
 
@@ -363,26 +365,41 @@ public sealed class PlanoDaEsteiraAppService(
         }
     }
 
-    private (GateDaEsteiraDto Gate, string? Papel) Revisao(ResolucaoDeGrupoDto resolucao, string? revisar,
+    // O revisor do passo ou, só na falta de cota dele, a reserva (#518, AD-173), pela mesma decisão de cada revisão. Todos, reservas
+    // inclusive, são independentes de quem implementa e têm a revisão confinada autorizada: o grupo com um que não cumpra isso é recusado.
+    private (GateDaEsteiraDto Gate, string? Papel) Revisao(ResolucaoDeGrupoDto resolucao, IReadOnlyList<string> revisores,
         IReadOnlyList<string> implementadores, IReadOnlyList<AgenteDoPlanoDto> lista)
     {
         const GateDaEsteira gate = GateDaEsteira.RevisorIndependente;
-        if (revisar is null)
+        if (revisores.Count == 0)
             return (new(gate, SituacaoDoGateDaEsteira.Bloqueado, $"O roteiro do grupo {resolucao.Nome} não tem revisão."), null);
-        var revisor = lista.Single(a => a.Papel == revisar);
         var escritores = lista.Where(a => implementadores.Contains(a.Papel)).Select(a => a.Handle).ToHashSet();
-        if (revisor.Escreve || implementadores.Contains(revisar) || escritores.Contains(revisor.Handle))
-            return (new(gate, SituacaoDoGateDaEsteira.Bloqueado,
-                $"O revisor {revisar} ({revisor.Handle}) não é independente de quem implementa."), null);
-        if (confinamento.RecusaDaRevisaoConfinada(revisor.Driver) is { } recusa)
-            return (new(gate, SituacaoDoGateDaEsteira.Bloqueado, $"{revisar} ({revisor.Handle}): {recusa}"), null);
-        var descricao = $"{revisar} ({revisor.Handle}, {revisor.Driver}, revisão confinada somente leitura): {revisor.Cota!.Motivo}";
-        return revisor.Cota.Situacao switch
+        foreach (var papel in revisores)
         {
-            SituacaoDaCota.Disponivel => (new(gate, SituacaoDoGateDaEsteira.Satisfeito, descricao + "."), revisar),
-            SituacaoDaCota.Saturada => (new(gate, SituacaoDoGateDaEsteira.Bloqueado, descricao + "; a revisão não roda."), null),
-            _ => (new(gate, SituacaoDoGateDaEsteira.Indeterminado, descricao + "; cota desconhecida."), null)
+            var candidato = Do(papel);
+            if (candidato.Escreve || implementadores.Contains(papel) || escritores.Contains(candidato.Handle))
+                return (new(gate, SituacaoDoGateDaEsteira.Bloqueado,
+                    $"O revisor {papel} ({candidato.Handle}) não é independente de quem implementa."), null);
+            if (confinamento.RecusaDaRevisaoConfinada(candidato.Driver) is { } recusa)
+                return (new(gate, SituacaoDoGateDaEsteira.Bloqueado, $"{papel} ({candidato.Handle}): {recusa}"), null);
+        }
+        var preferido = Do(revisores[0]);
+        if (preferido.Cota!.Situacao == SituacaoDaCota.Saturada && revisores.Count > 1 &&
+            DecisaoDoRevisor.Decidir(preferido.Papel, revisores.Select(r => new CandidatoARevisor(r, null, Do(r).Cota!)).ToArray(),
+                relogio.GetUtcNow()) is { Papel: { } escolhido })
+            return (new(gate, SituacaoDoGateDaEsteira.Satisfeito, $"{Descrever(preferido)}; revisor reserva {Descrever(Do(escolhido))}."),
+                escolhido);
+        return preferido.Cota.Situacao switch
+        {
+            SituacaoDaCota.Disponivel => (new(gate, SituacaoDoGateDaEsteira.Satisfeito, Descrever(preferido) + "."), preferido.Papel),
+            SituacaoDaCota.Saturada => (new(gate, SituacaoDoGateDaEsteira.Bloqueado, Descrever(preferido) +
+                (revisores.Count > 1 ? "; nenhum revisor reserva tem cota, e a revisão não roda." : "; a revisão não roda.")), null),
+            _ => (new(gate, SituacaoDoGateDaEsteira.Indeterminado, Descrever(preferido) + "; cota desconhecida."), null)
         };
+
+        AgenteDoPlanoDto Do(string papel) => lista.Single(a => a.Papel == papel);
+        static string Descrever(AgenteDoPlanoDto a) =>
+            $"{a.Papel} ({a.Handle}, {a.Driver}, revisão confinada somente leitura): {a.Cota!.Motivo}";
     }
 
     private static LeituraDeCota CotaNaoLida(GateDaEsteira gate) => new(SituacaoDaCota.Indeterminada, null, null, null,

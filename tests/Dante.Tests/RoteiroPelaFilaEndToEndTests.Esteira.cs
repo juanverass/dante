@@ -77,6 +77,9 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
         Assert.Equal(10L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE " +
             $"estado = {(int)EstadoDaAprovacaoDeAcao.Executada} AND id_autorizacao_previa = '{autorizacao}'"));
         Assert.DoesNotContain(e.GitHub.Escritas, w => w.Caminho.Contains("merge"));
+        // #518 (AD-173): a PR e o encaminhamento dizem o provider e o agente que revisaram.
+        Assert.All(e.GitHub.Prs, pr => Assert.Contains("Revisão automática: provider Codex, agente ", pr.Corpo));
+        Assert.Contains(e.GitHub.Issues[9].Comentarios, c => c.Corpo.Contains("Revisão automática: provider Codex, agente "));
         Assert.Equal(2L, await Escalar(banco, "SELECT count(*) FROM orquestracao.eventos WHERE dados::text LIKE '%autorizacaoPrevia%'"));
         // O máximo da autorização acabou: a terceira Issue fica onde estava.
         await e.VoltaAsync();
