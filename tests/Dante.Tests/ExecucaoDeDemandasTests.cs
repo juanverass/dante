@@ -190,6 +190,91 @@ public sealed class ExecucaoDeDemandasTests : IAsyncLifetime
         Assert.Contains("não está em execução", (await execucao.ObterPedidoAsync(iniciada.IdExecucao)).Recusa);
     }
 
+    // #426 (AD-125): a montagem real do pedido da etapa retomada leva, da tentativa, só os pedidos conector.executar já
+    // terminais, dos mais antigos para os mais novos, com código, conector, ferramenta, estado, motivo e resultado gravados.
+    // Pedido em aberto, outra ação protegida e pedido de outra execução ficam de fora.
+    [Fact]
+    public async Task PedidoDaEtapaRetomadaLevaOsDesfechosTerminaisDosPedidosDeConectorDaTentativaEmOrdem()
+    {
+        var codigo = await DemandaAsync("d-1");
+        var iniciada = await IniciarAsync(codigo);
+        var tentativa = Assert.Single(ledger.Execucoes);
+        var outra = new Execucao(2, TipoDeExecucao.Avulsa, tentativa.Canal, tentativa.IdDoUsuarioNoCanal, "{}", null, Agora);
+        var gravadas = new List<AprovacaoDeAcao>();
+        var decisao = Agora.AddMinutes(30);
+
+        AprovacaoDeAcao Conector(Execucao execucao, int minuto, string ferramenta, Action<AprovacaoDeAcao, PayloadDaAcao>? desfecho = null)
+        {
+            var parametros = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string>
+            {
+                ["argumentos"] = $$"""{"minuto":{{minuto}}}""", ["catalogo_hash"] = new string('a', 64), ["conector"] = "agenda",
+                ["ferramenta"] = ferramenta
+            });
+            var payload = PayloadDaAcao.Montar(CatalogoDeAcoes.ExecutarConector, execucao.Id, null, null, [],
+                SolicitanteDaAcao.Dono(execucao.Canal, execucao.IdDoUsuarioNoCanal), parametros);
+            var aprovacao = AprovacaoDeAcao.Solicitar(payload, execucao, execucao, null, Agora.AddMinutes(minuto));
+            desfecho?.Invoke(aprovacao, payload);
+            gravadas.Add(aprovacao);
+            return aprovacao;
+        }
+        void Iniciar(AprovacaoDeAcao a, PayloadDaAcao payload)
+        {
+            a.Aprovar(a.CanalDoDono, a.IdDoDono, a.Hash, decisao);
+            Assert.Equal(InicioDaExecucaoDaAcao.Iniciada, a.IniciarExecucao(payload, decisao));
+        }
+
+        // Gravadas fora de ordem: a ordem do pedido é a da criação.
+        var incerto = Conector(tentativa, 5, "criar", (a, p) => { Iniciar(a, p); a.MarcarIncerta("o Worker caiu durante a chamada", "evento existe", decisao); });
+        var executado = Conector(tentativa, 1, "criar", (a, p) => { Iniciar(a, p); a.Concluir("evento criado", decisao); });
+        var falhou = Conector(tentativa, 3, "remover", (a, p) => { Iniciar(a, p); a.Falhar("o conector recusou", decisao); });
+        var recusado = Conector(tentativa, 2, "criar", (a, _) => a.Recusar(a.CanalDoDono, a.IdDoDono, "não agora", decisao));
+        var cancelado = Conector(tentativa, 4, "criar", (a, p) =>
+        {
+            a.Aprovar(a.CanalDoDono, a.IdDoDono, a.Hash, decisao);
+            Assert.Equal(InicioDaExecucaoDaAcao.PayloadAlterado, a.IniciarExecucao(PayloadDaAcao.Montar(CatalogoDeAcoes.ExecutarConector,
+                tentativa.Id, null, null, [], SolicitanteDaAcao.Dono(tentativa.Canal, tentativa.IdDoUsuarioNoCanal),
+                ConectoresComEfeitoTests.Parametros("{}")), decisao));
+        });
+        Conector(tentativa, 6, "criar");
+        Conector(tentativa, 7, "criar", (a, _) => a.Aprovar(a.CanalDoDono, a.IdDoDono, a.Hash, decisao));
+        Conector(tentativa, 8, "criar", Iniciar);
+        Conector(outra, 0, "criar", (a, p) => { Iniciar(a, p); a.Concluir("de outra execução", decisao); });
+        var artefato = AprovacaoDeAcao.Solicitar(AprovacaoDeAcaoDominioTests.Payload(tentativa), tentativa, tentativa, null, Agora);
+        artefato.Recusar(artefato.CanalDoDono, artefato.IdDoDono, "não", decisao);
+        gravadas.Add(artefato);
+
+        var repositorio = Falso<IAprovacaoDeAcaoRepository>.Criar((m, argumentos) => m.Name ==
+            nameof(IAprovacaoDeAcaoRepository.ListarDaExecucaoAsync)
+            ? Task.FromResult<IReadOnlyList<AprovacaoDeAcao>>(gravadas.Where(a => a.IdExecucao == (Guid)argumentos[0]!).ToArray())
+            : throw new NotSupportedException(m.Name));
+        var comAprovacoes = new ExecucaoDeDemandasAppService(sessao, sessao, sessao, agentes, ledger, ledger, ledger, ledger,
+            grupos.Agentes, grupos.Agentes, provider.GetRequiredService<IMapsterTypeAdapter>(), sessao, repositorio.Servico);
+
+        var pedido = await comAprovacoes.ObterPedidoAsync(iniciada.IdExecucao);
+
+        Assert.Null(pedido.Recusa);
+        Assert.Equal(new[]
+        {
+            new DesfechoDePedidoDeConectorDto(Application.Conectores.PedidoDeConectorDto.CodigoDe(executado.Id), "agenda", "criar", "Executada",
+                null, "evento criado"),
+            new DesfechoDePedidoDeConectorDto(Application.Conectores.PedidoDeConectorDto.CodigoDe(recusado.Id), "agenda", "criar", "Recusada",
+                "não agora", null),
+            new DesfechoDePedidoDeConectorDto(Application.Conectores.PedidoDeConectorDto.CodigoDe(falhou.Id), "agenda", "remover", "Falhou",
+                "o conector recusou", null),
+            new DesfechoDePedidoDeConectorDto(Application.Conectores.PedidoDeConectorDto.CodigoDe(cancelado.Id), "agenda", "criar", "Cancelada",
+                cancelado.Motivo, null),
+            new DesfechoDePedidoDeConectorDto(Application.Conectores.PedidoDeConectorDto.CodigoDe(incerto.Id), "agenda", "criar", "Incerto",
+                "o Worker caiu durante a chamada", "evento existe")
+        }, pedido.DesfechosDosPedidos);
+        Assert.NotNull(cancelado.Motivo);
+        // O prompt da etapa leva os cinco, como dado.
+        var prompt = ConclusaoDaDemanda.Prompt(pedido);
+        Assert.Contains("estado \"Incerto\"; motivo: \"o Worker caiu durante a chamada\"; resultado: \"evento existe\"\n", prompt);
+        Assert.DoesNotContain("de outra execução", prompt);
+        Assert.Equal((nameof(IAprovacaoDeAcaoRepository.ListarDaExecucaoAsync), (object?)iniciada.IdExecucao),
+            (Assert.Single(repositorio.Chamadas).Metodo, Assert.Single(repositorio.Chamadas).Argumentos[0]));
+    }
+
     [Fact]
     public async Task EntregaComTodosOsCriteriosAtendidosGravaOResultadoUmaVezEConcluiADemanda()
     {

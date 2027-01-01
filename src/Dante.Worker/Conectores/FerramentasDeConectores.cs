@@ -57,7 +57,7 @@ public sealed class FerramentasDeConectores(IServiceScopeFactory escopos, ILogge
     {
         if (descartado || !Recebe(request)) return [];
         var agente = request.RegisteredAgent!;
-        var sessao = new SessaoDeConectoresDto(sessionId, agente.Descricao, agente.Configuracao.Conectores);
+        var sessao = new SessaoDeConectoresDto(sessionId, agente.Descricao, agente.Configuracao.Conectores, agente.EtapaDosPedidos);
         IReadOnlyList<string> leitura;
         try
         {
@@ -68,8 +68,8 @@ public sealed class FerramentasDeConectores(IServiceScopeFactory escopos, ILogge
                                   "sessão não recebe o servidor.");
                 return [];
             }
-            // O que roda sem aprovação: as ferramentas que existem agora para a sessão, todas de leitura. A cada chamada o
-            // caso de uso confere de novo; uma revogada depois daqui é recusada.
+            // O que roda sem pergunta da CLI: as ferramentas que existem agora para a sessão, de leitura ou de pedido (#426, que só
+            // grava o pedido de aprovação). A cada chamada o caso de uso confere de novo; uma revogada depois daqui é recusada.
             leitura = conectores.Listar(sessao).Select(f => f.Nome).ToArray();
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -222,7 +222,11 @@ public sealed class FerramentasDeConectores(IServiceScopeFactory escopos, ILogge
             var item = new JsonObject
             {
                 ["name"] = f.Nome, ["description"] = f.Descricao, ["inputSchema"] = JsonNode.Parse(f.Schema),
-                ["annotations"] = new JsonObject { ["readOnlyHint"] = true, ["destructiveHint"] = false, ["openWorldHint"] = true }
+                // A de pedido (#426) não lê nem altera o sistema externo: só grava o pedido no D.A.N.T.E.
+                ["annotations"] = new JsonObject
+                {
+                    ["readOnlyHint"] = !f.CriaPedido, ["destructiveHint"] = false, ["openWorldHint"] = !f.CriaPedido
+                }
             };
             var tamanho = item.ToJsonString().Length + 1;
             if (pagina.Count > 0 && usado + tamanho > OrcamentoDaPagina) break;
@@ -253,6 +257,17 @@ public sealed class FerramentasDeConectores(IServiceScopeFactory escopos, ILogge
                 var chamada = await escopo.ServiceProvider.GetRequiredService<IFerramentasDeConectoresAppService>()
                     .ChamarAsync(canal.Sessao, nome, argumentos, ct);
                 JsonObject resposta;
+                if (chamada is { Desfecho: DesfechoDaChamadaDeConector.Pedida, Pedido: { } pedido })
+                {
+                    // O agente recebe o código e segue; aprovado pela autorização do projeto, o Worker executa fora da sessão.
+                    if (pedido.Aprovado) _ = ExecutarForaDaSessao(pedido);
+                    desfecho = "pedido " + pedido.Codigo;
+                    return ServidorMcpDeConectores.Resultado(new
+                    {
+                        origem = new { conector = chamada.Conector, ferramenta = chamada.Ferramenta },
+                        pedido = pedido.Codigo, estado = pedido.Estado.ToString(), executada = false, aviso = chamada.Conteudo
+                    }, erro: false);
+                }
                 (desfecho, resposta) = chamada.Desfecho switch
                 {
                     DesfechoDaChamadaDeConector.Indisponivel => ("conector indisponível", ServidorMcpDeConectores.Erro(chamada.Conteudo)),
@@ -289,6 +304,28 @@ public sealed class FerramentasDeConectores(IServiceScopeFactory escopos, ILogge
                 conector, ferramenta, canal.Sessao.Agente, canal.Sessao.IdDaSessao, desfecho, relogio.ElapsedMilliseconds);
         }
     }
+
+    // Pedido aprovado pela autorização prévia do projeto (#426, AD-125): o consumidor das ações aprovadas o executa em nome do dono,
+    // num escopo próprio, sem a sessão (que pode acabar antes) e sem prender o agente. O gateway confere tudo de novo e grava o
+    // início antes do efeito; se o Worker cair no meio, a recuperação marca Incerto, e nada é repetido. Aprovado e não iniciado
+    // (por exemplo, por um reinício antes daqui) fica para o dono executar com /acoes executar.
+    internal Task ExecutarForaDaSessao(PedidoDeConectorDto pedido) => Task.Run(async () =>
+    {
+        try
+        {
+            await using var escopo = escopos.CreateAsyncScope();
+            if (escopo.ServiceProvider.GetService<IConsumidorDeAcoesAprovadas>() is not { } consumidor) return;
+            var execucao = await consumidor.ExecutarAsync(new ProprietarioDaExecucao(pedido.CanalDoDono, pedido.IdDoDono), pedido.Id,
+                CancellationToken.None);
+            logger.LogInformation("dante_conectores: pedido {Pedido} executado pelo Worker: {Resultado}.", pedido.Codigo,
+                execucao?.Resultado.ToString() ?? "sem executor");
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning("dante_conectores: pedido {Pedido} não foi executado pelo Worker ({ErrorType}).", pedido.Codigo,
+                exception.GetType().Name);
+        }
+    });
 
     // O nome vem do agente: só entra no registro se for de uma ferramenta concedida pela versão.
     internal static (string Conector, string Ferramenta) Auditavel(SessaoDeConectoresDto sessao, string nome)

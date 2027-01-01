@@ -67,13 +67,15 @@ internal static class ServicosDeExecucoes
                 // Só para conferir um push incerto (#416): resolvido quando há um.
                 () => provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>()));
         // Consumidor confiável das ações aprovadas (#352): despacha a aprovada do dono ao consumidor da ação dela (a
-        // entrega ou as mutações de código), que remonta, confere e executa pelo gateway. Cada consumidor só é resolvido
-        // quando a ação é dele.
+        // entrega, as mutações de código ou a chamada de conector, #426), que remonta, confere e executa pelo gateway.
+        // Cada consumidor só é resolvido quando a ação é dele.
         services.TryAddScoped<Dante.Application.Execucoes.IConsumidorDeAcoesAprovadas>(provider =>
             new Dante.Application.Execucoes.ConsumidorDeAcoesAprovadas(
                 provider.GetRequiredService<Dante.Application.Execucoes.IAprovacaoDeAcaoRepository>(),
                 () => provider.GetService<Dante.Application.Execucoes.IEntregaDoArtefatoAppService>(),
-                () => provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>()));
+                () => provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigoAppService>(),
+                // A chamada de conector aprovada (#426, AD-125).
+                () => provider.GetService<Dante.Application.Conectores.IExecucaoDeConectoresAppService>()));
         // O estado real de uma ação que ficou Incerta, para o gateway: a entrega (sem o Git fechado, não observa nada) e
         // as mutações do provedor de código (#350; sem as portas de código, nada), num único observador composto.
         if (!services.Any(s => s.ServiceType == typeof(Dante.Application.Execucoes.IObservadorDeAcaoProtegida)))
@@ -83,7 +85,11 @@ internal static class ServicosDeExecucoes
                     ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.ObservadorDaEntregaDoArtefato>(provider),
                     new Dante.Application.IntegracaoDeCodigo.ObservadorDasMutacoesDeCodigo(
                         provider.GetService<Dante.Application.IntegracaoDeCodigo.IRepositoriosDeCodigo>(),
-                        provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigo>())
+                        provider.GetService<Dante.Application.IntegracaoDeCodigo.IMutacoesDeCodigo>()),
+                    // A leitura de conferência declarada no catálogo do conector (#426, AD-125).
+                    new Dante.Application.Conectores.ObservadorDosConectores(
+                        provider.GetRequiredService<Dante.Application.Conectores.ICatalogoDeConectores>(),
+                        provider.GetRequiredService<Dante.Application.Conectores.IClienteMcpDeConectores>())
                 ]));
     }
 }

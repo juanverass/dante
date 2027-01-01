@@ -70,11 +70,13 @@ public sealed class AprovacaoDeAcaoDominioTests
             CatalogoDeAcoes.ComentarRevisao, CatalogoDeAcoes.EncaminharParaRevisao, CatalogoDeAcoes.DispararCi,
             CatalogoDeAcoes.AtualizarBranch
         ], CatalogoDeAcoes.DoProvedorDeCodigo);
-        Assert.Equal(CatalogoDeAcoes.DaPlataforma, CatalogoDeAcoes.SemConsumidor);
+        // #426 (AD-125): a chamada de conector ganhou consumidor; mensagem e planilha continuam só contrato.
+        Assert.Equal([CatalogoDeAcoes.EnviarMensagem, CatalogoDeAcoes.EscreverPlanilha], CatalogoDeAcoes.SemConsumidor);
+        Assert.DoesNotContain(CatalogoDeAcoes.ExecutarConector, CatalogoDeAcoes.SemConsumidor);
         Assert.Empty(CatalogoDeAcoes.DoProvedorDeCodigo.Intersect(CatalogoDeAcoes.SemConsumidor));
         Assert.DoesNotContain(CatalogoDeAcoes.Todas, a => a.Nome.Contains("merge") || a.Nome.Contains("mesclar"));
         // #407 (AD-113): as ações da plataforma também ficam sem consumidor, mas sem repositório alvo e fora do GitHub.
-        Assert.Equal(CatalogoDeAcoes.DaPlataforma, CatalogoDeAcoes.SemConsumidor.Where(a =>
+        Assert.Equal(CatalogoDeAcoes.DaPlataforma.Except([CatalogoDeAcoes.ExecutarConector]), CatalogoDeAcoes.SemConsumidor.Where(a =>
             !a.Nome.StartsWith(CatalogoDeAcoes.PrefixoDoProvedorDeCodigo, StringComparison.Ordinal)));
         Assert.All(CatalogoDeAcoes.DaPlataforma, a => Assert.Equal(
             (ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, false, true), (a.Risco, a.Politica, a.ExigeRepositorio, a.InspecionaConteudo)));

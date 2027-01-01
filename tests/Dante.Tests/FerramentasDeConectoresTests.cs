@@ -926,6 +926,93 @@ public sealed class FerramentasDeConectoresTests
             CancellationToken cancellationToken = default) => real.ChamarAsync(sessao, ferramenta, argumentos, cancellationToken);
     }
 
+    // #426 (AD-125): pelo canal real do Worker, a ferramenta de pedido devolve o código ao agente sem esperar a execução. O pedido
+    // que a autorização do projeto já aprovou é despachado ao consumidor das ações aprovadas uma vez, fora da sessão (segue mesmo
+    // com a sessão encerrada, sem o token dela) e em nome do dono gravado no pedido; o pendente nunca é despachado.
+    [Fact]
+    public async Task PedidoAprovadoDevolveOCodigoEExecutaUmaVezForaDaSessaoEmNomeDoDono()
+    {
+        var aprovado = new PedidoDeConectorDto(Guid.NewGuid(), "a1b2c3d4", EstadoDaAprovacaoDeAcao.Aprovada, "telegram", 777);
+        var conectores = new PedidosFixos(aprovado);
+        var consumidor = new ConsumidorBloqueado();
+        var log = new Registro();
+        await using (var ambiente = await Canal.AbrirAsync(conectores, log,
+                         configurar: s => s.AddSingleton<IConsumidorDeAcoesAprovadas>(consumidor)))
+        {
+            var resposta = await ambiente.ChamarAsync("busca__enviar", Json("""{"para":"x"}"""));
+            Assert.False((bool)resposta["isError"]!);
+            var texto = (string)resposta["content"]![0]!["text"]!;
+            Assert.Contains("\"pedido\":\"a1b2c3d4\"", texto, StringComparison.Ordinal);
+            Assert.Contains("\"executada\":false", texto, StringComparison.Ordinal);
+            // O consumidor começou e continua bloqueado: a resposta ao agente não esperou por ele.
+            await consumidor.Iniciado.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(consumidor.Liberar.Task.IsCompleted);
+            // A sessão acaba antes do fim da execução; a execução não depende dela.
+            ambiente.Encerrar();
+        }
+        consumidor.Liberar.SetResult();
+        await consumidor.Terminado.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Delay(200);
+        var (dono, id, token) = Assert.Single(consumidor.Chamadas);
+        Assert.Equal(("telegram", 777L), (dono.Canal, dono.IdDoUsuario));
+        Assert.Equal(aprovado.Id, id);
+        Assert.False(token.CanBeCanceled);
+        Assert.Equal(1, conectores.Chamadas);
+
+        // Pendente (o dono ainda decide): o código volta ao agente e nada é despachado.
+        var pendente = new PedidosFixos(aprovado with { Id = Guid.NewGuid(), Estado = EstadoDaAprovacaoDeAcao.Pendente });
+        var semDespacho = new ConsumidorBloqueado();
+        semDespacho.Liberar.SetResult();
+        await using (var ambiente = await Canal.AbrirAsync(pendente, new Registro(),
+                         configurar: s => s.AddSingleton<IConsumidorDeAcoesAprovadas>(semDespacho)))
+        {
+            var resposta = await ambiente.ChamarAsync("busca__enviar", Json("""{"para":"x"}"""));
+            Assert.Contains("\"estado\":\"Pendente\"", (string)resposta["content"]![0]!["text"]!, StringComparison.Ordinal);
+            await Task.Delay(300);
+        }
+        Assert.Empty(semDespacho.Chamadas);
+    }
+
+    // O caso de uso dos conectores devolvendo sempre o mesmo pedido gravado.
+    private sealed class PedidosFixos(PedidoDeConectorDto pedido) : IFerramentasDeConectoresAppService
+    {
+        private int chamadas;
+        public int Chamadas => Volatile.Read(ref chamadas);
+
+        public IReadOnlyList<FerramentaDeConectorExpostaDto> Listar(SessaoDeConectoresDto sessao) =>
+            [new("busca__enviar", "busca", "enviar", SchemaDoEnviar, "Pede o envio.", CriaPedido: true)];
+
+        public Task<ChamadaDeConectorDto> ChamarAsync(SessaoDeConectoresDto sessao, string ferramenta, JsonElement argumentos,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref chamadas);
+            return Task.FromResult(new ChamadaDeConectorDto("busca", "enviar", DesfechoDaChamadaDeConector.Pedida, "Pedido gravado.", false)
+            {
+                Pedido = pedido
+            });
+        }
+    }
+
+    // O consumidor das ações aprovadas que só termina quando o teste libera.
+    private sealed class ConsumidorBloqueado : IConsumidorDeAcoesAprovadas
+    {
+        public ConcurrentQueue<(ProprietarioDaExecucao Dono, Guid Id, CancellationToken Token)> Fila { get; } = new();
+        public IReadOnlyList<(ProprietarioDaExecucao Dono, Guid Id, CancellationToken Token)> Chamadas => Fila.ToArray();
+        public TaskCompletionSource Iniciado { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Liberar { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Terminado { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<ExecucaoDeAcaoDto?> ExecutarAsync(ProprietarioDaExecucao dono, Guid idAprovacao,
+            CancellationToken cancellationToken = default)
+        {
+            Fila.Enqueue((dono, idAprovacao, cancellationToken));
+            Iniciado.TrySetResult();
+            await Liberar.Task;
+            Terminado.TrySetResult();
+            return new ExecucaoDeAcaoDto(ResultadoDaExecucaoDeAcao.Executada, null);
+        }
+    }
+
     [Fact]
     public void GatewayTrataTodaFerramentaDoServidorDosConectoresComoALeituraDeConector()
     {
@@ -993,9 +1080,11 @@ public sealed class FerramentasDeConectoresTests
         public AgentToolServer Servidor { get; private set; } = null!;
 
         public static async Task<Canal> AbrirAsync(IFerramentasDeConectoresAppService conectores, ILogger<FerramentasDeConectores> log,
-            AgenteDaSessao? agente = null)
+            AgenteDaSessao? agente = null, Action<IServiceCollection>? configurar = null)
         {
-            var canal = new Canal { provider = Servicos(conectores) };
+            var servicos = new ServiceCollection().AddSingleton(conectores);
+            configurar?.Invoke(servicos);
+            var canal = new Canal { provider = servicos.BuildServiceProvider() };
             canal.ferramentas = new FerramentasDeConectores(canal.provider.GetRequiredService<IServiceScopeFactory>(), log);
             canal.Servidor = Assert.Single(await canal.ferramentas.ForSessionAsync("S1", Pedido(agente ?? Leitor())));
             canal.pipe = new NamedPipeClientStream(".", canal.Servidor.Arguments[^1], PipeDirection.InOut,

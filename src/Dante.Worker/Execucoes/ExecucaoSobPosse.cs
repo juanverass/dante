@@ -294,4 +294,20 @@ public sealed class ExecucaoSobPosse
             .ConcluirEtapaAsync(posse, Alvo.IdEtapa, resultado, cancellationToken);
         Concluida = true;
     }
+
+    // Estado da execução gravado junto com a etapa por ConcluirComExecucaoAsync; nulo antes dela ou pelas outras conclusões.
+    public Dante.Domain.Execucoes.EstadoDaExecucao? EstadoDaExecucao { get; private set; }
+
+    // Como ConcluirAsync, guardando também o estado em que a execução ficou (#426, AD-125): a etapa da demanda que pediu ação em
+    // conector termina Concluida com a execução esperando o pedido ou de volta à fila; só a execução Concluida entregou a demanda.
+    public async Task ConcluirComExecucaoAsync(ResultadoDaEtapaDto resultado, CancellationToken cancellationToken)
+    {
+        if (Concluida) throw new InvalidOperationException("Etapa já concluída.");
+        await pararHeartbeat();
+        await using var escopo = escopos.CreateAsyncScope();
+        var conclusao = await escopo.ServiceProvider.GetRequiredService<IFilaDeExecucoesAppService>()
+            .ConcluirEtapaComExecucaoAsync(posse, Alvo.IdEtapa, resultado, cancellationToken);
+        (EstadoFinal, EstadoDaExecucao) = (conclusao.EstadoDaEtapa, conclusao.EstadoDaExecucao);
+        Concluida = true;
+    }
 }

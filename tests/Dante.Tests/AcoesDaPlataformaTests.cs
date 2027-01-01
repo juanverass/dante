@@ -54,7 +54,8 @@ public sealed class AcoesDaPlataformaTests
             Assert.Same(acao, CatalogoDeAcoes.Obter(acao.Nome));
             Assert.Equal((ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, false), (acao.Risco, acao.Politica, acao.ExigeRepositorio));
             Assert.Contains(acao, CatalogoDeAcoes.Protegidas);
-            Assert.Contains(acao, CatalogoDeAcoes.SemConsumidor);
+            // #426 (AD-125): só a chamada de conector tem consumidor; mensagem e planilha continuam só contrato.
+            Assert.Equal(!ReferenceEquals(acao, CatalogoDeAcoes.ExecutarConector), CatalogoDeAcoes.SemConsumidor.Contains(acao));
             Assert.DoesNotContain(acao, CatalogoDeAcoes.DoProvedorDeCodigo);
             Assert.DoesNotContain(acao.Nome, AutorizacaoPrevia.AcoesAutorizaveis);
             var quando = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
@@ -285,6 +286,15 @@ public sealed class AcoesDaPlataformaTests
             pedido.Aprovar(Canal, Dono, pedido.Hash, DateTimeOffset.UtcNow);
             await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
             var resultado = await s.GetRequiredService<IConsumidorDeAcoesAprovadas>().ExecutarAsync(new(Canal, Dono), pedido.Id);
+            if (ReferenceEquals(acao, CatalogoDeAcoes.ExecutarConector))
+            {
+                // #426 (AD-125): o consumidor existe, mas o conector "agenda" não está no catálogo do host: nada começa, e o pedido
+                // termina cancelado, sem início gravado.
+                Assert.Equal(ResultadoDaExecucaoDeAcao.Revogada, resultado!.Resultado);
+                Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE " +
+                    $"id = '{pedido.Id}' AND estado = {(int)EstadoDaAprovacaoDeAcao.Cancelada} AND iniciada_em IS NULL"));
+                continue;
+            }
             Assert.Equal(ResultadoDaExecucaoDeAcao.SemExecutor, resultado!.Resultado);
             Assert.Contains("não tem executor", Dante.Worker.Telegram.TelegramAprovacoesDeAcao.Execucao(resultado));
             Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE " +

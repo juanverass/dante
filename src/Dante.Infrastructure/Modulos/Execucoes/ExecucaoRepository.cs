@@ -21,8 +21,34 @@ public sealed class ExecucaoRepository(OrquestracaoDbContext context) : Reposito
     {
         if (Context.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Travar a execução exige uma transação.");
-        return (await DbSet.FromSql($"SELECT *, xmin FROM orquestracao.execucoes WHERE id = {id} FOR UPDATE")
+        // Já rastreada neste escopo (lida antes sem trava), a consulta devolve a mesma instância com os valores daquela leitura
+        // (#426, AD-125): a trava relê, na mesma instância, os de agora. Com alteração pendente, fica como está, e a gravação
+        // confere a versão (xmin).
+        var lida = DbSet.Local.FirstOrDefault(x => x.Id == id);
+        var travada = (await DbSet.FromSql($"SELECT *, xmin FROM orquestracao.execucoes WHERE id = {id} FOR UPDATE")
             .ToListAsync(cancellationToken)).SingleOrDefault();
+        if (travada is not null && ReferenceEquals(travada, lida))
+        {
+            Context.ChangeTracker.DetectChanges();
+            var entrada = Context.Entry(travada);
+            if (entrada.State == EntityState.Unchanged) await entrada.ReloadAsync(cancellationToken);
+        }
+        return travada;
+    }
+
+    // Só as prontas entram no limite (#426, AD-125): a espera sem pedido de conector aberto. Esperas antigas ainda abertas não
+    // ocupam o lote, e as já conferidas nesta varredura ficam de fora, para a próxima página avançar.
+    public async Task<IReadOnlyList<Guid>> ListarAguardandoAprovacaoAsync(string motivo, IReadOnlyCollection<Guid> excluidas,
+        int limite, CancellationToken cancellationToken = default)
+    {
+        var acao = CatalogoDeAcoes.ExecutarConector.Nome;
+        var ignoradas = excluidas.ToArray();
+        return await DbSet.AsNoTracking()
+            .Where(x => x.Estado == EstadoDaExecucao.AguardandoAprovacao && x.Motivo == motivo && !ignoradas.Contains(x.Id))
+            .Where(x => !Context.Set<AprovacaoDeAcao>().Any(a => a.IdExecucao == x.Id && a.Acao == acao &&
+                (a.Estado == EstadoDaAprovacaoDeAcao.Pendente || a.Estado == EstadoDaAprovacaoDeAcao.Aprovada ||
+                 a.Estado == EstadoDaAprovacaoDeAcao.EmExecucao)))
+            .OrderBy(x => x.CriadaEm).ThenBy(x => x.Id).Select(x => x.Id).Take(limite).ToListAsync(cancellationToken);
     }
 
     public async Task<Execucao?> TravarComAncestraisAsync(Guid id, CancellationToken cancellationToken = default)

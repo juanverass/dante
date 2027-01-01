@@ -19,7 +19,7 @@ namespace Dante.Tests;
 
 // #419 (AD-112): a autorização por projeto no gateway da AD-72, contra PostgreSQL real e descartável (DANTE_TEST_POSTGRES). Ela só
 // responde "aprova este pedido?", dentro do que o dono confirmou; o banco confere de novo e conta os usos com a autorização travada.
-public sealed class AutorizacaoPorProjetoPostgreSqlTests
+public sealed partial class AutorizacaoPorProjetoPostgreSqlTests
 {
     private static readonly ProprietarioDaExecucao Dono = DemandasEmMemoria.Dono;
     private static readonly DateTimeOffset Inicio = new(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);

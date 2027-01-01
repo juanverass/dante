@@ -39,7 +39,9 @@ public interface IAprovacoesDeAcaoAppService
     Task<ExecucaoDeAcaoDto> ExecutarAsync(Guid id, ExecucaoDaAcaoProtegida execucao,
         CancellationToken cancellationToken = default);
 
-    // Expira os pedidos com prazo vencido (pendentes ou aprovados e não iniciados).
+    // Expira os pedidos com prazo vencido (pendentes ou aprovados e não iniciados). Na mesma rodada, retoma a tentativa de demanda
+    // que espera pedidos de conector já todos terminais (#426, AD-125), mesmo que a retomada logo depois do desfecho não tenha
+    // acontecido (queda, falha).
     Task<IReadOnlyList<AprovacaoDeAcaoDto>> ExpirarVencidasAsync(CancellationToken cancellationToken = default);
 
     // Depois de um reinício: as execuções que estavam em andamento ficam Incertas (o processo que as executava não

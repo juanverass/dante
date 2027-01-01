@@ -110,7 +110,8 @@ public static class CatalogoDeAcoes
     // Ferramentas de leitura dos conectores externos (#420, AD-124), pelo dante_conectores. Os nomes são dinâmicos (os que a
     // versão concede e o host declara como leitura), então o catálogo tem uma ação só, de leitura e política Nunca, que vale
     // para toda ferramenta do servidor: a concessão de cada uma é conferida pelo gateway contra o escopo da sessão, e o
-    // caso de uso confere de novo o catálogo do host a cada chamada. Ferramenta de conector com efeito nunca passa por aqui.
+    // caso de uso confere de novo o catálogo do host a cada chamada. Ferramenta de conector com efeito nunca executa por aqui: a
+    // chamada dela pela sessão só grava o pedido de ExecutarConector (#426, AD-125), protegido, que segue a aprovação.
     public const string ServidorDosConectores = "dante_conectores";
 
     public static readonly DefinicaoDeAcao LerConector = new(ServidorDosConectores + ".ler", ClasseDeRisco.Leitura,
@@ -302,8 +303,9 @@ public static class CatalogoDeAcoes
         [ReivindicarIssue, PublicarBranch, AbrirPullRequest, ComentarRevisao, EncaminharParaRevisao, DispararCi, AtualizarBranch];
 
     // Só contrato (#473, AD-151; #407, AD-113): ninguém as executa até a Issue do consumidor tirá-las daqui. As do GitHub já passaram para
-    // DoProvedorDeCodigo: o avanço da branch com a #416 (AD-131), e o disparo do CI com a #417 (AD-132).
-    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [EnviarMensagem, ExecutarConector, EscreverPlanilha];
+    // DoProvedorDeCodigo: o avanço da branch com a #416 (AD-131), e o disparo do CI com a #417 (AD-132). A chamada de conector saiu com a
+    // #426 (AD-125): o consumidor dela é a execução de conectores.
+    public static IReadOnlyList<DefinicaoDeAcao> SemConsumidor { get; } = [EnviarMensagem, EscreverPlanilha];
 
     // As ações da plataforma (#407, AD-113), fora do provedor de código.
     public static IReadOnlyList<DefinicaoDeAcao> DaPlataforma { get; } = [EnviarMensagem, ExecutarConector, EscreverPlanilha];

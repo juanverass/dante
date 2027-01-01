@@ -35,6 +35,10 @@ public sealed record AgenteDaSessao(string Handle, VersaoDoAgenteDto Versao, str
     // (sem banco, escopo autorizado ou credencial), a sessão é recusada.
     public bool LeituraIsolada { get; init; }
 
+    // Tentativa de uma demanda (#426, AD-125): a execução e a etapa que a sessão executa, fixadas pelo orquestrador. Só com elas a
+    // ferramenta de efeito externo de um conector concedido existe na sessão, e só como pedido de aprovação desta etapa.
+    public Dante.Application.Conectores.EtapaDaSessaoDeConectores? EtapaDosPedidos { get; init; }
+
     // Delegação (#309, PR 3): a sessão da etapa de origem (delega) ou da subordinada (entrega o resultado) recebe o
     // dante_coordenacao no perfil deste escopo, fixado pelo orquestrador; o agente nunca informa execução, etapa nem dono.
     public Dante.Worker.Coordenacao.EscopoDeCoordenacao? Coordenacao { get; init; }

@@ -423,9 +423,11 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
         await using var banco = await FilaAsync();
         await using var provider = Provider(banco.ConnectionString);
         var contas = Contas(TimeProvider.System, claude: 1, codex: 2, reservaCodex: 1);
-        var autorizacao = await AutorizarAsync(provider);
+        // O processador roda no relógio real: a autorização também, senão vence conforme a data de hoje.
+        var agora = DateTimeOffset.UtcNow;
+        var autorizacao = await AutorizarAsync(provider, criadaEm: agora.AddHours(-3));
         var continuo = await TrabalhoAsync(provider, AgentKind.Claude, "@app", 0, autorizacao, issue: 7,
-            criadoEm: DateTimeOffset.UtcNow.AddMinutes(-1));
+            criadoEm: agora.AddMinutes(-1));
         using var outra = await contas.OcuparAsync(AgentKind.Codex, false, false, default);
         var recusa = new TaskCompletionSource<(int Claude, int Codex)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var executor = new ExecutorDeTeste(async (_, _, token) =>
@@ -701,11 +703,13 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
         return versao;
     }
 
-    private static async Task<Guid> AutorizarAsync(IServiceProvider provider, int paralelismo = 2)
+    // Por padrão, a autorização nasce no relógio fixo do teste; quem roda com o relógio real passa o próprio instante, para a
+    // validade de sete dias não vencer com a data de hoje.
+    private static async Task<Guid> AutorizarAsync(IServiceProvider provider, int paralelismo = 2, DateTimeOffset? criadaEm = null)
     {
         await using var escopo = provider.CreateAsyncScope();
         var s = escopo.ServiceProvider;
-        var quando = Inicio.AddHours(-3);
+        var quando = criadaEm ?? Inicio.AddHours(-3);
         var nova = AutorizacaoPreviaDominioTests.Nova(canal: AprovacaoDeAcaoDominioTests.Canal, dono: AprovacaoDeAcaoDominioTests.Dono,
             quando: quando, paralelismo: paralelismo);
         await s.GetRequiredService<IAutorizacaoPreviaRepository>().AdicionarAsync(nova);
