@@ -1,15 +1,20 @@
 name: DANTE CI
 
-# Só disparo manual (#337, Epic #334 D5): o runner é self-hosted e persistente no homelab; pull_request só depois do
-# isolamento do runner, em etapa operacional própria.
+# Disparo manual e, uma vez por dia, a main (#337, Epic #334 D5). O runner é self-hosted e persistente no homelab: o diário só roda
+# código já mesclado; pull_request só depois do isolamento do runner, em etapa operacional própria.
 on:
   workflow_dispatch:
+  # 04:17 de Brasília, fora da hora cheia, quando o GitHub mais atrasa. Uma main que quebra sozinha (teste que vence no calendário,
+  # ferramenta do host atualizada) aparece em até um dia, e não na próxima PR.
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: dante-ci-${{ github.ref }}
+  # Por evento: o diário da main não cancela um disparo manual, nem o contrário.
+  group: dante-ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:

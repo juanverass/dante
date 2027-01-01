@@ -27,12 +27,13 @@ public sealed class ConexaoTcpDoTelegramTests
         Assert.True(relogio.Elapsed < TimeSpan.FromSeconds(5), $"fallback levou {relogio.Elapsed}");
         Assert.Same(rede.StreamDe(V4), stream);
         Assert.Equal([V6, V4], rede.Tentativas);
+        // A perdedora observa o cancelamento em segundo plano, depois do retorno: a limpeza diz quando ela parou.
+        await rede.AssertSemVazamentoAsync(vencedor: stream);
         Assert.Contains(V6, rede.Canceladas);
         var linha = Assert.Single(logger.Entries);
         Assert.Equal(LogLevel.Information, linha.Level);
         Assert.Contains("estabelecida via InterNetwork em", linha.Message);
         Assert.Contains("abandonadas: InterNetworkV6", linha.Message);
-        await rede.AssertSemVazamentoAsync(vencedor: stream);
     }
 
     [Fact]
@@ -105,9 +106,10 @@ public sealed class ConexaoTcpDoTelegramTests
             await Conexao(rede, logger, TimeSpan.FromMilliseconds(50)).ConectarAsync(Telegram, cancelamento.Token));
 
         Assert.Equal([V6, V4], rede.Tentativas);
-        Assert.Equal(2, rede.Canceladas.Count);
         Assert.Contains("conexão abandonada pelo HttpClient", Assert.Single(logger.Entries).Message);
+        // O retorno não espera as tentativas: elas observam o cancelamento em segundo plano, e só a limpeza diz que todas pararam.
         await rede.AssertSemVazamentoAsync(vencedor: null);
+        Assert.Equal(2, rede.Canceladas.Count);
     }
 
     [Fact]
