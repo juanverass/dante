@@ -26,6 +26,9 @@ internal static class ServicosDeExecucoes
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.EventosAoVivoAppService>(provider));
         services.TryAddScoped<Dante.Application.Execucoes.IControleDeExecucoesAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.ControleDeExecucoesAppService>(provider));
+        // Continuação da escrita interrompida na área de trabalho (#414, AD-107), confirmada pelo dono.
+        services.TryAddScoped<Dante.Application.Execucoes.IContinuacaoDaAreaDeTrabalhoAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Execucoes.ContinuacaoDaAreaDeTrabalhoAppService>(provider));
         // Worktrees de execução de escrita (#307, AD-71): depende de OpcoesDeWorktrees e do gerenciador Git, compostos
         // pelo host junto com a fila.
         services.TryAddScoped<Dante.Application.Execucoes.IReservasDeWorktreeAppService>(provider =>

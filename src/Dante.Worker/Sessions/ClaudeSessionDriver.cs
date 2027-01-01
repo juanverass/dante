@@ -97,6 +97,34 @@ public sealed class ClaudeSessionDriver(
                 throw new AgentProtocolException(
                     "Um servidor de ferramentas concedido não tem processo confinado para a ponte do sandbox; nada foi iniciado.");
         }
+        // #414 (AD-107): a write step without repository writes only in the execution's work area, mounted as /trabalho by
+        // the OS sandbox, with the declared inputs read-only. Same authorization as the confined write (AD-79): the host
+        // authorized Claude writes through the OS sandbox and the launcher runs the whole CLI in it. Otherwise refused
+        // before any process exists.
+        if (options.AreaDeTrabalho is { } ocupacao)
+        {
+            var area = ocupacao.Area;
+            if (confinamento.Origem(AgentKind.Claude) != Dante.Application.Agentes.OrigemDoConfinamento.SandboxDeSo ||
+                !launcher.SuportaSandboxDeSo(AgentKind.Claude))
+                throw new AgentProtocolException(Dante.Application.Agentes.ConfinamentoDeEscrita.RecusaDoClaude);
+            // The session needs the minimal credential in the sandbox: a Claude profile without one (only for local probes)
+            // or without configured work areas is refused here, before the CLI is launched.
+            if (!launcher.SuportaEscritaIsoladaNoSandbox(AgentKind.Claude))
+                throw new AgentProtocolException(
+                    "Escrita na área de trabalho via Claude exige áreas configuradas e a credencial do Claude no perfil do " +
+                    "sandbox; nada foi iniciado.");
+            if (options.EscritaConfinada || options.LeituraConfinada || options.LeituraIsolada || !options.IsGeneral ||
+                options.Profile == AgentPermissionProfile.Plan || options.ToolServers is { Count: > 0 } ||
+                options.AdditionalDirectories is { Count: > 0 } || !ocupacao.Ativa)
+                throw new AgentProtocolException(
+                    "Escrita na área de trabalho via Claude exige a área ocupada, perfil acima de plan, nenhum repositório e " +
+                    "nenhum servidor de ferramentas; nada foi iniciado.");
+            var aviso = InstrucoesDaArea(area);
+            options = options with
+            {
+                ContextInstructions = options.ContextInstructions is { } instrucoes ? instrucoes + "\n" + aviso : aviso
+            };
+        }
         // #308: the same holds for the confined review of a Roteiro: no OS read-only sandbox here.
         if (options.LeituraConfinada)
             throw new AgentProtocolException(
@@ -125,12 +153,17 @@ public sealed class ClaudeSessionDriver(
                         Ferramentas = (options.ToolServers ?? []).Select(server =>
                             new CanalDeFerramentaDoSandbox(server.Name, server.Confinado!)).ToArray()
                     }
-                    : null);
+                    : options.AreaDeTrabalho is { } naArea
+                        ? new PedidoDeSandboxDeSo(ModoDoSandbox.EscritaIsolada)
+                        {
+                            AreaDeTrabalho = new AreaDeTrabalhoDoSandbox(naArea)
+                        }
+                        : null);
         var agent = await launcher.StartAsync(request, cancellationToken: cancellationToken);
         lock (gate)
         {
             process = agent;
-            confined = options.EscritaConfinada;
+            confined = options.EscritaConfinada || options.AreaDeTrabalho is not null;
         }
 
         _ = ReadOutputAsync(agent);
@@ -429,7 +462,7 @@ public sealed class ClaudeSessionDriver(
             "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--include-partial-messages", "--session-id", sessionId
         ];
-        if (options.EscritaConfinada)
+        if (options.EscritaConfinada || options.AreaDeTrabalho is not null)
         {
             // Only reachable through the OS sandbox (the request carries it and the launcher refuses otherwise): the
             // sandbox is the guarantee, so there is no interactive approval, like Codex approvalPolicy never (AD-71), and
@@ -471,6 +504,13 @@ public sealed class ClaudeSessionDriver(
         if (options.ModelSelection?.Effort is { } effort) arguments.AddRange(["--effort", effort]);
         return arguments;
     }
+
+    // Where the agent writes and reads inside the sandbox (#414): fixed paths, never a host path.
+    internal static string InstrucoesDaArea(Dante.Application.Execucoes.AreaDeTrabalhoDaExecucaoDto area) =>
+        "Você escreve só na área de trabalho desta execução, em /trabalho; qualquer outro caminho é recusado. " +
+        (area.Entradas.Count == 0 ? "Não há entradas declaradas."
+            : $"As entradas declaradas estão somente leitura em {string.Join(", ", area.Entradas.Select((_, i) => $"/entradas/{i + 1}"))}.") +
+        " A área tem limite de espaço e de arquivos; passar dele encerra a etapa.";
 
     // Isolated read (#401): the CLI inside the sandbox starts the fixed relay to the session socket of each server, in list
     // order, with an empty environment. The host command, its arguments (pipe name) and its environment (session token)

@@ -5,6 +5,7 @@ using Dante.Application.Demandas;
 using Dante.Application.Execucoes;
 using Dante.Domain.Agentes;
 using Dante.Domain.Execucoes;
+using Dante.Infrastructure.Agentes.Sandbox;
 using Dante.Worker.Execucoes;
 using Dante.Worker.Jobs;
 using Dante.Worker.Sessions;
@@ -50,6 +51,7 @@ public sealed class ExecutorDeDemandasTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
+        foreach (var descartavel in descartaveis) await descartavel.DisposeAsync();
         await sessoes.DisposeAsync();
         await provider.DisposeAsync();
         Directory.Delete(raiz, true);
@@ -65,14 +67,15 @@ public sealed class ExecutorDeDemandasTests : IAsyncLifetime
         PoliticaDeRetomada.Automatica, 2, Guid.NewGuid());
 
     // O controle grava pela fila do próprio escopo; o teste lê o que ela registrou.
-    private static (ExecucaoSobPosse Controle, List<ResultadoDaEtapaDto> Gravacoes) Controle()
+    private static (ExecucaoSobPosse Controle, List<ResultadoDaEtapaDto> Gravacoes) Controle(AlvoDoTrabalhoDto? alvo = null)
     {
-        var trabalho = new TrabalhoReivindicado(Guid.NewGuid(), TipoDeTrabalho.AvancarExecucao, Alvo.IdExecucao, Alvo.IdEtapa,
+        var de = alvo ?? Alvo;
+        var trabalho = new TrabalhoReivindicado(Guid.NewGuid(), TipoDeTrabalho.AvancarExecucao, de.IdExecucao, de.IdEtapa,
             null, "demanda:x", 2, 5, 3, DateTimeOffset.UtcNow.AddMinutes(5), "teste", Guid.NewGuid());
         var registro = new FilaQueRegistra();
         return (new ExecucaoSobPosse(new ServiceCollection().AddSingleton<IFilaDeExecucoesAppService>(registro)
                 .BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
-            trabalho, Alvo, CancellationToken.None, () => Task.CompletedTask), registro.Concluidas);
+            trabalho, de, CancellationToken.None, () => Task.CompletedTask), registro.Concluidas);
     }
 
     private PedidoDaDemandaDto Pedido(JobExecutionContext contexto) => new()
@@ -197,6 +200,139 @@ public sealed class ExecutorDeDemandasTests : IAsyncLifetime
         await Executor().ExecutarAsync(Alvo, semContexto, CancellationToken.None);
         Assert.Contains("contexto congelado", Assert.Single(gravadasSemContexto).Erro);
         Assert.Empty(drivers.Created);
+    }
+
+    // ---- escrita sem repositório na área de trabalho (#414, AD-107)
+
+    private readonly List<IAsyncDisposable> descartaveis = [];
+
+    // Executor com o ledger, as áreas e a autorização do host que o teste mandar; o registro autoriza a escrita do Claude.
+    private ExecutorDeTarefasDaFila ExecutorDeEscrita(AreaDeTrabalhoTests.Ledger? ledger, IAreasDeTrabalho? areas,
+        bool soEtapas = false)
+    {
+        var services = new ServiceCollection().AddApplication();
+        services.AddSingleton<IAgenteRepository>(cadastro);
+        services.AddSingleton<IVersaoDoAgenteRepository>(cadastro);
+        services.AddSingleton<IUnitOfWorkDaOrquestracao>(cadastro);
+        services.AddSingleton<IAgentModelCatalog>(new CatalogoDeModelosFixo());
+        services.AddSingleton<IFilaDeExecucoesAppService>(fila);
+        services.AddSingleton<IExecucaoDeDemandasAppService>(pedidos);
+        if (ledger is not null)
+        {
+            services.AddSingleton<IEtapaDaExecucaoRepository>(ledger);
+            if (!soEtapas) services.AddSingleton<IExecucaoRepository>(ledger);
+        }
+        if (areas is not null) services.AddSingleton(areas);
+        var proprio = services.BuildServiceProvider();
+        var registro = new SessionRegistry(drivers, NullLogger<SessionRegistry>.Instance, confinamento: SandboxDeSoTests.ClaudeAutorizado);
+        descartaveis.Add(registro);
+        descartaveis.Add(proprio);
+        var escopos = proprio.GetRequiredService<IServiceScopeFactory>();
+        return new(escopos, new JobRegistry(), new EspelhoDoLedger(escopos, NullLogger<EspelhoDoLedger>.Instance),
+            new SinalDaFila(), NullLogger<ExecutorDeTarefasDaFila>.Instance, registroDeSessoes: () => registro,
+            confinamento: SandboxDeSoTests.ClaudeAutorizado);
+    }
+
+    private async Task<VersaoDoAgenteDto> EscritorAsync()
+    {
+        var agentes = provider.GetRequiredService<ICadastroDeAgentesAppService>();
+        await agentes.CriarAsync(new NovoAgenteDto("escritor", new ConfiguracaoDoAgenteDto
+        {
+            Driver = AgentKind.Claude, Modelo = "opus", Capacidades = [CapacidadeDoAgente.Pesquisar], Repositorios = ["*"],
+            PerfilPadrao = AgentPermissionProfile.Auto, PerfilMaximo = AgentPermissionProfile.Auto, PodeEscrever = true
+        }, 1));
+        return (await agentes.ResolverAsync("escritor")).Versao!;
+    }
+
+    private static AlvoDoTrabalhoDto AlvoDe(Execucao execucao, EtapaDaExecucao etapa) => Alvo with
+    {
+        IdExecucao = execucao.Id, IdEtapa = etapa.Id, Escrita = etapa.Escrita, Canal = execucao.Canal,
+        IdDoUsuarioNoCanal = execucao.IdDoUsuarioNoCanal
+    };
+
+    private AreasDeTrabalhoDasExecucoes Areas() =>
+        new(new OpcoesDasAreasDeTrabalho { Raiz = Path.Combine(raiz, "areas") }, []);
+
+    [Fact]
+    public async Task PedidoSubmetidoLevaOAvisoDoModoDaEtapaEOMesmoBlocoDeConclusao()
+    {
+        // Leitura: o aviso de somente leitura, no turno e nas instruções da sessão.
+        pedidos.Pedido = Pedido(JobExecutionContext.General(raiz));
+        var (controle, _) = Controle();
+        var leitura = Executor().ExecutarAsync(Alvo, controle, CancellationToken.None);
+        var driver = await DriverComTurnoAsync();
+        var turnoDeLeitura = Assert.Single(driver.TurnInputs).Text;
+        Assert.Contains(ConclusaoDaDemanda.AvisoDaExecucao, turnoDeLeitura);
+        Assert.DoesNotContain(PreparoDaEscritaNaArea.Aviso, turnoDeLeitura);
+        driver.Emit(new TurnCompletedEvent(AgentTurnOutcome.Completed));
+        await leitura.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Escrita na área: o aviso da área, nunca o "não altere arquivos", com o mesmo bloco de conclusão.
+        var (execucao, etapa) = EscritaEmWorktreeTests.Tarefa();
+        var escritor = await EscritorAsync();
+        pedidos.Pedido = Pedido(JobExecutionContext.General(raiz)) with { Handle = "escritor", Versao = escritor };
+        var areas = Areas();
+        var alvo = AlvoDe(execucao, etapa);
+        var (naArea, gravacoes) = Controle(alvo);
+        var escrita = (ExecutorDeEscrita(new AreaDeTrabalhoTests.Ledger([execucao], [etapa]), areas))
+            .ExecutarAsync(alvo, naArea, CancellationToken.None);
+        for (var i = 0; i < 400 && !(drivers.Created.Count == 2 && drivers.Created[1].Calls.Any(c => c.StartsWith("turn:", StringComparison.Ordinal))); i++)
+            await Task.Delay(25);
+        driver = drivers.Created[1];
+        Assert.NotNull(driver.StartOptions!.AreaDeTrabalho);
+        Assert.Equal(AgentPermissionProfile.Auto, driver.StartOptions.Profile);
+        Assert.Contains(PreparoDaEscritaNaArea.Aviso, driver.StartOptions.ContextInstructions);
+        var turnoDeEscrita = Assert.Single(driver.TurnInputs).Text;
+        Assert.Contains(PreparoDaEscritaNaArea.Aviso, turnoDeEscrita);
+        Assert.DoesNotContain(ConclusaoDaDemanda.AvisoDaExecucao, turnoDeEscrita);
+        Assert.DoesNotContain("Não altere arquivos", turnoDeEscrita);
+        Assert.DoesNotContain("somente leitura", turnoDeEscrita);
+        Assert.Equal(turnoDeLeitura[turnoDeLeitura.IndexOf(ConclusaoDaDemanda.Abertura, StringComparison.Ordinal)..],
+            turnoDeEscrita[turnoDeEscrita.IndexOf(ConclusaoDaDemanda.Abertura, StringComparison.Ordinal)..]);
+        driver.Emit(new MessageCompletedEvent("m1", "Feito.\n<<<CONCLUSAO\n1: ATENDIDO | ok\n2: ATENDIDO | ok\nCONCLUSAO>>>"));
+        driver.Emit(new TurnCompletedEvent(AgentTurnOutcome.Completed));
+        await escrita.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(EstadoDaEtapa.Concluida, Assert.Single(gravacoes).EstadoFinal);
+        Assert.True(driver.Disposed);
+        Assert.Equal(EstadoDaAreaDeTrabalho.Pronta, areas.Preparar(execucao.Id, []).Estado);
+    }
+
+    [Fact]
+    public async Task EscritaSemLedgerSemEtapaOuComEtapaDeOutraExecucaoRecusaSemAbrirSessao()
+    {
+        var (execucao, etapa) = EscritaEmWorktreeTests.Tarefa();
+        var (outra, deOutra) = EscritaEmWorktreeTests.Tarefa();
+        var leitura = new EtapaDaExecucao(execucao, 2, TipoDeEtapa.TurnoDeAgente, false, PoliticaDeRetomada.ComConfirmacao,
+            DateTimeOffset.UtcNow);
+        var escritor = await EscritorAsync();
+        pedidos.Pedido = Pedido(JobExecutionContext.General(raiz)) with { Handle = "escritor", Versao = escritor };
+        var alvo = AlvoDe(execucao, etapa);
+        var areas = Areas();
+        foreach (var (caso, executor, de, motivo) in new (string, ExecutorDeTarefasDaFila, AlvoDoTrabalhoDto, string)[]
+                 {
+                     ("sem ledger de etapas", ExecutorDeEscrita(null, areas), alvo, "ledger de etapas"),
+                     ("sem ledger de execuções", ExecutorDeEscrita(new([execucao], [etapa]), areas, soEtapas: true),
+                         alvo, "ledger de execuções"),
+                     ("sem a etapa", ExecutorDeEscrita(new([execucao], []), areas), alvo, "não registrada"),
+                     // A etapa existe, mas é de outra execução: o pedido e o dono vieram de alvo.IdExecucao.
+                     ("etapa de outra execução", ExecutorDeEscrita(new([execucao, outra], [etapa, deOutra]), areas),
+                         alvo with { IdEtapa = deOutra.Id }, "não pertence"),
+                     // O alvo diz escrita e o ledger diz leitura (ou o contrário): nunca cai na leitura.
+                     ("etapa de leitura", ExecutorDeEscrita(new([execucao], [etapa, leitura]), areas),
+                         alvo with { IdEtapa = leitura.Id }, "difere"),
+                     ("leitura no alvo", ExecutorDeEscrita(new([execucao], [etapa]), areas),
+                         alvo with { Escrita = false }, "difere"),
+                     ("sem áreas", ExecutorDeEscrita(new([execucao], [etapa]), null), alvo, "áreas de trabalho indisponíveis")
+                 })
+        {
+            var (controle, gravacoes) = Controle(de);
+            await executor.ExecutarAsync(de, controle, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            var gravado = Assert.Single(gravacoes);
+            Assert.True(gravado.EstadoFinal == EstadoDaEtapa.Falhou, caso);
+            Assert.True(gravado.Erro?.Contains(motivo, StringComparison.Ordinal) == true, $"{caso}: {gravado.Erro}");
+        }
+        Assert.Empty(drivers.Created);
+        Assert.False(Directory.Exists(Path.Combine(raiz, "areas", outra.Id.ToString("N"))));
     }
 
     private const string SaidaBruta = "Invalid API key sk-abcdefghijklmnopqrstuvwxyz at /home/dante/.claude/credentials";

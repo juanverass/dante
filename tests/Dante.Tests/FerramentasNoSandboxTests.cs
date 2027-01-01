@@ -761,10 +761,11 @@ public sealed class FerramentasNoSandboxTests : IDisposable
 }
 
 // Lançador que só registra o pedido (nenhum processo); diz se atende sandbox de SO.
-internal sealed class LancadorQueCaptura(bool suporta) : IInteractiveAgentProcessLauncher
+internal sealed class LancadorQueCaptura(bool suporta, bool escritaIsolada = true) : IInteractiveAgentProcessLauncher
 {
     public List<AgentProcessRequest> Pedidos { get; } = [];
     public bool SuportaSandboxDeSo(AgentKind agente) => suporta && agente == AgentKind.Claude;
+    public bool SuportaEscritaIsoladaNoSandbox(AgentKind agente) => SuportaSandboxDeSo(agente) && escritaIsolada;
     public Task<InteractiveAgentProcess> StartAsync(AgentProcessRequest request, Func<string, string>? redactOutput = null,
         CancellationToken cancellationToken = default)
     {

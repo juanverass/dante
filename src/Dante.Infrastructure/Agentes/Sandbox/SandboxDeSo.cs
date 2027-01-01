@@ -29,6 +29,10 @@ public sealed class SandboxDeSo : ICredencialDoAgente
     {
     }
 
+    // Quanto uma sondagem dos estados espera pela trava da varredura (EstadoDoSandbox.TravarVarredura); os testes a encurtam.
+    internal TimeSpan? EsperaDaVarredura { get => esperaDaVarredura; init => esperaDaVarredura = value; }
+    private readonly TimeSpan? esperaDaVarredura;
+
     internal SandboxDeSo(OpcoesSandboxDeSo opcoes, IAgentExecutableResolver resolvedor, TimeProvider? relogio, ILogger? logger,
         Func<CancellationToken, Task<IReadOnlyCollection<string>>>? scopesCarregados,
         Func<string, CancellationToken, Task>? pararScope = null, RenovacaoDoLoginDoClaude? renovacao = null)
@@ -49,6 +53,12 @@ public sealed class SandboxDeSo : ICredencialDoAgente
     // Há perfil configurado para o provider. Não garante que o host tenha bwrap e systemd: isso é conferido a cada
     // lançamento, e a falta recusa a sessão.
     public bool Suporta(AgentKind agente) => opcoes.Provedores.ContainsKey(agente);
+
+    // Escrita isolada na área de trabalho de uma sessão de produção (#414, AD-107): áreas configuradas e perfil do provider
+    // que entrega credencial ao agente. Um perfil sem credencial só serve à sonda local lançada direto aqui (sem sessão), e
+    // a sessão recusa antes de lançar a CLI.
+    public bool SuportaEscritaIsolada(AgentKind agente) => opcoes.AreasDeTrabalho is not null &&
+        opcoes.Provedores.TryGetValue(agente, out var perfil) && perfil.Credencial != TipoDeCredencialDoProvedor.Nenhuma;
 
     // Trecho do prompt do implementador com as ferramentas de build do projeto (#463, AD-146); nulo sem seção para o alias.
     public string? InstrucoesDoProjeto(string? alias) => opcoes.FerramentasDe(alias)?.Instrucoes();
@@ -96,14 +106,98 @@ public sealed class SandboxDeSo : ICredencialDoAgente
     // Ponte de ferramentas da última sessão iniciada por este lançador (#401), para evidência: conexões aceitas.
     internal PonteDeFerramentas? FerramentasDaUltimaSessao { get; private set; }
 
+    // Escrita isolada (#414, AD-107): o lançamento acontece dentro da ocupação ativa da área, e o scope lançado fica
+    // vinculado a ela. Liberar a área espera este lançamento e para o scope antes de soltar a posse; uma ocupação que já
+    // terminou recusa antes de qualquer estado.
     internal async Task<ProcessoContido> IniciarAsync(AgentProcessRequest request, ProcessStartInfo modelo,
+        CancellationToken cancellationToken)
+    {
+        // Tudo o que vem do chamador é fixado uma vez, antes de qualquer conferência: a mesma cópia imutável segue até o
+        // bwrap do agente e até o segundo sandbox de cada servidor de ferramenta, aberto depois na conexão.
+        request = Fixado(request);
+        if (request.Sandbox?.AreaDeTrabalho is not { } pedida) return await IniciarCoreAsync(request, modelo, cancellationToken);
+        var ocupacao = OcupacaoDe(pedida);
+        return await LancarNaOcupacaoAsync(ocupacao, () => ocupacao.Segura,
+            () => IniciarCoreAsync(request, modelo, cancellationToken),
+            contido => token => contido.Contencao.EncerrarEConfirmarVaziaAsync(token));
+    }
+
+    internal static AgentProcessRequest Fixado(AgentProcessRequest request) => request with
+    {
+        Arguments = request.Arguments is null ? null! : PedidoDeSandboxDeSo.Fixar(request.Arguments),
+        EnvironmentVariables = request.EnvironmentVariables is null ? null : PedidoDeSandboxDeSo.Fixar(request.EnvironmentVariables),
+        Sandbox = request.Sandbox?.Fixado()
+    };
+
+    // O processo lançado é sempre vinculado pelo próprio lançamento, mesmo que o encerramento da ocupação tenha começado no
+    // meio: a parada dele fica com o encerramento, nunca é feita por fora. Assim a falha de parar chega ao encerramento, que
+    // prende a área e as entradas (as travas não são soltas com o processo talvez vivo). Se o encerramento começou, quem
+    // lançou espera essa parada e recusa a sessão, com a falha da parada quando houver.
+    internal static async Task<T> LancarNaOcupacaoAsync<T>(Dante.Application.Execucoes.OcupacaoDaAreaDeTrabalho ocupacao, Func<bool> segura,
+        Func<Task<T>> lancar, Func<T, Func<CancellationToken, Task>> parada)
+    {
+        Dante.Application.Execucoes.OcupacaoDaAreaDeTrabalho.LancamentoNaArea lancamento;
+        try
+        {
+            lancamento = ocupacao.IniciarLancamento();
+        }
+        catch (InvalidOperationException falha)
+        {
+            throw new AgentProcessStartException(falha.Message, falha);
+        }
+        T lancado;
+        bool encerrando;
+        using (lancamento)
+        {
+            if (!segura())
+                throw new AgentProcessStartException("A área de trabalho não está ocupada por esta escrita; sessão recusada.");
+            lancado = await lancar();
+            lancamento.Vincular(parada(lancado));
+            encerrando = !ocupacao.Ativa;
+        }
+        if (!encerrando) return lancado;
+        try
+        {
+            await ocupacao.PararVinculadosAsync(CancellationToken.None);
+        }
+        catch (InvalidOperationException falha)
+        {
+            throw new AgentProcessStartException(
+                "A ocupação da área de trabalho terminou durante o lançamento e o processo não pôde ser parado; a área " +
+                "continua presa.", falha);
+        }
+        throw new AgentProcessStartException("A ocupação da área de trabalho terminou durante o lançamento; sessão encerrada.");
+    }
+
+    // Só a ocupação real de uma área desta raiz configurada é montada; outra implementação nunca chega ao bwrap.
+    private AreasDeTrabalhoDasExecucoes.OcupacaoNoDisco OcupacaoDe(AreaDeTrabalhoDoSandbox pedida)
+    {
+        var raiz = opcoes.AreasDeTrabalho?.Raiz
+            ?? throw new AgentProcessStartException("Áreas de trabalho não configuradas no sandbox; escrita isolada recusada.");
+        if (pedida.Ocupacao is not AreasDeTrabalhoDasExecucoes.OcupacaoNoDisco ocupacao || ocupacao.Raiz != raiz)
+            throw new AgentProcessStartException("A área de trabalho não vem de uma ocupação desta raiz; sessão recusada.");
+        return ocupacao;
+    }
+
+    private async Task<ProcessoContido> IniciarCoreAsync(AgentProcessRequest request, ProcessStartInfo modelo,
         CancellationToken cancellationToken)
     {
         var pedido = request.Sandbox ?? throw new ArgumentException("Pedido sem sandbox.", nameof(request));
         if (!Enum.IsDefined(pedido.Modo)) throw new AgentProcessStartException("Modo do sandbox inválido.");
         var isolada = pedido.Modo == ModoDoSandbox.LeituraIsolada;
-        // Só a leitura isolada roda sem repositório (#401): nas demais, o General Mode continua recusado.
-        if (request.IsGeneral && !isolada) throw new AgentProcessStartException("O General Mode não roda no sandbox de repositório.");
+        var naArea = pedido.Modo == ModoDoSandbox.EscritaIsolada;
+        // Só a leitura isolada (#401) e a escrita na área de trabalho (#414) rodam sem repositório: nas demais, o General
+        // Mode continua recusado.
+        if (request.IsGeneral && !isolada && !naArea)
+            throw new AgentProcessStartException("O General Mode não roda no sandbox de repositório.");
+        // A área de trabalho só entra pela escrita isolada, e a escrita isolada só com ela (#414, AD-107): nenhuma raiz, Git,
+        // cache, banco, ferramentas de projeto nem ferramentas do D.A.N.T.E.
+        if ((pedido.AreaDeTrabalho is not null) != naArea)
+            throw new AgentProcessStartException("A escrita isolada exige a área de trabalho da execução, e só ela; sessão recusada.");
+        if (naArea && ((pedido.RaizesAdicionais?.Count ?? 0) > 0 || pedido.ComCacheNuGet || pedido.PostgreSqlDeTeste is not null ||
+                       pedido.Projeto is not null || (pedido.Ferramentas?.Count ?? 0) > 0))
+            throw new AgentProcessStartException(
+                "Escrita isolada não monta repositório, cache NuGet, banco nem ferramentas; sessão recusada.");
         var ferramentas = pedido.Ferramentas ?? [];
         // Ferramentas do D.A.N.T.E. só entram pela leitura isolada (#401, AD-105); a escrita e a revisão seguem sem elas.
         if (ferramentas.Count > 0 && !isolada)
@@ -140,15 +234,11 @@ public sealed class SandboxDeSo : ICredencialDoAgente
 
         var executavel = resolvedor.Resolve(request.Agent)
             ?? throw new AgentProcessStartException($"{request.Agent} executable is unavailable. Install it and add its native binary to PATH.");
-        var real = Path.GetFullPath(executavel);
-        var info = new FileInfo(real);
-        // O link ~/.local/bin/claude aponta para a versão instalada: monta-se o arquivo final, nunca o link.
-        if (info.LinkTarget is not null) real = info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? real;
-        if (!File.Exists(real) || new FileInfo(real).LinkTarget is not null)
-            throw new AgentProcessStartException("Executável do agente inexistente para o sandbox.");
+        var real = ExecutavelReal(executavel);
 
         string trabalho;
-        string[] adicionais, raizes, gits;
+        string[] adicionais, raizes, gits, entradas = [];
+        string? area = null;
         string? nuget = null, postgreSql = null;
         var ferramentasDoProjeto = opcoes.FerramentasDe(pedido.Projeto);
         IReadOnlyList<MontagemDoProjeto> montagensDoProjeto = [];
@@ -157,6 +247,13 @@ public sealed class SandboxDeSo : ICredencialDoAgente
             // O diretório de trabalho do pedido não é montado: o agente trabalha no diretório vazio da própria sessão.
             trabalho = AmbienteDoSandbox.DiretorioIsolado;
             adicionais = raizes = gits = [];
+        }
+        else if (naArea)
+        {
+            // O agente trabalha em /trabalho, que é a área da execução; o diretório de trabalho do pedido não é montado.
+            trabalho = AmbienteDoSandbox.DiretorioIsolado;
+            adicionais = raizes = gits = [];
+            (area, entradas) = ConferirArea(pedido.AreaDeTrabalho!);
         }
         else
         {
@@ -188,15 +285,22 @@ public sealed class SandboxDeSo : ICredencialDoAgente
                     opcoes.VisiveisAlemDe(alias).Concat(raizes).Concat(gits));
             }
             postgreSql = pedido.PostgreSqlDeTeste is { } pg ? CaminhosDoSandbox.DiretorioReal(pg.DiretorioDoSocket, "Socket do PostgreSQL de teste") : null;
+            ConferirForaDasAreas(raizes.Concat(gits).Concat(montagensDoProjeto.Select(m => m.Origem))
+                .Concat(nuget is null ? [] : [nuget]).Concat(postgreSql is null ? [] : [postgreSql]));
         }
+        // O servidor de cada ferramenta roda num sandbox próprio, mas com binds do host pedidos nesta sessão.
+        ConferirForaDasAreas(ferramentas.SelectMany(canal => canal.Servidor.Diretorios.Concat(canal.Servidor.Ocultos)
+            .Concat(canal.Servidor.Sockets.Select(socket => socket.Origem)).Append(canal.Servidor.Executavel)));
 
         await LimparOrfaosAsync(cancellationToken);
+        if (naArea) ConferirSemOrfaoNaArea(area!, entradas);
         var estado = EstadoDoSandbox.Criar(opcoes.RaizDoEstado, geteuid(), getegid());
         ProxyDeEgress? proxy = null;
         PonteDeFerramentas? ponte = null;
         var transferido = false;
         try
         {
+            estado.RegistrarMontagens(area, entradas);
             var vencimento = CredencialMinima.Gravar(perfil, estado.Home, relogio.GetUtcNow());
             if (comRede)
             {
@@ -213,10 +317,10 @@ public sealed class SandboxDeSo : ICredencialDoAgente
                 FerramentasDaUltimaSessao = ponte;
             }
             var plano = new PlanoDoSandbox(real, perfil.NomeDoExecutavel, pedido.Modo, trabalho, adicionais, gits, estado.Caminho,
-                comRede, nuget, postgreSql, ponte is not null, montagensDoProjeto);
+                comRede, nuget, postgreSql, ponte is not null, montagensDoProjeto, area, entradas);
             var inicio = new ProcessStartInfo(opcoes.Bubblewrap)
             {
-                UseShellExecute = false, WorkingDirectory = isolada ? estado.Trabalho : trabalho, CreateNoWindow = true,
+                UseShellExecute = false, WorkingDirectory = isolada ? estado.Trabalho : area ?? trabalho, CreateNoWindow = true,
                 RedirectStandardInput = modelo.RedirectStandardInput, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardInputEncoding = modelo.StandardInputEncoding, StandardOutputEncoding = modelo.StandardOutputEncoding,
                 StandardErrorEncoding = modelo.StandardErrorEncoding
@@ -260,9 +364,10 @@ public sealed class SandboxDeSo : ICredencialDoAgente
 
     // Reconciliação depois de uma queda do Worker (#343). Sem --die-with-parent (AD-78), o scope de uma sessão pode
     // sobreviver ao Worker até o RuntimeMaxSec do perfil. Antes de cada lançamento e na inicialização do Worker:
-    // 1. scope carregado cujo estado não tem dono vivo (EstadoDoSandbox.SemDono) é parado pelo nome exato
+    // 0. os estados sem dono são fotografados antes da listagem dos scopes (EstadoDoSandbox.CandidatosAOrfao);
+    // 1. scope carregado cujo estado não tem dono vivo na fotografia é parado pelo nome exato
     //    dante-agent-<id>.scope (systemctl stop mata o grupo inteiro);
-    // 2. o estado é removido sem seguir links só quando o scope não está mais carregado (listagem nova).
+    // 2. o estado da fotografia é removido sem seguir links só quando o scope não está mais carregado (listagem nova).
     // Listagem ilegível adia tudo (nada é parado sem comparar com o gerenciador); falha ao parar mantém o estado para
     // a próxima passada. Scope sem estado não é tocado aqui (pode não ser do sandbox): a recuperação do ledger
     // (AD-67) para os registrados de um boot anterior.
@@ -271,6 +376,16 @@ public sealed class SandboxDeSo : ICredencialDoAgente
 
     public async Task<RelatorioDeOrfaosDoSandbox> RecuperarAsync(CancellationToken cancellationToken = default)
     {
+        // Primeiro a fotografia dos sem dono, depois a listagem: tudo o que é parado ou removido já estava sem dono antes
+        // da listagem que o confere. Sessão lançada depois da fotografia não entra nela, mesmo que caia antes da limpeza.
+        IReadOnlyList<string> semDono;
+        IReadOnlySet<string> removiveis;
+        try { (semDono, removiveis) = EstadoDoSandbox.CandidatosAOrfao(opcoes.RaizDoEstado, esperaDaVarredura); }
+        catch (VarreduraOcupadaException)
+        {
+            logger?.LogWarning("Limpeza de estados de sandbox adiada: outra varredura em curso.");
+            return new RelatorioDeOrfaosDoSandbox([], [], [], ListagemIndisponivel: false);
+        }
         IReadOnlyCollection<string> carregados;
         try { carregados = await scopesCarregados(cancellationToken); }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -279,8 +394,7 @@ public sealed class SandboxDeSo : ICredencialDoAgente
             return new RelatorioDeOrfaosDoSandbox([], [], [], ListagemIndisponivel: true);
         }
         List<string> parados = [], falhas = [];
-        foreach (var unidade in EstadoDoSandbox.SemDono(opcoes.RaizDoEstado).Select(id => "dante-agent-" + id + ".scope")
-                     .Where(carregados.Contains))
+        foreach (var unidade in semDono.Select(id => "dante-agent-" + id + ".scope").Where(carregados.Contains))
         {
             try
             {
@@ -303,9 +417,112 @@ public sealed class SandboxDeSo : ICredencialDoAgente
             }
         }
         if (falhas.Count > 0) logger?.LogWarning("Scopes de sandbox sem dono que não pararam: {Quantidade}.", falhas.Count);
-        var (removidos, _) = EstadoDoSandbox.LimparOrfaos(opcoes.RaizDoEstado, unidade => carregados.Contains(unidade));
+        IReadOnlyList<string> removidos;
+        try { (removidos, _) = EstadoDoSandbox.LimparOrfaos(opcoes.RaizDoEstado, unidade => carregados.Contains(unidade), esperaDaVarredura, removiveis); }
+        catch (VarreduraOcupadaException)
+        {
+            logger?.LogWarning("Remoção de estados de sandbox órfãos adiada: outra varredura em curso.");
+            return new RelatorioDeOrfaosDoSandbox(parados, falhas, [], ListagemIndisponivel: false);
+        }
         if (removidos.Count > 0) logger?.LogWarning("Estados de sandbox órfãos removidos: {Quantidade}.", removidos.Count);
         return new RelatorioDeOrfaosDoSandbox(parados, falhas, removidos, ListagemIndisponivel: false);
+    }
+
+    // Nenhuma montagem dinâmica do host (raízes de repositório, Git comum, socket do banco, cache, bases de projeto e binds
+    // das ferramentas) se sobrepõe à raiz das áreas de trabalho, nos dois sentidos (#414, AD-107): uma raiz que contenha a
+    // das áreas exporia, gravável, as áreas, os estados e as travas de todas as execuções; uma dentro dela, a área de outra
+    // execução sem a ocupação. Compara o caminho pedido e o real de cada lado. Raiz ilegível também recusa.
+    // Arquivo do executável que o bwrap monta: o caminho efetivo, com os links de todos os componentes seguidos (o link
+    // ~/.local/bin/claude para a versão instalada, ou um diretório ancestral que é link), e então conferido sem link em
+    // nenhum componente. Monta-se esse arquivo final, nunca o caminho resolvido pelo PATH; ele nunca fica na raiz das
+    // áreas de trabalho (nem na raiz real dela), senão a sessão executaria um arquivo da área de outra execução.
+    private string ExecutavelReal(string executavel)
+    {
+        var completo = Path.GetFullPath(executavel);
+        var real = CaminhosDoSandbox.CaminhoResolvido(completo);
+        if (real is null || !File.Exists(real))
+            throw new AgentProcessStartException("Executável do agente inexistente para o sandbox.");
+        CaminhosDoSandbox.SemLinks(real, "Executável do agente");
+        if (new FileInfo(real).LinkTarget is not null)
+            throw new AgentProcessStartException("Executável do agente inexistente para o sandbox.");
+        if (opcoes.AreasDeTrabalho is { } areas)
+        {
+            var raizes = new[] { areas.Raiz, CaminhosDoSandbox.CaminhoResolvido(areas.Raiz) }.OfType<string>();
+            if (new[] { completo, real }.Any(caminho => AreasDeTrabalhoDasExecucoes.Sobreposto(caminho, raizes) is not null))
+                throw new AgentProcessStartException("Executável do agente dentro da raiz das áreas de trabalho; sessão recusada.");
+        }
+        return real;
+    }
+
+    private void ConferirForaDasAreas(IEnumerable<string> montagens)
+    {
+        if (opcoes.AreasDeTrabalho is not { } areas) return;
+        var raizes = new[] { areas.Raiz, CaminhosDoSandbox.CaminhoResolvido(areas.Raiz) }.OfType<string>().ToArray();
+        foreach (var montagem in montagens.Where(caminho => !string.IsNullOrWhiteSpace(caminho)))
+            foreach (var caminho in new[] { montagem, CaminhosDoSandbox.CaminhoResolvido(montagem) }.OfType<string>())
+                if (AreasDeTrabalhoDasExecucoes.Sobreposto(caminho, raizes) is not null)
+                    throw new AgentProcessStartException(
+                        $"O caminho {montagem} da sessão se sobrepõe à raiz das áreas de trabalho; sessão recusada.");
+    }
+
+    // Área e entradas de uma escrita isolada (#414, AD-107), as da ocupação: diretórios reais, sem link, no formato
+    // <raiz>/<id>/area sob a raiz configurada das áreas, distintos entre si. A raiz real não pode ficar sob o sistema do
+    // host que o bwrap monta (nem contê-lo), a home nem o estado do sandbox (OpcoesDasAreasDeTrabalho.Validar).
+    private (string Area, string[] Entradas) ConferirArea(AreaDeTrabalhoDoSandbox pedida)
+    {
+        var ocupacao = OcupacaoDe(pedida);
+        var raiz = ocupacao.Raiz;
+        var raizReal = CaminhosDoSandbox.CaminhoResolvido(raiz)
+            ?? throw new AgentProcessStartException("Raiz das áreas de trabalho ilegível; sessão recusada.");
+        var sistema = MontagemDoBubblewrap.SistemaDoHost
+            .SelectMany(caminho => new[] { caminho, CaminhosDoSandbox.CaminhoResolvido(caminho) }).OfType<string>();
+        if (AreasDeTrabalhoDasExecucoes.Sobreposto(raiz, sistema) is not null ||
+            AreasDeTrabalhoDasExecucoes.Sobreposto(raizReal, sistema) is not null)
+            throw new AgentProcessStartException("A raiz das áreas de trabalho fica sob o sistema do host visível no sandbox; sessão recusada.");
+        string Real(string caminho, string papel)
+        {
+            var real = CaminhosDoSandbox.DiretorioReal(caminho, papel);
+            if (!AreasDeTrabalhoDasExecucoes.CaminhoDeArea(raiz, real))
+                throw new AgentProcessStartException($"{papel} fora da raiz das áreas de trabalho; sessão recusada.");
+            return real;
+        }
+        var area = Real(ocupacao.Area.Caminho, "Área de trabalho");
+        var entradas = ocupacao.Area.Entradas.Select(entrada => Real(entrada, "Entrada da área de trabalho")).ToArray();
+        if (entradas.Contains(area, StringComparer.Ordinal) || entradas.Distinct(StringComparer.Ordinal).Count() != entradas.Length)
+            throw new AgentProcessStartException("Entradas da área de trabalho repetidas ou iguais à própria área; sessão recusada.");
+        return (area, entradas);
+    }
+
+    // Exclusividade depois de uma queda do Worker (#414, AD-107). As travas da área e das entradas morrem com o Worker, mas
+    // o scope de uma sessão pode sobreviver a ele: a confirmação do dono libera a área no disco, nunca o processo antigo.
+    // Por isso, depois da passada de órfãos, todo estado que continua sem dono é de um scope que não se comprovou parado
+    // (parada que falhou, scope ainda carregado, listagem do systemd indisponível ou estado não removido). Se ele monta a
+    // área pedida (como área ou como entrada) ou tem como área uma das entradas pedidas, a sessão é recusada antes de
+    // qualquer estado, até uma passada comprovar a parada. Registro ausente ou ilegível conta como conflito. Duas leituras
+    // da mesma entrada não conflitam.
+    private void ConferirSemOrfaoNaArea(string area, IReadOnlyList<string> entradas)
+    {
+        // Sondagem e leitura dos registros sob a trava da varredura: uma passada de órfãos concorrente (que segura a trava de
+        // cada sessão enquanto confere o scope) não faz um órfão parecer vivo. Sem a trava da varredura, recusa.
+        IReadOnlyList<(string Id, (string? Area, IReadOnlyList<string> Entradas)? Montagens)> semDono;
+        try { semDono = EstadoDoSandbox.MontagensSemDono(opcoes.RaizDoEstado, esperaDaVarredura); }
+        catch (Exception falha) when (falha is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentProcessStartException(
+                "Estados do sandbox ilegíveis: não há como comprovar que nenhuma sessão anterior usa a área; sessão recusada.", falha);
+        }
+        foreach (var (id, montagens) in semDono)
+        {
+            var conflito = montagens is not { } registradas ||
+                           registradas.Area is { } outra && (outra == area || entradas.Contains(outra, StringComparer.Ordinal)) ||
+                           registradas.Entradas.Contains(area, StringComparer.Ordinal);
+            if (!conflito) continue;
+            logger?.LogWarning("Escrita isolada recusada: a sessão sem dono {Unidade} pode ainda usar a área de trabalho.",
+                "dante-agent-" + id + ".scope");
+            throw new AgentProcessStartException(
+                "Uma sessão anterior do sandbox, sem dono e não comprovadamente parada, pode ainda usar a área de trabalho ou " +
+                "uma entrada; sessão recusada até a parada ser comprovada.");
+        }
     }
 
     private static void ExigirExecutavel(string caminho, string nome)

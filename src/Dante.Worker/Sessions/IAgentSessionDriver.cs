@@ -36,7 +36,12 @@ public sealed record AgentSessionStartOptions(
     string? Projeto = null,
     // Receives each refusal of the provider (a refused request, an error notification, a failed result) once, the moment it
     // arrives, before the driver queues the event or cleans anything up (#403, AD-133). Must not block nor throw.
-    Action<string>? ProviderError = null);
+    Action<string>? ProviderError = null,
+    // Write step without repository (#414, AD-107): the active occupation of the execution's work area, whose directory is
+    // the only writable one (/trabalho in the OS sandbox) and whose declared inputs are mounted read-only. General mode,
+    // above plan, no linked repositories nor tool servers; a driver that cannot enforce it, or an occupation that already
+    // ended, refuses before starting a process.
+    OcupacaoDaAreaDeTrabalho? AreaDeTrabalho = null);
 
 // Upstream session id (Claude session_id, Codex thread.id) and the OS id of the process that serves it. Model is the
 // model the CLI reports for the session when it says so at start (Codex thread/start), even without a selection.

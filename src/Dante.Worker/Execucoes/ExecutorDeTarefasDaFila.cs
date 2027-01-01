@@ -422,21 +422,55 @@ public sealed class ExecutorDeTarefasDaFila(
     {
         PedidoDaDemandaDto pedido;
         string? recusa;
+        // Escrita sem repositório (#414, AD-107): a etapa registrada como escrita roda na área de trabalho da execução, pelo
+        // preparo que confere execução, etapa, autorização do host e entradas. Sem áreas compostas no host, recusa.
+        PreparoDaAreaDto? preparo = null;
+        IAreasDeTrabalho? areas = null;
         await using (var escopo = escopos.CreateAsyncScope())
         {
-            pedido = await escopo.ServiceProvider.GetRequiredService<IExecucaoDeDemandasAppService>()
+            var servicos = escopo.ServiceProvider;
+            pedido = await servicos.GetRequiredService<IExecucaoDeDemandasAppService>()
                 .ObterPedidoAsync(alvo.IdExecucao, cancellationToken);
             recusa = pedido.Recusa;
             if (recusa is null)
             {
                 try
                 {
-                    await escopo.ServiceProvider.GetRequiredService<ICadastroDeAgentesAppService>()
+                    await servicos.GetRequiredService<ICadastroDeAgentesAppService>()
                         .ConferirVersaoNoCatalogoAsync(pedido.Versao!, cancellationToken);
                 }
                 catch (ArgumentException exception)
                 {
                     recusa = exception.Message;
+                }
+            }
+            // O modo vem da etapa reivindicada (alvo.Escrita, lida do ledger pela fila) e é conferido de novo aqui: a etapa
+            // precisa ser da execução de onde vieram o pedido e o dono, com o mesmo modo. A escrita nunca cai na leitura
+            // nem roda sem o ledger de etapas, sem a etapa ou sem as áreas compostas no host: recusa antes de qualquer sessão.
+            if (recusa is null)
+            {
+                var etapas = servicos.GetService<IEtapaDaExecucaoRepository>();
+                var etapa = etapas is null ? null : await etapas.ObterPorIdAsync(alvo.IdEtapa, cancellationToken);
+                if (alvo.Escrita && etapas is null)
+                    recusa = "o ledger de etapas está indisponível neste Worker; a escrita sem repositório foi recusada.";
+                else if (etapas is not null && etapa is null) recusa = "execução ou etapa não registrada no ledger.";
+                else if (etapa is not null && (etapa.IdExecucao != alvo.IdExecucao || etapa.Escrita != alvo.Escrita))
+                    recusa = "a etapa registrada não pertence à execução do pedido ou difere dele quanto à escrita.";
+                else if (alvo.Escrita)
+                {
+                    areas = servicos.GetService<IAreasDeTrabalho>();
+                    if (!pedido.SemRepositorio) recusa = "a escrita de demanda com repositório não roda na área de trabalho.";
+                    else if (areas is null) recusa = "áreas de trabalho indisponíveis neste Worker; a escrita sem repositório foi recusada.";
+                    else if (servicos.GetService<IExecucaoRepository>() is not { } execucoes)
+                        recusa = "o ledger de execuções está indisponível neste Worker; a escrita sem repositório foi recusada.";
+                    else
+                    {
+                        var configuracaoDaVersao = pedido.Versao!.Configuracao;
+                        preparo = await new PreparoDaEscritaNaArea(execucoes, etapas!, areas, confinamento)
+                            .PrepararAsync(new PedidoDeEscritaNaArea(alvo.IdExecucao, alvo.IdEtapa, configuracaoDaVersao.Driver,
+                                configuracaoDaVersao.PerfilPadrao, []), cancellationToken);
+                        recusa = preparo.Recusa ?? (preparo.Area is null ? "a área de trabalho não foi preparada." : null);
+                    }
                 }
             }
         }
@@ -453,59 +487,78 @@ public sealed class ExecutorDeTarefasDaFila(
         var sessoes = registroDeSessoes!();
         var versao = pedido.Versao!;
         var configuracao = versao.Configuracao;
+        // A escrita chega aqui só com a área preparada (acima, toda falta recusou).
+        var areaPronta = alvo.Escrita ? preparo?.Area ?? throw new InvalidOperationException("Área de trabalho não preparada.") : null;
         using var vaga = contas is null ? null
-            : await contas.OcuparAsync(configuracao.Driver, escrita: false, conferirCota: true, cancellationToken);
+            : await contas.OcuparAsync(configuracao.Driver, escrita: alvo.Escrita, conferirCota: true, cancellationToken);
         var limite = new LimiteDaConta(contas, configuracao.Driver);
         contas?.ExigirContaAberta(configuracao.Driver);
         await controle.IniciarAsync(cancellationToken);
         var dono = pedido.IdDoUsuarioNoCanal;
         var observador = new ObservadorDoRoteiro(sessoes, dono, limite);
-        // Só leitura em plan, sem ambiente do Worker. Sem repositório: a sessão confinada de leitura isolada, com as
-        // ferramentas que a versão concede pela ponte da sessão; sem sandbox ou com ferramenta indisponível, recusada.
-        var iniciada = await sessoes.StartAsync(new SessionStartRequest(dono, configuracao.Driver, contexto!,
-            new Dictionary<string, string>(), MontagemDaTarefa.PerfilEfetivo,
-            new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
-            RegisteredAgent: new AgenteDaSessao(pedido.Handle, versao, ConclusaoDaDemanda.AvisoDaExecucao)
-            {
-                TetoDaExecucao = MontagemDaTarefa.PerfilEfetivo,
-                LeituraIsolada = pedido.SemRepositorio
-            },
-            Observer: observador, Canal: alvo.Canal), cancellationToken);
-        if (!iniciada.Accepted || iniciada.Session is not { } sessao)
+        var naoAberta = false;
+
+        // Uma sessão reservada nova, um turno, e a sessão encerrada antes de devolver: na área, antes de a ocupação soltar.
+        async Task<ResultadoDaEtapaDto> RodarAsync(string aviso, AgenteDaSessao agente, AgentPermissionProfile perfil,
+            CancellationToken token)
         {
-            limite.Receber(iniciada.Error);
-            var motivo = MotivoDaFalhaDaDemanda(FaseDaDemanda.Abertura, iniciada.Error, configuracao.Driver);
-            await controle.ConcluirAsync(new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: motivo), CancellationToken.None);
-            await AvisarAsync(alvo, controle.EstadoFinal == EstadoDaEtapa.Cancelada ? Cancelada(alvo.Codigo, null)
-                : $"Demanda {pedido.CodigoDaDemanda} ({alvo.Codigo}) não foi executada: {motivo}", CancellationToken.None);
-            return;
-        }
-        ResultadoDaEtapaDto resultado;
-        try
-        {
-            if (await sessoes.LedgerNumberWrittenAsync(dono, sessao.Id, cancellationToken) is { } numero)
-                await controle.VincularSessaoAsync(numero, cancellationToken);
-            observador.ProximoTurno();
-            var envio = await sessoes.SubmitReservedAsync(dono, sessao.Id,
-                new AgentInput(ConclusaoDaDemanda.Prompt(pedido), []), cancellationToken);
-            if (envio.Outcome == SubmitOutcome.Rejected)
+            var iniciada = await sessoes.StartAsync(new SessionStartRequest(dono, configuracao.Driver, contexto!,
+                new Dictionary<string, string>(), perfil, new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
+                RegisteredAgent: agente, Observer: observador, Canal: alvo.Canal), token);
+            if (!iniciada.Accepted || iniciada.Session is not { } sessao)
             {
-                limite.Receber(envio.Error);
-                resultado = new(EstadoDaEtapa.Falhou,
-                    Erro: MotivoDaFalhaDaDemanda(FaseDaDemanda.Envio, envio.Error, configuracao.Driver));
+                limite.Receber(iniciada.Error);
+                naoAberta = true;
+                return new(EstadoDaEtapa.Falhou, Erro: MotivoDaFalhaDaDemanda(FaseDaDemanda.Abertura, iniciada.Error, configuracao.Driver));
             }
-            else
+            try
             {
-                var (desfecho, erro) = await observador.Turno.WaitAsync(cancellationToken);
-                resultado = desfecho == AgentTurnOutcome.Completed
+                if (await sessoes.LedgerNumberWrittenAsync(dono, sessao.Id, token) is { } numero)
+                    await controle.VincularSessaoAsync(numero, token);
+                observador.ProximoTurno();
+                // O aviso do turno é o do modo da sessão: a escrita na área nunca recebe o de somente leitura.
+                var envio = await sessoes.SubmitReservedAsync(dono, sessao.Id,
+                    new AgentInput(ConclusaoDaDemanda.Prompt(pedido, aviso), []), token);
+                if (envio.Outcome == SubmitOutcome.Rejected)
+                {
+                    limite.Receber(envio.Error);
+                    return new(EstadoDaEtapa.Falhou, Erro: MotivoDaFalhaDaDemanda(FaseDaDemanda.Envio, envio.Error, configuracao.Driver));
+                }
+                var (desfecho, erro) = await observador.Turno.WaitAsync(token);
+                return desfecho == AgentTurnOutcome.Completed
                     ? new(EstadoDaEtapa.Concluida, Demanda: ConclusaoDaDemanda.Interpretar(observador.UltimaMensagem,
                         pedido.CriteriosDeAceite.Count))
                     : new(EstadoDaEtapa.Falhou, Erro: MotivoDaFalhaDaDemanda(FaseDaDemanda.Turno, erro, configuracao.Driver));
             }
+            finally
+            {
+                await sessoes.CloseReservedAsync(dono, sessao.Id, CancellationToken.None);
+            }
         }
-        finally
+
+        ResultadoDaEtapaDto resultado;
+        if (areaPronta is null)
         {
-            await sessoes.CloseReservedAsync(dono, sessao.Id, CancellationToken.None);
+            // Só leitura em plan, sem ambiente do Worker. Sem repositório: a sessão confinada de leitura isolada, com as
+            // ferramentas que a versão concede pela ponte da sessão; sem sandbox ou com ferramenta indisponível, recusada.
+            resultado = await RodarAsync(ConclusaoDaDemanda.AvisoDaExecucao,
+                new AgenteDaSessao(pedido.Handle, versao, ConclusaoDaDemanda.AvisoDaExecucao)
+            {
+                TetoDaExecucao = MontagemDaTarefa.PerfilEfetivo,
+                LeituraIsolada = pedido.SemRepositorio
+            }, MontagemDaTarefa.PerfilEfetivo, cancellationToken);
+        }
+        else
+        {
+            // Escrita na área: a sessão nasce da ocupação atual, a vigia do limite cancela o turno, e a sessão e o processo
+            // param antes de a área ser solta. Limite ou falha encerram a etapa com o motivo; a área fica preservada.
+            resultado = await new EscritaNaAreaDeTrabalho(areas!, IntervaloDaVigiaDaArea).ExecutarAsync(areaPronta,
+                (ocupacao, token) => RodarAsync(PreparoDaEscritaNaArea.Aviso,
+                    new AgenteDaSessao(pedido.Handle, versao, PreparoDaEscritaNaArea.Aviso)
+                {
+                    TetoDaExecucao = configuracao.PerfilPadrao,
+                    AreaDeTrabalho = ocupacao
+                }, configuracao.PerfilPadrao, token), cancellationToken);
         }
         await controle.ConcluirAsync(resultado, CancellationToken.None);
         var texto = controle.EstadoFinal switch
@@ -513,10 +566,14 @@ public sealed class ExecutorDeTarefasDaFila(
             EstadoDaEtapa.Concluida => $"Demanda {pedido.CodigoDaDemanda} executada em {alvo.Codigo} pelo agente " +
                 $"{pedido.Handle} v{versao.Numero}; o resultado foi gravado com a conclusão por critério de aceite.",
             EstadoDaEtapa.Cancelada => Cancelada(alvo.Codigo, null),
+            _ when naoAberta => $"Demanda {pedido.CodigoDaDemanda} ({alvo.Codigo}) não foi executada: {resultado.Erro}",
             _ => $"Demanda {pedido.CodigoDaDemanda} ({alvo.Codigo}) falhou: {resultado.Erro}"
         };
         await AvisarAsync(alvo, texto, CancellationToken.None);
     }
+
+    // Intervalo da vigia do limite da área de trabalho (#414, AD-107).
+    internal static readonly TimeSpan IntervaloDaVigiaDaArea = TimeSpan.FromSeconds(5);
 
     internal enum FaseDaDemanda { Abertura, Envio, Turno }
 

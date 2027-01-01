@@ -26,6 +26,9 @@ internal static class OrquestracaoServiceCollectionExtensions
         services.AddScoped<ISessaoDeAgenteRepository, SessaoDeAgenteRepository>();
         services.AddScoped<IEventoDeOrquestracaoRepository, EventoDeOrquestracaoRepository>();
         services.AddScoped<IReservaDeWorktreeRepository, ReservaDeWorktreeRepository>();
+        // Áreas de trabalho da escrita sem repositório (#414, AD-107): nada é ligado no host; sem composição explícita,
+        // toda operação recusa.
+        services.AddSingleton<IAreasDeTrabalho, Dante.Infrastructure.Agentes.Sandbox.AreasDeTrabalhoIndisponiveis>();
         // Roteiro de grupo (#308): snapshot, participantes congelados e gate humano.
         services.AddScoped<IRoteiroDaExecucaoRepository, RoteiroDaExecucaoRepository>();
         // Continuidade por cota do Roteiro (#344): estado por execução e checkpoints imutáveis.

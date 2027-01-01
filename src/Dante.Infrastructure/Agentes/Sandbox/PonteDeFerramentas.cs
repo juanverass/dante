@@ -74,6 +74,10 @@ public sealed partial class PonteDeFerramentas : IAsyncDisposable
         this.logger = logger;
     }
 
+    // Canais que esta ponte atende, na ordem dos sockets: a cópia fixada pelo lançamento, de onde sai o segundo sandbox de
+    // cada servidor na conexão. Para evidência.
+    internal IReadOnlyList<CanalDeFerramentaDoSandbox> Canais { get; private set; } = [];
+
     // Conexões aceitas desde o início (no máximo uma por canal).
     public int Conexoes => Volatile.Read(ref conexoes);
 
@@ -107,7 +111,7 @@ public sealed partial class PonteDeFerramentas : IAsyncDisposable
     internal static PonteDeFerramentas Iniciar(string diretorio, IReadOnlyList<CanalDeFerramentaDoSandbox> canais,
         Func<ServidorDeFerramentaDoSandbox, ProcessStartInfo> inicioDoServidor, ILogger? logger = null)
     {
-        var ponte = new PonteDeFerramentas(inicioDoServidor, logger);
+        var ponte = new PonteDeFerramentas(inicioDoServidor, logger) { Canais = canais };
         try
         {
             for (var indice = 0; indice < canais.Count; indice++)
