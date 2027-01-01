@@ -33,6 +33,10 @@ public interface IAprovacaoDeAcaoRepository : IRepository<AprovacaoDeAcao>
     // Em execução (para a recuperação depois de um reinício: nenhuma delas tem mais quem a execute).
     Task<IReadOnlyList<AprovacaoDeAcao>> ListarEmExecucaoAsync(int limite, CancellationToken cancellationToken = default);
 
+    // A linha atual do ledger, sem rastrear (#429, AD-127): a conferência antes da rede vê o encerramento gravado por outro escopo, mesmo
+    // quando este já rastreia o pedido em execução.
+    Task<AprovacaoDeAcao?> ObterEstadoGravadoAsync(Guid id, CancellationToken cancellationToken = default);
+
     // O pedido vigente do mesmo payload (o índice único só admite um): um pedido repetido devolve o existente.
     Task<AprovacaoDeAcao?> ObterVigentePorHashAsync(string hash, CancellationToken cancellationToken = default);
 }

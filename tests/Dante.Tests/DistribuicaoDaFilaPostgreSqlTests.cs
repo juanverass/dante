@@ -423,9 +423,11 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
         await using var banco = await FilaAsync();
         await using var provider = Provider(banco.ConnectionString);
         var contas = Contas(TimeProvider.System, claude: 1, codex: 2, reservaCodex: 1);
-        var autorizacao = await AutorizarAsync(provider);
+        // O processador roda no relógio do sistema: a autorização precisa estar vigente agora, não no Inicio fixo dos outros cenários.
+        var agora = DateTimeOffset.UtcNow;
+        var autorizacao = await AutorizarAsync(provider, agora: agora);
         var continuo = await TrabalhoAsync(provider, AgentKind.Claude, "@app", 0, autorizacao, issue: 7,
-            criadoEm: DateTimeOffset.UtcNow.AddMinutes(-1));
+            criadoEm: agora.AddMinutes(-1));
         using var outra = await contas.OcuparAsync(AgentKind.Codex, false, false, default);
         var recusa = new TaskCompletionSource<(int Claude, int Codex)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var executor = new ExecutorDeTeste(async (_, _, token) =>
@@ -701,11 +703,12 @@ public sealed class DistribuicaoDaFilaPostgreSqlTests
         return versao;
     }
 
-    private static async Task<Guid> AutorizarAsync(IServiceProvider provider, int paralelismo = 2)
+    // Confirmada três horas antes do relógio do teste (ou do instante dado): vale sete dias a partir daí.
+    private static async Task<Guid> AutorizarAsync(IServiceProvider provider, int paralelismo = 2, DateTimeOffset? agora = null)
     {
         await using var escopo = provider.CreateAsyncScope();
         var s = escopo.ServiceProvider;
-        var quando = Inicio.AddHours(-3);
+        var quando = (agora ?? Inicio).AddHours(-3);
         var nova = AutorizacaoPreviaDominioTests.Nova(canal: AprovacaoDeAcaoDominioTests.Canal, dono: AprovacaoDeAcaoDominioTests.Dono,
             quando: quando, paralelismo: paralelismo);
         await s.GetRequiredService<IAutorizacaoPreviaRepository>().AdicionarAsync(nova);
