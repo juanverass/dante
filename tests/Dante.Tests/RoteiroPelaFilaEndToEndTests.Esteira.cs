@@ -267,14 +267,22 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
 
         public async Task AteAsync(Func<Task<bool>> condicao)
         {
+            // Cada volta rearma o trabalho devolvido, que é reivindicado na hora. Entre as voltas, a condição é observada por uma janela
+            // crescente, sem rearmar: com a máquina lenta, um estado de passagem (devolvido à fila, com o motivo) ainda é visto.
             var limite = DateTime.UtcNow.AddSeconds(40);
+            var janela = TimeSpan.FromMilliseconds(50);
             while (!await condicao())
             {
                 if (DateTime.UtcNow > limite)
                     throw new TimeoutException("Esteira não chegou lá: " + string.Join(" | ", Servico.Selecoes.Select(s => s.Motivo)) + " | " +
                         await TextoAsync("SELECT coalesce(string_agg(issue || ':' || estado || ':' || coalesce(motivo, '-'), '; '), '-') FROM orquestracao.issues_da_esteira"));
                 await VoltaAsync();
-                await Task.Delay(50);
+                for (var ate = DateTime.UtcNow + janela; DateTime.UtcNow < ate;)
+                {
+                    await Task.Delay(50);
+                    if (await condicao()) return;
+                }
+                if (janela < TimeSpan.FromSeconds(3)) janela *= 1.5;
             }
         }
 
