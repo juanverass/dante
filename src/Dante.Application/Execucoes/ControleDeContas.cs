@@ -64,7 +64,7 @@ public sealed partial class ControleDeContas(
     internal static readonly TimeSpan EsperaAposFalhaDaRenovacao = TimeSpan.FromMinutes(15);
     // Credencial que a renovação não resolve (#512, AD-169): a referência é relida neste intervalo, e a conta volta sozinha quando o
     // arquivo é corrigido.
-    internal static readonly TimeSpan ReleituraDaReferencia = TimeSpan.FromMinutes(1);
+    public static readonly TimeSpan ReleituraDaReferencia = TimeSpan.FromMinutes(1);
 
     // Início do motivo de toda espera por credencial: é o que a fila grava no trabalho e o que a esteira mostra (AD-141).
     public const string AguardandoRenovacao = "Aguardando renovação de credencial";

@@ -134,4 +134,34 @@ public sealed partial class RoteiroPelaFilaEndToEndTests
             $"ultimo_erro LIKE '{ControleDeContas.AguardandoRenovacao}%na sessão S%' AND ultimo_erro NOT LIKE '%em abertura%'", 1);
         Assert.Equal(0L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.execucoes WHERE estado = {(int)EstadoDaExecucao.Falhou}"));
     }
+
+    // #513 (AD-170): o preparo da credencial por descritor falha na abertura da escrita. O passo espera a conta com o motivo seguro do
+    // preparo, sem falhar nem gastar tentativa, sem registrar recusa na conta; a próxima abertura refaz o preparo do zero.
+    [PostgreSqlFact]
+    public async Task FalhaNoPreparoDaCredencialDaEscritaEsperaSemFalharERefazNaProxima()
+    {
+        await using var banco = await FilaAsync();
+        var cotas = new CotasFalsas();
+        await using var a = await AmbienteParaleloAsync(banco, cotas, claude: 1, codex: 1);
+        await a.GrupoComClaudeAsync(ativar: true);
+        a.Drivers.Configure = d => d.StartFailure = new Dante.Application.Agentes.PreparoDaCredencialDoSandboxException(
+            "referência do token de longa duração recusada: arquivo ausente");
+        var codigo = Regex.Match(await a.Send("/grupo eng @first tarefa", 10), @"E\d+").Value;
+
+        var aviso = await a.MensagemAsync(m => m.Contains(codigo) && m.Contains(ControleDeContas.AguardandoRenovacao));
+        Assert.Contains("arquivo ausente", aviso);
+        Assert.Contains("Nada falhou", aviso);
+        await EsperarAsync(banco, "SELECT count(*) FROM orquestracao.trabalhos_da_fila WHERE " +
+            $"estado = {(int)EstadoDoTrabalho.Pendente} AND tentativas = 0 AND " +
+            $"ultimo_erro LIKE '{ControleDeContas.AguardandoRenovacao}%arquivo ausente%'", 1);
+        Assert.Equal(0L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.execucoes WHERE estado = {(int)EstadoDaExecucao.Falhou}"));
+        Assert.Equal(1L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.etapas_da_execucao WHERE estado = {(int)EstadoDaEtapa.Pronta}"));
+        Assert.DoesNotContain(a.Drivers.Created, d => d.Calls.Any(c => c.StartsWith("turn:", StringComparison.Ordinal)));
+
+        // Corrigido o preparo, a próxima abertura do mesmo passo segue normalmente.
+        a.Drivers.Configure = null;
+        await ReconsultarAsync(a, banco);
+        await a.DriverAsync(c => c.StartsWith("turn:Tarefa do grupo eng"));
+        Assert.Equal(0L, await Escalar(banco, $"SELECT count(*) FROM orquestracao.execucoes WHERE estado = {(int)EstadoDaExecucao.Falhou}"));
+    }
 }

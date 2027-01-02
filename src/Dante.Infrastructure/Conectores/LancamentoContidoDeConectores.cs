@@ -18,7 +18,8 @@ namespace Dante.Infrastructure.Conectores;
 //   lá dentro. Sem bubblewrap, recusa: não existe lançamento sem o sandbox.
 // Recusas antes de executar qualquer coisa são FalhaNoConectorException com motivo do D.A.N.T.E. (sem caminho do arquivo).
 internal sealed class LancamentoContidoDeConectores(string diretorioDoCatalogo, string homeDoHost,
-    string bubblewrap = LancamentoContidoDeConectores.BubblewrapPadrao, bool? contencaoEstrita = null)
+    string bubblewrap = LancamentoContidoDeConectores.BubblewrapPadrao, bool? contencaoEstrita = null,
+    IReadOnlyList<string>? referenciasProtegidas = null)
 {
     internal const string BubblewrapPadrao = "/usr/bin/bwrap";
 
@@ -49,6 +50,10 @@ internal sealed class LancamentoContidoDeConectores(string diretorioDoCatalogo, 
         if (!File.Exists(bubblewrap))
             throw new FalhaNoConectorException("O conector stdio exige o sandbox de SO (bubblewrap), ausente no host; nada foi executado.");
         var noSandbox = NoSandbox(inicio, Argumentos(inicio, conector, diretorioDoCatalogo, homeDoHost), bubblewrap);
+        // Nenhum diretório de leitura do conector alcança a referência do token de longa duração (#513, AD-170).
+        if (OperatingSystem.IsLinux() &&
+            AlcanceDaReferencia.Conferir(referenciasProtegidas ?? [], noSandbox.ArgumentList.ToArray()) is not null)
+            throw new FalhaNoConectorException("O conector stdio montaria a referência do token de longa duração; nada foi executado.");
         return ContencaoSystemd.IniciarAsync(noSandbox, cancellationToken, propriedades: Propriedades(conector.Limites));
     }
 

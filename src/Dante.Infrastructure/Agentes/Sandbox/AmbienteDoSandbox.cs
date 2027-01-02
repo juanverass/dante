@@ -15,6 +15,9 @@ internal static class AmbienteDoSandbox
     // Leitura isolada (#401, AD-105): sockets da ponte de ferramentas desta sessão e o diretório vazio próprio do agente.
     internal const string DiretorioDasFerramentas = "/run/dante-mcp";
     internal const string DiretorioIsolado = "/trabalho";
+    // Diretório de configuração do Claude (CLAUDE_CONFIG_DIR do perfil). Na escrita com o token de longa duração (#513, AD-170), é um
+    // tmpfs privado do namespace do sandbox, com a credencial copiada do descritor pelo bwrap: nada dele chega ao estado da sessão.
+    internal const string DiretorioDaCredencialDoClaude = Home + "/.claude";
     internal const int PortaDaPonte = 3128;
 
     // Variáveis que só o D.A.N.T.E. define: o perfil e o repositório não as sobrescrevem.

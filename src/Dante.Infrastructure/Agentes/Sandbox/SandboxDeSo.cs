@@ -22,6 +22,11 @@ public sealed class SandboxDeSo : ICredencialDoAgente
     private readonly Func<CancellationToken, Task<IReadOnlyCollection<string>>> scopesCarregados;
     private readonly Func<string, CancellationToken, Task> pararScope;
     private readonly RenovacaoDoLoginDoClaude renovacao;
+    private readonly IniciarContido iniciarContido;
+
+    // A contenção da AD-63 que recebe o bwrap montado; substituível só nos testes, para conferir o que sai do lançador sem systemd.
+    internal delegate Task<ProcessoContido> IniciarContido(ProcessStartInfo inicio, string identificador, IReadOnlyList<string> propriedades,
+        EntregaPorDescritor? entrega, CancellationToken cancellationToken);
 
     public SandboxDeSo(OpcoesSandboxDeSo opcoes, IAgentExecutableResolver resolvedor, TimeProvider? relogio = null,
         ILogger<SandboxDeSo>? logger = null)
@@ -31,7 +36,8 @@ public sealed class SandboxDeSo : ICredencialDoAgente
 
     internal SandboxDeSo(OpcoesSandboxDeSo opcoes, IAgentExecutableResolver resolvedor, TimeProvider? relogio, ILogger? logger,
         Func<CancellationToken, Task<IReadOnlyCollection<string>>>? scopesCarregados,
-        Func<string, CancellationToken, Task>? pararScope = null, RenovacaoDoLoginDoClaude? renovacao = null)
+        Func<string, CancellationToken, Task>? pararScope = null, RenovacaoDoLoginDoClaude? renovacao = null,
+        IniciarContido? iniciarContido = null)
     {
         ArgumentNullException.ThrowIfNull(opcoes);
         ArgumentNullException.ThrowIfNull(resolvedor);
@@ -44,6 +50,8 @@ public sealed class SandboxDeSo : ICredencialDoAgente
             (await new UnidadesDeContencaoSystemd().ListarAsync(token)).ToHashSet(StringComparer.Ordinal));
         this.pararScope = pararScope ?? ((unidade, token) => new UnidadesDeContencaoSystemd().PararAsync(unidade, token));
         this.renovacao = renovacao ?? new RenovacaoDoLoginDoClaude();
+        this.iniciarContido = iniciarContido ?? ((inicio, identificador, propriedades, entrega, token) =>
+            ContencaoSystemd.IniciarAsync(inicio, token, identificador: identificador, propriedades: propriedades, entrega: entrega));
     }
 
     // Há perfil configurado para o provider. Não garante que o host tenha bwrap e systemd: isso é conferido a cada
@@ -62,7 +70,7 @@ public sealed class SandboxDeSo : ICredencialDoAgente
     // Credencial do host conferida antes de um passo (#369, AD-96), pela mesma regra do lançamento, que confere de novo.
     // Com a referência do token de longa duração configurada (#512, AD-169), ela é conferida antes: recusada ou vencendo antes da
     // sessão, a conta espera e relê, sem renovar o login. Válida, vale a conferência de sempre do access token (o token de longa
-    // duração ainda não vai ao sandbox).
+    // duração vai só à sessão de escrita, por descritor (#513, AD-170); a revisão e a leitura do Claude continuam com o access token).
     public CredencialInsuficiente? Conferir(AgentKind agente)
     {
         if (!opcoes.Provedores.TryGetValue(agente, out var perfil) ||
@@ -230,7 +238,10 @@ public sealed class SandboxDeSo : ICredencialDoAgente
             PonteDeFerramentas.ScriptDoLancador(opcoes.Python);
             // O processo que interpreta o MCP de cada servidor roda num segundo sandbox: tudo conferido antes do estado.
             foreach (var canal in ferramentas)
+            {
                 MontagemDoServidorDeFerramenta.Conferir(canal.Servidor, opcoes.HomeDoHost, opcoes.RaizDoEstado);
+                ConferirAlcance(perfil, MontagemDoServidorDeFerramenta.Argumentos(canal.Servidor));
+            }
         }
 
         var executavel = resolvedor.Resolve(request.Agent)
@@ -285,6 +296,12 @@ public sealed class SandboxDeSo : ICredencialDoAgente
             postgreSql = pedido.PostgreSqlDeTeste is { } pg ? CaminhosDoSandbox.DiretorioReal(pg.DiretorioDoSocket, "Socket do PostgreSQL de teste") : null;
         }
 
+        // Token de longa duração só na escrita (#513, AD-170): preparado do zero a cada sessão, antes de qualquer estado, e entregue
+        // por descritor ao bwrap, que o copia num tmpfs deste namespace. Nenhuma cópia no estado, no host nem em montagem
+        // compartilhada, e nenhum outro perfil (leitura, revisão, leitura isolada, Codex) recebe o descritor. Falha vira
+        // PreparoDaCredencialDoSandboxException, sem abrir sessão e sem cair no access token do host.
+        using var entrega = pedido.Modo == ModoDoSandbox.Escrita && perfil.ReferenciaDoTokenDeLongaDuracao is { } referencia
+            ? PrepararEntrega(perfil, referencia) : null;
         await LimparOrfaosAsync(cancellationToken);
         var estado = EstadoDoSandbox.Criar(opcoes.RaizDoEstado, geteuid(), getegid());
         ProxyDeEgress? proxy = null;
@@ -292,7 +309,7 @@ public sealed class SandboxDeSo : ICredencialDoAgente
         var transferido = false;
         try
         {
-            var vencimento = CredencialMinima.Gravar(perfil, estado.Home, relogio.GetUtcNow());
+            var vencimento = entrega is not null ? entrega.VenceEm : CredencialMinima.Gravar(perfil, estado.Home, relogio.GetUtcNow());
             if (comRede)
             {
                 proxy = ProxyDeEgress.Iniciar(estado.Socket, perfil.Egress, logger);
@@ -303,12 +320,17 @@ public sealed class SandboxDeSo : ICredencialDoAgente
             {
                 EstadoDoSandbox.Escrever(Path.Combine(estado.Caminho, "ponte", "mcp.sh"), PonteDeFerramentas.ScriptDoLancador(opcoes.Python));
                 var bubblewrap = opcoes.Bubblewrap;
-                ponte = PonteDeFerramentas.Iniciar(estado.Ferramentas, ferramentas,
-                    servidor => MontagemDoServidorDeFerramenta.Inicio(bubblewrap, servidor), logger);
+                // Cada processo servidor nasce numa conexão, depois da abertura: a referência é conferida de novo a cada um.
+                ponte = PonteDeFerramentas.Iniciar(estado.Ferramentas, ferramentas, servidor =>
+                {
+                    var inicioDoServidor = MontagemDoServidorDeFerramenta.Inicio(bubblewrap, servidor);
+                    ConferirAlcance(perfil, inicioDoServidor.ArgumentList);
+                    return inicioDoServidor;
+                }, logger);
                 FerramentasDaUltimaSessao = ponte;
             }
             var plano = new PlanoDoSandbox(real, perfil.NomeDoExecutavel, pedido.Modo, trabalho, adicionais, gits, estado.Caminho,
-                comRede, nuget, postgreSql, ponte is not null, montagensDoProjeto);
+                comRede, nuget, postgreSql, ponte is not null, montagensDoProjeto, entrega is not null);
             var inicio = new ProcessStartInfo(opcoes.Bubblewrap)
             {
                 UseShellExecute = false, WorkingDirectory = isolada ? estado.Trabalho : trabalho, CreateNoWindow = true,
@@ -324,14 +346,16 @@ public sealed class SandboxDeSo : ICredencialDoAgente
                     $"Password={teste.Senha};Database={teste.Banco}";
             foreach (var (nome, valor) in ambiente) inicio.Environment[nome] = valor;
             foreach (var argumento in MontagemDoBubblewrap.Argumentos(plano, request.Arguments)) inicio.ArgumentList.Add(argumento);
+            // Sobre as montagens efetivas deste lançamento, imediatamente antes dele (#513, AD-170): nenhuma alcança a referência.
+            ConferirAlcance(perfil, inicio.ArgumentList);
 
             logger?.LogInformation(
                 "Sandbox de SO {Unidade}: provider {Provider}, modo {Modo}, {Raizes} raiz(es), {Montagens} montagem(ns) de projeto, rede {Rede}, ferramentas {Ferramentas}, credencial vence {Vencimento:u}",
                 estado.Unidade, request.Agent, pedido.Modo, raizes.Length, montagensDoProjeto.Count,
                 comRede ? string.Join(",", perfil.Egress) : "nenhuma",
                 ferramentas.Count == 0 ? "nenhuma" : string.Join(",", ferramentas.Select(canal => canal.Nome)), vencimento);
-            var contido = await ContencaoSystemd.IniciarAsync(inicio, cancellationToken, identificador: estado.Id,
-                propriedades: perfil.Limites.PropriedadesDoScope());
+            var contido = await iniciarContido(inicio, estado.Id, perfil.Limites.PropriedadesDoScope(), entrega?.Descritor,
+                cancellationToken);
             var resultado = contido with { Contencao = new ContencaoDoSandbox(contido.Contencao, estado, proxy, ponte) };
             transferido = true;
             return resultado;
@@ -347,10 +371,58 @@ public sealed class SandboxDeSo : ICredencialDoAgente
                 throw new AgentProcessStartException("Sandbox recusado e estado da sessão não removido; fica para a limpeza de órfãos.",
                     new AggregateException(falha, erroDeLimpeza));
             }
-            if (falha is OperationCanceledException or AgentProcessStartException) throw;
+            if (falha is OperationCanceledException or AgentProcessStartException or PreparoDaCredencialDoSandboxException) throw;
+            // O bootstrap não abriu o descritor da credencial (#513, AD-170): o scope já foi confirmado vazio e o estado removido; a
+            // conta espera e a próxima tentativa prepara tudo de novo. Só esta saída do bootstrap vira espera.
+            if (falha is EntregaPorDescritorNaoAbertaException)
+                throw new PreparoDaCredencialDoSandboxException("o descritor da credencial não chegou ao bootstrap da sessão");
             if (falha is CredencialDoSandboxInsuficienteException) throw new AgentProcessStartException(falha.Message, falha);
             throw new AgentProcessStartException("Não foi possível montar o sandbox de SO; sessão recusada.", falha);
         }
+    }
+
+    // Referências do token de longa duração de todos os perfis (#513, AD-170): nenhuma sessão, de nenhum provider, as alcança.
+    private IEnumerable<string> Referencias => opcoes.Provedores.Values.Select(p => p.ReferenciaDoTokenDeLongaDuracao).OfType<string>();
+
+    // Referência alcançável pelas montagens: na sessão do perfil que a usa, vira espera da conta com o motivo (a configuração do host
+    // é corrigida e a releitura volta sozinha); em outro perfil, recusa a sessão. Nos dois casos nada é lançado.
+    private void ConferirAlcance(PerfilDeSandboxDoProvedor perfil, IEnumerable<string> argumentos)
+    {
+        if (AlcanceDaReferencia.Conferir(Referencias, argumentos.ToArray()) is not { } motivo) return;
+        if (perfil.ReferenciaDoTokenDeLongaDuracao is not null) throw new PreparoDaCredencialDoSandboxException(motivo);
+        throw new AgentProcessStartException(motivo + "; sessão recusada.");
+    }
+
+    // Lê a referência de novo (a admissão a conferiu, mas ela pode ter mudado), confere a validade para o prazo da sessão e põe a
+    // credencial mínima num pipe deste lançamento. Só o motivo seguro sai daqui; o texto do token fica no pipe e nesta pilha.
+    private CredencialPorDescritor PrepararEntrega(PerfilDeSandboxDoProvedor perfil, string referencia)
+    {
+        if (ReferenciaDoTokenDeLongaDuracao.Ler(referencia, out var token) is { } motivo)
+            throw new PreparoDaCredencialDoSandboxException($"referência do token de longa duração recusada: {motivo}");
+        var minima = perfil.Limites.PrazoMaximo + perfil.MargemDaCredencial;
+        if (token!.VenceEm - relogio.GetUtcNow() < minima)
+            throw new PreparoDaCredencialDoSandboxException(
+                $"o token de longa duração vence em {token.VenceEm:u}, antes dos {minima.TotalMinutes:F0} min que a sessão exige");
+        var conteudo = CredencialMinima.DoTokenDeLongaDuracao(token);
+        try
+        {
+            return new CredencialPorDescritor(EntregaPorDescritor.Criar(conteudo), token.VenceEm);
+        }
+        catch (AgentProcessStartException exception)
+        {
+            throw new PreparoDaCredencialDoSandboxException(exception.Message);
+        }
+        finally
+        {
+            Array.Clear(conteudo);
+        }
+    }
+
+    private sealed class CredencialPorDescritor(EntregaPorDescritor descritor, DateTimeOffset venceEm) : IDisposable
+    {
+        internal EntregaPorDescritor Descritor { get; } = descritor;
+        internal DateTimeOffset VenceEm { get; } = venceEm;
+        public void Dispose() => Descritor.Dispose();
     }
 
     // Reconciliação depois de uma queda do Worker (#343). Sem --die-with-parent (AD-78), o scope de uma sessão pode

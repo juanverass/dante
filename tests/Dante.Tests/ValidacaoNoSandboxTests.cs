@@ -158,6 +158,43 @@ public sealed class ValidacaoNoSandboxTests : IDisposable
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(pasta, "e")));
     }
 
+    // #513 (AD-170): antes de cada etapa, nenhuma montagem da validação (a worktree do preparo, as bases, o Git) alcança a referência
+    // do token de longa duração, nem por um link físico dela numa base. Alcançável, a validação fica indisponível com o motivo e
+    // nenhuma etapa roda; o estado da validação sai.
+    [LinuxTheory]
+    [InlineData("worktree")]
+    [InlineData("base")]
+    [InlineData("link-fisico-na-base")]
+    public async Task ReferenciaDoTokenAlcancavelPelasMontagensDeixaAValidacaoIndisponivel(string caso)
+    {
+        var (_, worktree) = await PrepararAsync(null);
+        var baseDoProjeto = Directory.CreateDirectory(Path.Combine(pasta, "base-do-projeto")).FullName;
+        var referencia = Path.Combine(caso == "worktree" ? worktree.Caminho : caso == "base" ? baseDoProjeto : pasta, "ref-513.json");
+        File.WriteAllText(referencia, "{\"token\":\"" + CredencialPorDescritorTests.Segredo + "\"}");
+        File.SetUnixFileMode(referencia, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        if (caso == "link-fisico-na-base") Assert.Equal(0, link(referencia, Path.Combine(baseDoProjeto, "pacote.json")));
+        var marcador = Path.Combine(pasta, "etapa-rodou");
+        File.WriteAllText(Path.Combine(pasta, "dante.validacao.json"), new JsonObject
+        {
+            ["versao"] = 1, ["prazoMinutos"] = 1, ["memoriaMiB"] = 512, ["tarefas"] = 64,
+            ["montagens"] = new JsonArray(new JsonObject { ["origem"] = baseDoProjeto, ["destino"] = "/base/projeto" }),
+            ["etapas"] = new JsonArray(new JsonObject { ["nome"] = "testar", ["comando"] = new JsonArray("/usr/bin/touch", marcador) })
+        }.ToJsonString());
+        var validacao = new ValidacaoNoSandbox(new ArquivosDaEsteira(pasta, new RepositoryRegistry(Path.Combine(pasta, "repositories.json"))),
+            gerenciador, Path.Combine(pasta, "e"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            referenciasProtegidas: [referencia]);
+
+        var resultado = await validacao.ValidarAsync(worktree, await HashAsync(worktree));
+        Assert.Equal(SituacaoDaValidacao.Indisponivel, resultado.Situacao);
+        Assert.Contains(caso == "link-fisico-na-base" ? "tem outro nome (link físico)" : "é alcançável pela montagem", resultado.Motivo);
+        Assert.DoesNotContain(CredencialPorDescritorTests.Segredo, resultado.Motivo);
+        Assert.False(File.Exists(marcador));
+        Assert.False(Directory.Exists(Path.Combine(pasta, "e")) && Directory.EnumerateDirectories(Path.Combine(pasta, "e")).Any());
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern int link(string existente, string novo);
+
     // Evidência viva: compila e testa um projeto real. DANTE_TEST_VALIDACAO_POLITICAS aponta o diretório que
     // deploy/esteira/preparar-base.sh preencheu para @dante, e DANTE_TEST_VALIDACAO_REPO, o repositório.
     [SandboxDeSoFact]

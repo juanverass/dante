@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -253,6 +254,52 @@ public sealed class ConectoresMcpTests : IDisposable
         Assert.Equal(SituacaoDoConector.Indisponivel, estado.Situacao);
         Assert.Contains("contenção", estado.Motivo);
     }
+
+    // #513 (AD-170): o conector stdio nunca monta a referência do token de longa duração. A conferência roda sobre os argumentos
+    // efetivos do bwrap e recusa antes de executar, qualquer que seja a rota: a referência como o próprio arquivo montado (o
+    // executável), um diretório de leitura que a contém e um diretório de leitura com um link físico dela. O catálogo e o
+    // temporário ficam fora dessas rotas, para que a recusa venha da referência e não de outra regra do lançamento.
+    [LinuxFact]
+    public async Task ConectorQueMontariaAReferenciaDoTokenNaoExecuta()
+    {
+        var raiz = Directory.CreateTempSubdirectory("dante-conectores-513-");
+        try
+        {
+            var catalogo = Directory.CreateDirectory(Path.Combine(raiz.FullName, "catalogo")).FullName;
+            var temporario = Directory.CreateDirectory(Path.Combine(raiz.FullName, "tmp")).FullName;
+            var comReferencia = Directory.CreateDirectory(Path.Combine(raiz.FullName, "leitura-com-referencia")).FullName;
+            var comLink = Directory.CreateDirectory(Path.Combine(raiz.FullName, "leitura-com-link")).FullName;
+            var referencia = Path.Combine(comReferencia, "token");
+            File.WriteAllText(referencia, "segredo-sintetico-513");
+            File.SetUnixFileMode(referencia, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var servidor = Path.Combine(raiz.FullName, "servidor");
+            File.WriteAllText(servidor, "");
+
+            var lancamento = new LancamentoContidoDeConectores(catalogo, HomeDoHost, bubblewrap: "/usr/bin/env",
+                contencaoEstrita: true, referenciasProtegidas: [referencia]);
+            async Task Recusa(DefinicaoDeConector definicao)
+            {
+                var inicio = new ProcessStartInfo(definicao.Executavel!) { WorkingDirectory = temporario };
+                var falha = await Assert.ThrowsAsync<FalhaNoConectorException>(
+                    () => lancamento.IniciarAsync(inicio, definicao, CancellationToken.None));
+                Assert.Contains("referência do token de longa duração", falha.Message);
+                Assert.Contains("nada foi executado", falha.Message);
+                Assert.DoesNotContain("segredo-sintetico-513", falha.Message);
+            }
+
+            await Recusa(Definicao(referencia, null));
+            await Recusa(Definicao(servidor, comReferencia));
+            Assert.Equal(0, CriarLinkFisico(referencia, Path.Combine(comLink, "copia")));
+            await Recusa(Definicao(servidor, comLink));
+        }
+        finally
+        {
+            raiz.Delete(recursive: true);
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    private static extern int CriarLinkFisico(string existente, string novo);
 
     // Com a contenção, mas sem o sandbox de SO (bubblewrap ausente), também não existe lançamento: o processo do conector
     // teria a visão de arquivos do Worker. Nada é executado, e o motivo diz o que falta.

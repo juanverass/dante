@@ -76,7 +76,8 @@ internal static class IntegracaoDeCodigoServiceCollectionExtensions
                     : int.TryParse(simultaneas, out var vagas) && vagas is >= 1 and <= 16 ? vagas
                     : throw new ArgumentException("Orquestracao:Validacao:Simultaneas vai de 1 a 16."),
                 provider.GetService<Microsoft.Extensions.Logging.ILogger<Dante.Infrastructure.Validacao.ValidacaoNoSandbox>>(),
-                espaco: provider.GetRequiredService<Dante.Application.Execucoes.IEspacoDoHost>());
+                espaco: provider.GetRequiredService<Dante.Application.Execucoes.IEspacoDoHost>(),
+                referenciasProtegidas: Dante.Infrastructure.Agentes.Sandbox.OpcoesSandboxDeSo.ReferenciasConfiguradas(configuration));
         });
     }
 }

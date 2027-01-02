@@ -75,6 +75,18 @@ internal static class CredencialMinima
         return (new JsonObject { ["claudeAiOauth"] = minima }.ToJsonString(), vencimento);
     }
 
+    // Credencial mínima do token de longa duração (#513, AD-170), no formato do arquivo de login da CLI: só o token, o vencimento da
+    // referência e o escopo de inferência, sem refresh token. Nunca é gravada em disco: vai ao pipe da entrega por descritor.
+    internal static byte[] DoTokenDeLongaDuracao(TokenDeLongaDuracao token) =>
+        System.Text.Encoding.UTF8.GetBytes(new JsonObject
+        {
+            ["claudeAiOauth"] = new JsonObject
+            {
+                ["accessToken"] = token.Token, ["expiresAt"] = token.VenceEm.ToUnixTimeMilliseconds(),
+                ["scopes"] = new JsonArray("user:inference")
+            }
+        }.ToJsonString());
+
     // Arquivo novo (nunca sobrescreve nem segue link existente), 0600.
     private static void EscreverNovo(string caminho, string conteudo)
     {

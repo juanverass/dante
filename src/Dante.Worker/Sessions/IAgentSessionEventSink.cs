@@ -18,4 +18,8 @@ public interface IAgentProviderErrorSink
 
     // A failure seen by the registry, which may repeat a refusal the driver already reported.
     void ProviderError(string message);
+
+    // The write session's credential could not be prepared at start (#513, AD-170): not a refusal of the provider. Only the
+    // registry calls it, from the typed exception of the start, never from a text of the agent or the provider.
+    void CredentialPreparationFailed(string reason) { }
 }
