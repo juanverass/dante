@@ -9,6 +9,9 @@ namespace Dante.Infrastructure.Modulos.Execucoes;
 public sealed class AprovacaoDeAcaoRepository(OrquestracaoDbContext context)
     : Repository<AprovacaoDeAcao>(context), IAprovacaoDeAcaoRepository
 {
+    public Task<AprovacaoDeAcao?> ObterEstadoGravadoAsync(Guid id, CancellationToken cancellationToken = default) =>
+        DbSet.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+
     public async Task<IReadOnlyList<AprovacaoDeAcao>> ListarDaExecucaoAsync(Guid idExecucao,
         CancellationToken cancellationToken = default) =>
         await DbSet.Where(x => x.IdExecucao == idExecucao).OrderBy(x => x.CriadaEm).ToListAsync(cancellationToken);
