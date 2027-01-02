@@ -86,7 +86,8 @@ internal sealed class LeituraConfinadaDaWorktree : IDisposable
     // executável pelo dono, senão 100644, e o conteúdo. Nulo (o caminho não existe na worktree, como para o Git) se estiver
     // ausente, for um diretório ou ficar atrás de um link num componente intermediário. Qualquer outra coisa, ou o arquivo
     // trocado entre a classificação e a leitura, recusa (WorktreeInvalidaException): nenhum byte de fora é lido.
-    public (string Modo, byte[] Bytes)? Ler(string relativo)
+    // limite: lê no máximo um byte além dele (os artefatos da #425 conferem o tamanho sem carregar o resto).
+    public (string Modo, byte[] Bytes)? Ler(string relativo, long limite = long.MaxValue)
     {
         if (relativo.Length == 0 || relativo.StartsWith('/') || relativo.Split('/').Any(p => p is "" or "." or ".."))
             throw new WorktreeInvalidaException("Caminho fora da forma na worktree.");
@@ -105,7 +106,7 @@ internal sealed class LeituraConfinadaDaWorktree : IDisposable
                     return ("120000", DestinoDoLink(referencia, relativo));
                 case Regular:
                     intervencao?.Invoke("ler", relativo);
-                    return ((modo & 0x40) != 0 ? "100755" : "100644", Conteudo(relativo, inode, dispositivo));
+                    return ((modo & 0x40) != 0 ? "100755" : "100644", Conteudo(relativo, inode, dispositivo, limite));
                 default:
                     throw new WorktreeInvalidaException($"{relativo} não é arquivo comum nem link; nada foi lido.");
             }
@@ -116,7 +117,7 @@ internal sealed class LeituraConfinadaDaWorktree : IDisposable
         }
     }
 
-    private byte[] Conteudo(string relativo, ulong inode, ulong dispositivo)
+    private byte[] Conteudo(string relativo, ulong inode, ulong dispositivo, long limite)
     {
         // Final trocado por link: ELOOP. Diretório trocado: ENOTDIR/ELOOP. Em todos os casos, recusa.
         var fd = AbrirSemLinks(raiz, relativo, ONonBlock | OCloExec, Restricao);
@@ -129,8 +130,15 @@ internal sealed class LeituraConfinadaDaWorktree : IDisposable
                 throw new WorktreeInvalidaException($"{relativo} tem mais de um link físico; a entrega não o lê.");
             using var bytes = new MemoryStream();
             var buffer = new byte[81920];
-            nint lidos;
-            while ((lidos = read(fd, buffer, (nuint)buffer.Length)) > 0) bytes.Write(buffer, 0, (int)lidos);
+            // Cada leitura pede no máximo o saldo até limite + 1: nunca se lê além de um byte depois do limite.
+            var teto = limite == long.MaxValue ? long.MaxValue : limite + 1;
+            nint lidos = 0;
+            while (bytes.Length < teto)
+            {
+                var pedido = (int)Math.Min(buffer.Length, teto - bytes.Length);
+                if ((lidos = read(fd, buffer, (nuint)pedido)) <= 0) break;
+                bytes.Write(buffer, 0, (int)lidos);
+            }
             if (lidos < 0) throw new IOException($"Falha ao ler {relativo}.");
             return bytes.ToArray();
         }

@@ -23,6 +23,10 @@ public interface IFilaDeTrabalho
     // Leitura sem rastreamento; nulo quando a chave nunca foi enfileirada.
     Task<TrabalhoDaFila?> ObterPorChaveAsync(string chaveDeDeduplicacao, CancellationToken cancellationToken = default);
 
+    // Leitura sem rastreamento pelo id; nulo quando não existe. Dentro de GravarComPosseAsync, a linha já está travada: quem
+    // grava sob posse confere aqui que o trabalho é o da etapa em que vai gravar (#425, AD-109).
+    Task<TrabalhoDaFila?> ObterPorIdAsync(Guid idTrabalho, CancellationToken cancellationToken = default);
+
     // Tudo ou nada numa transação do ledger: para casos de uso que reutilizam gravações que já salvam (o job legado
     // registrado pelo ledger da #299) e precisam do trabalho na mesma transação.
     Task ExecutarEmTransacaoAsync(Func<CancellationToken, Task> gravacao, CancellationToken cancellationToken = default);
