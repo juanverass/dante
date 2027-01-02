@@ -38,6 +38,18 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
         git clean -fdXq
         """;
 
+    // A fonte de uma árvore exata (#423, AD-134): o head publicado como HEAD e a árvore inteira no index e nos arquivos. Nada vem
+    // da worktree nem é limpo: o que a árvore rastreia é o que roda, ignorado ou não.
+    internal const string PreparoDaArvore = """
+        set -eu
+        git clone --quiet --shared --no-checkout /repo.git /trabalho/fonte
+        cd /trabalho/fonte
+        git remote remove origin
+        test "$(git cat-file -t "$2")" = tree
+        git checkout --quiet --detach "$1"
+        git read-tree --reset -u "$2"
+        """;
+
     private readonly SemaphoreSlim vagas = new(simultaneas, simultaneas);
 
     public bool Configurada(string alias)
@@ -46,8 +58,25 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
         catch (InvalidDataException) { return true; }
     }
 
-    public async Task<ResultadoDaValidacaoDto> ValidarAsync(WorktreePlanejada worktree, string hashDoArtefato,
-        CancellationToken cancellationToken = default)
+    public Task<ResultadoDaValidacaoDto> ValidarAsync(WorktreePlanejada worktree, string hashDoArtefato,
+        CancellationToken cancellationToken = default) => ValidarAsync(worktree, hashDoArtefato, null, cancellationToken);
+
+    public Task<ResultadoDaValidacaoDto> ValidarArvoreAsync(WorktreePlanejada worktree, string head, string arvore,
+        string hashDoArtefato, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(head);
+        ArgumentNullException.ThrowIfNull(arvore);
+        if (!Sha1.IsMatch(head) || !Sha1.IsMatch(arvore))
+            return Task.FromResult(new ResultadoDaValidacaoDto(SituacaoDaValidacao.Indisponivel, hashDoArtefato,
+                Motivo: "O head ou a árvore do artefato estão fora da forma."));
+        return ValidarAsync(worktree, hashDoArtefato, (head, arvore), cancellationToken);
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex Sha1 = new("^[0-9a-f]{40}$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    private async Task<ResultadoDaValidacaoDto> ValidarAsync(WorktreePlanejada worktree, string hashDoArtefato,
+        (string Head, string Arvore)? arvore, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(worktree);
         ConfiguracaoDaValidacao configuracao;
@@ -67,7 +96,7 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
         var inicio = Stopwatch.GetTimestamp();
         try
         {
-            var resultado = await ExecutarAsync(worktree, hashDoArtefato, configuracao, cancellationToken);
+            var resultado = await ExecutarAsync(worktree, hashDoArtefato, arvore, configuracao, cancellationToken);
             return resultado with { HashDaConfiguracao = configuracao.Hash, Duracao = Stopwatch.GetElapsedTime(inicio) };
         }
         catch (Exception falha) when (falha is AgentProcessStartException or WorktreeInvalidaException or IOException
@@ -86,11 +115,12 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
 
     [System.Runtime.Versioning.SupportedOSPlatform("linux")]
     private async Task<ResultadoDaValidacaoDto> ExecutarAsync(WorktreePlanejada worktree, string hash,
-        ConfiguracaoDaValidacao configuracao, CancellationToken cancellationToken)
+        (string Head, string Arvore)? arvore, ConfiguracaoDaValidacao configuracao, CancellationToken cancellationToken)
     {
         if (!File.Exists(bubblewrap)) throw new AgentProcessStartException($"Validação indisponível: bubblewrap ausente ({bubblewrap}).");
         if (espaco?.Falta() is { } falta) return new(SituacaoDaValidacao.Indisponivel, hash, Motivo: falta + ".");
-        if (await HashAtualAsync(worktree, cancellationToken) != hash) return Mudou(hash);
+        // Com a árvore, o conteúdo é o objeto: não há o que conferir na worktree aqui (o hash dela contra a base não é o do artefato).
+        if (arvore is null && await HashAtualAsync(worktree, cancellationToken) != hash) return Mudou(hash);
         var raiz = CaminhosDoSandbox.RaizDeTrabalho(worktree.Caminho, homeDoHost, raizDoEstado);
         var git = CaminhosDoSandbox.DiretorioGitComum(raiz) ??
             throw new AgentProcessStartException("A worktree não aponta para um repositório Git.");
@@ -102,14 +132,16 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
         {
             Directory.CreateDirectory(Path.Combine(estado.Home, "home"));
             var prazo = DateTimeOffset.UtcNow.AddMinutes(configuracao.PrazoMinutos);
-            var etapas = configuracao.Etapas.Prepend(new EtapaDaValidacao("preparar",
-                ["/usr/bin/bash", "-c", Preparo, "preparar", worktree.ShaBase]));
+            var etapas = configuracao.Etapas.Prepend(arvore is { } fonte
+                ? new EtapaDaValidacao("preparar", ["/usr/bin/bash", "-c", PreparoDaArvore, "preparar", fonte.Head, fonte.Arvore])
+                : new EtapaDaValidacao("preparar", ["/usr/bin/bash", "-c", Preparo, "preparar", worktree.ShaBase]));
             foreach (var etapa in etapas)
             {
-                var preparo = etapa.Nome == "preparar" && etapa.Comando[2] == Preparo;
+                var preparo = etapa.Nome == "preparar" && etapa.Comando[2] is Preparo or PreparoDaArvore;
                 var resta = prazo - DateTimeOffset.UtcNow;
                 if (resta <= TimeSpan.Zero) return Prazo(etapa.Nome, "");
-                var (codigo, saida) = await RodarAsync(estado, raiz, git, montagens, configuracao, etapa, preparo, resta, cancellationToken);
+                var (codigo, saida) = await RodarAsync(estado, raiz, git, montagens, configuracao, etapa, preparo,
+                    preparo && arvore is null, resta, cancellationToken);
                 if (codigo == 0) continue;
                 // O preparo só usa Git e arquivos: falhar ali é do ambiente, não do artefato.
                 if (preparo)
@@ -121,7 +153,8 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
                 return codigo is null ? Prazo(etapa.Nome, saida)
                     : new(SituacaoDaValidacao.Reprovada, hash, etapa.Nome, $"A etapa terminou com código {codigo}.", Diagnostico(saida));
             }
-            return await HashAtualAsync(worktree, cancellationToken) == hash ? new(SituacaoDaValidacao.Aprovada, hash) : Mudou(hash);
+            return arvore is not null || await HashAtualAsync(worktree, cancellationToken) == hash
+                ? new(SituacaoDaValidacao.Aprovada, hash) : Mudou(hash);
         }
         finally
         {
@@ -136,7 +169,7 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
     [System.Runtime.Versioning.SupportedOSPlatform("linux")]
     private async Task<(int? Codigo, string Saida)> RodarAsync(EstadoDoSandbox estado, string raiz, string git,
         IReadOnlyList<MontagemDaValidacao> montagens, ConfiguracaoDaValidacao configuracao, EtapaDaValidacao etapa, bool preparo,
-        TimeSpan prazo, CancellationToken cancellationToken)
+        bool comWorktree, TimeSpan prazo, CancellationToken cancellationToken)
     {
         var inicio = new ProcessStartInfo(bubblewrap)
         {
@@ -146,7 +179,8 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
         };
         inicio.Environment.Clear();
         foreach (var (nome, valor) in configuracao.Ambiente.Concat(Fixas)) inicio.Environment[nome] = valor;
-        foreach (var argumento in Argumentos(estado.Caminho, raiz, git, montagens, etapa, preparo)) inicio.ArgumentList.Add(argumento);
+        foreach (var argumento in Argumentos(estado.Caminho, raiz, git, montagens, etapa, preparo, comWorktree))
+            inicio.ArgumentList.Add(argumento);
         var limites = new LimitesDoSandbox(prazo < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : prazo,
             configuracao.MemoriaMiB * 1024L * 1024, configuracao.Tarefas);
         var contido = await ContencaoSystemd.IniciarAsync(inicio, cancellationToken, propriedades: limites.PropriedadesDoScope());
@@ -186,7 +220,11 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
     }
 
     internal static IReadOnlyList<string> Argumentos(string estado, string raiz, string git, IReadOnlyList<MontagemDaValidacao> montagens,
-        EtapaDaValidacao etapa, bool preparo)
+        EtapaDaValidacao etapa, bool preparo) => Argumentos(estado, raiz, git, montagens, etapa, preparo, preparo);
+
+    // comWorktree: o preparo da fonte por cima da worktree a monta só para leitura; o da árvore exata nem a vê.
+    internal static IReadOnlyList<string> Argumentos(string estado, string raiz, string git, IReadOnlyList<MontagemDaValidacao> montagens,
+        EtapaDaValidacao etapa, bool preparo, bool comWorktree)
     {
         var a = new List<string>
         {
@@ -200,7 +238,7 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
             a.AddRange(["--ro-bind", Path.Combine(estado, "etc", arquivo), "/etc/" + arquivo]);
         a.AddRange(["--bind", Path.Combine(estado, "home"), "/trabalho", "--ro-bind", git, "/repo.git"]);
         // As etapas do projeto não veem a worktree: só a fonte preparada.
-        if (preparo) a.AddRange(["--ro-bind", raiz, "/worktree"]);
+        if (preparo && comWorktree) a.AddRange(["--ro-bind", raiz, "/worktree"]);
         foreach (var montagem in montagens) a.AddRange(["--ro-bind", montagem.Origem, montagem.Destino]);
         a.AddRange(["--remount-ro", "/", "--chdir", preparo ? "/trabalho" : Fonte, "--hostname", "validacao", "--"]);
         a.AddRange(etapa.Comando);

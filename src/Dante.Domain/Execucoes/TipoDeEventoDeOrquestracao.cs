@@ -76,5 +76,9 @@ public enum TipoDeEventoDeOrquestracao
     TrechoDoResultadoDaDemanda,
     // Recusa da credencial pelo provider na sessão da etapa (#511, AD-168): a etapa voltou a pronta e a execução espera a conta, sem
     // falhar. Dados: só o motivo da espera (conta, sessão, instantes), nunca texto do provider nem credencial.
-    CredencialRecusada
+    CredencialRecusada,
+    // Atualização da PR atrasada em relação à branch principal (#423, AD-134): cada passo dela (integração, rodada, revisão,
+    // validação, conclusão, parada). Dados: a fase, PR, head, principal, árvore, commit e hashes, situação, aprovação e motivo
+    // curto do D.A.N.T.E.; nunca texto do agente nem conteúdo. É o registro durável que prova o merge a publicar e conta o limite.
+    AtualizacaoDaPr
 }
