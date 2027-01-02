@@ -13,7 +13,10 @@ public sealed record ExecucaoDeCiDto
     public required string Gatilho { get; init; }
     public required EstadoDaExecucao Estado { get => estado; init => estado = CiValidator.ExigirDefinido(value, nameof(Estado)); }
     public required Uri UrlOficial { get; init; }
+    // CriadaEm é a criação da execução original e não muda numa reexecução; TentativaIniciadaEm é o início da tentativa
+    // atual, quando o provedor informa.
     public required DateTimeOffset CriadaEm { get; init; }
+    public DateTimeOffset? TentativaIniciadaEm { get; init; }
     public required DateTimeOffset AtualizadaEm { get; init; }
     public IReadOnlyList<int> NumerosDePr { get; init; } = [];
     public IReadOnlyList<JobDeCiDto> Jobs { get; init; } = [];

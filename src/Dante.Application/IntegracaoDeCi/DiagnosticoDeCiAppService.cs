@@ -20,8 +20,12 @@ public sealed class DiagnosticoDeCiAppService(
 
         var falhos = check.Execucoes.SelectMany(e => e.Jobs.Where(j => j.Estado is EstadoDaExecucao.Falha or EstadoDaExecucao.Expirada)
             .Select(j => (Execucao: e, Job: j))).ToArray();
-        var presos = check.Execucoes.Where(e => e.Estado == EstadoDaExecucao.AguardandoRunner && agora - e.CriadaEm >= Politica.EsperaSemRunnerAteSinalizar)
-            .SelectMany(e => e.Jobs.Where(j => j.Estado is EstadoDaExecucao.AguardandoRunner or EstadoDaExecucao.NaFila).Select(j => (Execucao: e, Job: j))).ToArray();
+        // Só o job que o provedor diz esperar runner, e só pela espera desta tentativa: job à espera de aprovação ou de environment na mesma
+        // tentativa não é runner indisponível, e a criação do run original não mede a espera de uma reexecução (#242).
+        var presos = check.Execucoes.Where(e => e.Estado == EstadoDaExecucao.AguardandoRunner)
+            .SelectMany(e => e.Jobs.Where(j => j.Estado == EstadoDaExecucao.AguardandoRunner)
+                .Select(j => (Execucao: e, Job: j, Espera: agora - EsperaDesde(e, j))))
+            .Where(p => p.Espera >= Politica.EsperaSemRunnerAteSinalizar).ToArray();
         if (falhos.Length == 0 && presos.Length == 0)
             return Sem(check.Estado switch
             {
@@ -32,7 +36,7 @@ public sealed class DiagnosticoDeCiAppService(
                 _ => EstadoDoDiagnosticoDeCi.SemFalha
             });
 
-        var jobs = presos.Take(MaximoDeJobs).Select(p => ClassificacaoDaFalhaDeCi.SemRunner(p.Execucao, p.Job, agora - p.Execucao.CriadaEm)).ToList();
+        var jobs = presos.Take(MaximoDeJobs).Select(p => ClassificacaoDaFalhaDeCi.SemRunner(p.Execucao, p.Job, p.Espera)).ToList();
         foreach (var (execucao, job) in falhos.Take(MaximoDeJobs))
         {
             // Uma tentativa ainda em curso pode ter job já terminado; a falha dele é diagnosticada quando a execução terminar.
@@ -62,6 +66,11 @@ public sealed class DiagnosticoDeCiAppService(
         DiagnosticoDeCiDto Sem(EstadoDoDiagnosticoDeCi estado) =>
             new() { Situacao = situacao, Estado = estado, ObtidoEm = agora, ShaDoHead = situacao.PullRequest?.ShaDoHead };
     }
+
+    // Desde quando o job espera runner: a entrada dele na fila; senão, o início da tentativa; a criação do run só vale na primeira tentativa,
+    // quando coincide com ela. Sem referência da tentativa, a espera não é afirmada (MaxValue nunca passa do limite).
+    private static DateTimeOffset EsperaDesde(ExecucaoDeCiDto execucao, JobDeCiDto job) =>
+        job.CriadoEm ?? execucao.TentativaIniciadaEm ?? (execucao.Identidade.Tentativa == 1 ? execucao.CriadaEm : DateTimeOffset.MaxValue);
 
     private static async Task<T?> LerAsync<T>(Func<Task<T>> ler) where T : class?
     {

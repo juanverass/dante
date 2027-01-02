@@ -8,6 +8,9 @@ externo continua sendo a fonte de verdade e roda sem o D.A.N.T.E., online ou nã
 Padrão de CI dos repositórios observados (inventário, runners em conta pessoal, workflows reutilizáveis, políticas e
 rollout): [ci-multirepo](ci-multirepo.md) (#241).
 
+Como ativar, ler os estados, resolver problemas, a validação ponta a ponta e a liberação progressiva:
+[ci-operacao](ci-operacao.md) (#242, AD-174).
+
 ## Onde vive
 
 | Camada | O quê |
@@ -129,7 +132,7 @@ estado do job.
 | cache | finais sem expiração; não finais 20 s | estado final de uma tentativa é imutável; cache menor que o intervalo de polling |
 | polling | 30 s → dobra até 10 min | observa, nunca dirige o CI; webhook fica para depois |
 | log | 64 KiB do final | entre 1 KiB e 1 MiB |
-| sem runner até sinalizar | 15 min | base da evidência `TempoSemRunner` |
+| sem runner até sinalizar | 15 min | base da evidência `TempoSemRunner`; só job `AguardandoRunner`, contado desde a entrada do job na fila (`created_at` do job), senão o início da tentativa (`run_started_at`), e a criação do run só na tentativa 1; sem referência, a espera não é afirmada (#242) |
 
 Idempotência: a porta não tem efeito colateral; repetir uma consulta devolve o mesmo fato ou um mais novo, e a
 consolidação é determinística para a mesma resposta.
@@ -239,7 +242,7 @@ linha só e com até 200 caracteres.
 
 | `status` | `conclusion` | Execução e etapa | Job |
 | --- | --- | --- | --- |
-| `queued` | — | `NaFila` | `AguardandoRunner` (o job espera um runner) |
+| `queued` | — | `NaFila`; `AguardandoRunner` quando algum job da tentativa espera runner (#242) | `AguardandoRunner` (o job espera um runner) |
 | `requested`, `pending`, `waiting` | — | `NaFila` | `NaFila` |
 | `in_progress` | — | `EmAndamento` | `EmAndamento` |
 | `completed` | `success` | `Sucesso` | `Sucesso` |
@@ -387,7 +390,7 @@ não sabe se elas são do PR. Se não resta nada associado e não há execução
 
 A documentação da API REST não descreve quando `pull_requests` vem preenchido ou vazio; só o esquema da resposta é
 documentado. Por isso a regra não presume associação pelo SHA. Em quais cenários reais a lista vem vazia (por exemplo,
-PR de fork ou PR já fechado) fica para a validação com o CI real (#242); até lá, nesses casos a resposta é
+PR de fork ou PR já fechado) fica para o cenário com o CI real da #242 ([roteiro](ci-operacao.md#cenário-com-o-github-real)); até lá, nesses casos a resposta é
 `Indisponivel` com a explicação acima, não um resultado inventado.
 
 ### Resposta
