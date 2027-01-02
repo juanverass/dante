@@ -158,7 +158,7 @@ public sealed class ExecutorDeCoordenacoesDaFila(
         await controle.IniciarAsync(cancellationToken);
         var entrega = new EntregaDoCoordenador(controle, PassoDaCoordenacao.Planejamento);
         await ConduzirSessaoAsync(alvo, controle, entrega, planejamento.IdDoUsuarioNoCanal, planejamento.HandleDoCoordenador,
-            planejamento.VersaoDoCoordenador, contexto, Instrucoes(planejamento), Prompt(planejamento),
+            planejamento.VersaoDoCoordenador, vaga, contexto, Instrucoes(planejamento), Prompt(planejamento),
             registro => registro.Proposta is { Desfecho: DesfechoDaProposta.CorrecaoPedida } p ? Correcao(p.Recusas) : null,
             cancellationToken);
         if (entrega.Proposta is { } proposta)
@@ -205,7 +205,7 @@ public sealed class ExecutorDeCoordenacoesDaFila(
         using var vaga = await OcuparAsync(sintese.VersaoDoCoordenador, cancellationToken);
         await controle.IniciarAsync(cancellationToken);
         await ConduzirSessaoAsync(alvo, controle, entrega, sintese.IdDoUsuarioNoCanal, sintese.HandleDoCoordenador,
-            sintese.VersaoDoCoordenador, contexto, InstrucoesDaSintese(sintese), PromptDaSintese(sintese),
+            sintese.VersaoDoCoordenador, vaga, contexto, InstrucoesDaSintese(sintese), PromptDaSintese(sintese),
             registro => registro.Sintese is { Desfecho: DesfechoDaSintese.CorrecaoPedida } r ? CorrecaoDaSintese(r.Recusas) : null,
             cancellationToken);
         if (entrega.Sintese is { } registro)
@@ -234,12 +234,12 @@ public sealed class ExecutorDeCoordenacoesDaFila(
     // dante_coordenacao no perfil da etapa, vinculada à etapa. A entrega é pela ferramenta; o turno que termina sem ela
     // conta como entrega ausente (recusa). correcao: o texto do turno seguinte quando a entrega pediu correção.
     private async Task ConduzirSessaoAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, EntregaDoCoordenador entrega,
-        long idDoUsuario, string handle, VersaoDoAgenteDto versao, JobExecutionContext contexto, string instrucoes,
+        long idDoUsuario, string handle, VersaoDoAgenteDto versao, IDisposable? vaga, JobExecutionContext contexto, string instrucoes,
         string prompt, Func<EntregaDoCoordenador, string?> correcao, CancellationToken cancellationToken)
     {
         var configuracao = versao.Configuracao;
         // Limite do provider fecha a conta assim que chega, também quando a entrega já foi gravada no turno (#403).
-        var limite = new LimiteDaConta(contas, configuracao.Driver);
+        var limite = new LimiteDaConta(contas, configuracao.Driver, vaga);
         var observador = new ObservadorDoRoteiro(Sessoes, idDoUsuario, limite);
         var iniciada = await Sessoes.StartAsync(new SessionStartRequest(idDoUsuario, configuracao.Driver, contexto,
             AmbienteMinimo, AgentPermissionProfile.Plan, new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),

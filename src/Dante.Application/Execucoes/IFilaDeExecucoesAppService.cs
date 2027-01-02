@@ -51,6 +51,12 @@ public interface IFilaDeExecucoesAppService
     // Leitura: há pedido de cancelamento registrado para a execução? Conferida no heartbeat de quem tem a posse.
     Task<bool> CancelamentoSolicitadoAsync(Guid idExecucao, CancellationToken cancellationToken = default);
 
+    // Recusa de credencial do provider na sessão da etapa (#511, AD-168): a etapa em execução volta a pronta e a execução a pendente,
+    // na mesma transação, sem falhar, com o motivo na transição. O trabalho continua reivindicado: quem chama o devolve à fila em
+    // espera sem contar tentativa (ContaIndisponivelException). Worktrees, rodada e tentativa da etapa ficam como estão. Etapa que
+    // não está em execução: nada muda.
+    Task AguardarCredencialAsync(PosseDoTrabalho posse, Guid idEtapa, string motivo, CancellationToken cancellationToken = default);
+
     // A tentativa anterior estava em execução quando a posse se perdeu: etapa e execução interrompidas, e a política
     // da etapa decide. Automatica: nova tentativa enfileirada; ComConfirmacao: fica Interrompida até
     // ConfirmarRetomadaAsync; Nunca: execução Bloqueada (resultado incerto), nunca repetida automaticamente.

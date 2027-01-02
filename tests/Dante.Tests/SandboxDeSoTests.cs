@@ -448,6 +448,64 @@ public sealed class SandboxDeSoTests : IDisposable
         Assert.Empty(Directory.EnumerateFileSystemEntries(raizDoEstado));
     }
 
+    // #511 (AD-168): o vencimento da credencial do host, sem o token, é o que diz à espera por credencial recusada que o login mudou.
+    [Fact]
+    public void VencimentoAtualLeSoOVencimentoDaCredencialDoHost()
+    {
+        SandboxDeSo Sandbox(PerfilDeSandboxDoProvedor perfil) => new(new OpcoesSandboxDeSo
+        {
+            RaizDoEstado = Path.Combine(raiz, "e"), Bubblewrap = "/usr/bin/env", Python = "/usr/bin/env", HomeDoHost = Path.Combine(raiz, "home"),
+            Provedores = new Dictionary<AgentKind, PerfilDeSandboxDoProvedor> { [AgentKind.Claude] = perfil }
+        }, new ResolvedorFixo("/usr/bin/true"), null, null, _ => Task.FromResult<IReadOnlyCollection<string>>([]));
+        var vence = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.AddHours(3).ToUnixTimeMilliseconds());
+        var perfil = OpcoesSandboxDeSo.PerfilDoClaude("/home/u") with { OrigemDaCredencial = Credencial(vence) };
+
+        Assert.Equal(vence, Sandbox(perfil).VencimentoAtual(AgentKind.Claude));
+        // Mesmo vencida, a credencial tem vencimento; ausente, não; e a conta sem credencial do host não tem.
+        var vencida = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeMilliseconds());
+        Assert.Equal(vencida, Sandbox(perfil with { OrigemDaCredencial = Credencial(vencida) }).VencimentoAtual(AgentKind.Claude));
+        Assert.Null(Sandbox(perfil with { OrigemDaCredencial = Path.Combine(raiz, "ausente.json") }).VencimentoAtual(AgentKind.Claude));
+        Assert.Null(Sandbox(perfil).VencimentoAtual(AgentKind.Codex));
+    }
+
+    // #511 (AD-168): a marca do login do host muda quando o login é renovado ou trocado e nunca carrega o conteúdo da credencial. Claude:
+    // o vencimento; Codex: o instante e o tamanho do arquivo de login regravado, também sem vencimento legível.
+    [Fact]
+    public void MarcaDoLoginMudaComONovoLoginSemLevarACredencial()
+    {
+        var home = Path.Combine(raiz, "home-marca");
+        var opcoes = new OpcoesSandboxDeSo
+        {
+            RaizDoEstado = Path.Combine(raiz, "e"), Bubblewrap = "/usr/bin/env", Python = "/usr/bin/env", HomeDoHost = home,
+            Provedores = new Dictionary<AgentKind, PerfilDeSandboxDoProvedor>
+            {
+                [AgentKind.Claude] = OpcoesSandboxDeSo.PerfilDoClaude("/home/u") with
+                {
+                    OrigemDaCredencial = Credencial(DateTimeOffset.FromUnixTimeMilliseconds(
+                        DateTimeOffset.UtcNow.AddHours(3).ToUnixTimeMilliseconds()))
+                }
+            }
+        };
+        var sandbox = new SandboxDeSo(opcoes, new ResolvedorFixo("/usr/bin/true"), null, null,
+            _ => Task.FromResult<IReadOnlyCollection<string>>([]));
+        Assert.NotNull(sandbox.MarcaDoLogin(AgentKind.Claude));
+
+        Assert.Equal(Path.Combine(home, ".codex", "auth.json"), SandboxDeSo.ArquivoDoLoginDoCodex(home, null));
+        Assert.Equal(Path.Combine(raiz, "ch", "auth.json"), SandboxDeSo.ArquivoDoLoginDoCodex(home, Path.Combine(raiz, "ch")));
+        var arquivo = SandboxDeSo.ArquivoDoLoginDoCodex(home, null);
+        Assert.Null(SandboxDeSo.MarcaDoArquivo(arquivo));
+        Directory.CreateDirectory(Path.GetDirectoryName(arquivo)!);
+        const string segredo = "eyJ-SEGREDO-511";
+        File.WriteAllText(arquivo, $"{{\"tokens\":{{\"access_token\":\"{segredo}\"}}}}");
+        File.SetLastWriteTimeUtc(arquivo, DateTime.UtcNow.AddMinutes(-10));
+        var antes = Assert.IsType<string>(SandboxDeSo.MarcaDoArquivo(arquivo));
+        Assert.DoesNotContain(segredo, antes);
+        Assert.Equal(antes, SandboxDeSo.MarcaDoArquivo(arquivo));
+        // `codex login` regrava o arquivo: outra marca.
+        File.WriteAllText(arquivo, $"{{\"tokens\":{{\"access_token\":\"{segredo}-novo\"}}}}");
+        Assert.NotEqual(antes, SandboxDeSo.MarcaDoArquivo(arquivo));
+    }
+
     // ---- driver do Claude: escrita confinada só pelo sandbox
 
     [Fact]

@@ -311,6 +311,8 @@ public sealed class ExecutorDeDemandasTests : IAsyncLifetime
             throw new NotSupportedException();
         public Task<ExecucaoInterrompidaDto> InterromperAsync(PosseDoTrabalho posse, AlvoDoTrabalhoDto alvo, string motivo,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task AguardarCredencialAsync(PosseDoTrabalho posse, Guid idEtapa, string motivo,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<ExecucaoInterrompidaDto> CancelarNaoIniciadaAsync(PosseDoTrabalho posse, AlvoDoTrabalhoDto alvo,
             string motivo, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DescartarAsync(PosseDoTrabalho posse, string motivo, CancellationToken cancellationToken = default) =>

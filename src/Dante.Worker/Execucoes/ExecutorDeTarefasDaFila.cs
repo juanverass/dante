@@ -28,6 +28,8 @@ namespace Dante.Worker.Execucoes;
 // (demanda, versão congelada, contexto congelado), confere agente e acesso ao projeto antes de qualquer processo e roda um
 // turno numa sessão reservada nova em plan: sem repositório, a de leitura isolada (AD-105). A entrega e a conclusão por
 // critério são gravadas com a etapa, sob posse; depois de um reinício, a leitura interrompida recomeça do zero.
+// Credencial recusada pelo provider (#511, AD-168): na retomada depois das delegações e na demanda, como na primeira etapa, a sessão
+// recusada devolve a etapa à fila em espera da conta, sem falhar nem contar tentativa.
 public sealed class ExecutorDeTarefasDaFila(
     IServiceScopeFactory escopos,
     JobRegistry jobs,
@@ -217,7 +219,7 @@ public sealed class ExecutorDeTarefasDaFila(
             // execução, devolve o trabalho à fila sem contar tentativa antes de a etapa iniciar (#403, AD-133). A reserva fica
             // e é reutilizada na próxima tentativa.
             if (!entrada.Abortada) contas?.ExigirContaAberta(driver);
-            await executar(controle, new LimiteDaConta(contas, driver), cancellationToken);
+            await executar(controle, new LimiteDaConta(contas, driver, vaga), cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -360,9 +362,10 @@ public sealed class ExecutorDeTarefasDaFila(
         // Conta do provider (#403): vaga e cota antes de iniciar a etapa, como a primeira.
         using var vaga = contas is null ? null
             : await contas.OcuparAsync(configuracao.Driver, escrita: false, conferirCota: true, cancellationToken);
-        var limite = new LimiteDaConta(contas, configuracao.Driver);
+        var limite = new LimiteDaConta(contas, configuracao.Driver, vaga);
         await controle.IniciarAsync(cancellationToken);
         var observador = new ObservadorDoRoteiro(sessoes, retomada.IdDoUsuarioNoCanal, limite);
+        limite.AbrindoSessao();
         var iniciada = await sessoes.StartAsync(new SessionStartRequest(retomada.IdDoUsuarioNoCanal, configuracao.Driver,
             contexto!, new Dictionary<string, string>(), MontagemDaTarefa.PerfilEfetivo,
             new AgentModelSelection(configuracao.Modelo, configuracao.Esforco),
@@ -371,9 +374,13 @@ public sealed class ExecutorDeTarefasDaFila(
                 TetoDaExecucao = MontagemDaTarefa.PerfilEfetivo
             },
             Observer: observador), cancellationToken);
+        // A recusa de credencial é desta sessão, e o motivo da espera diz qual (#511, AD-168). Também na abertura recusada:
+        // o registro devolve a sessão que recebeu o erro; só sem sessão alguma o motivo fica "em abertura".
+        limite.Sessao = iniciada.Session?.Id;
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
         {
             limite.Receber(iniciada.Error);
+            await EsperarCredencialSeRecusadaAsync(alvo, controle, limite, iniciada.Error, "a retomada depois das delegações");
             await controle.ConcluirAsync(new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou,
                 Erro: iniciada.Error ?? "Sessão da retomada não iniciada."), CancellationToken.None);
             return;
@@ -402,6 +409,8 @@ public sealed class ExecutorDeTarefasDaFila(
         {
             await sessoes.CloseReservedAsync(retomada.IdDoUsuarioNoCanal, sessao.Id, CancellationToken.None);
         }
+        if (resultado.EstadoFinal == EstadoDaEtapa.Falhou)
+            await EsperarCredencialSeRecusadaAsync(alvo, controle, limite, resultado.Erro, "a retomada depois das delegações");
         await controle.ConcluirAsync(resultado, CancellationToken.None);
         var texto = controle.EstadoFinal switch
         {
@@ -455,11 +464,12 @@ public sealed class ExecutorDeTarefasDaFila(
         var configuracao = versao.Configuracao;
         using var vaga = contas is null ? null
             : await contas.OcuparAsync(configuracao.Driver, escrita: false, conferirCota: true, cancellationToken);
-        var limite = new LimiteDaConta(contas, configuracao.Driver);
+        var limite = new LimiteDaConta(contas, configuracao.Driver, vaga);
         contas?.ExigirContaAberta(configuracao.Driver);
         await controle.IniciarAsync(cancellationToken);
         var dono = pedido.IdDoUsuarioNoCanal;
         var observador = new ObservadorDoRoteiro(sessoes, dono, limite);
+        limite.AbrindoSessao();
         // Só leitura em plan, sem ambiente do Worker. Sem repositório: a sessão confinada de leitura isolada, com as
         // ferramentas que a versão concede pela ponte da sessão; sem sandbox ou com ferramenta indisponível, recusada.
         var iniciada = await sessoes.StartAsync(new SessionStartRequest(dono, configuracao.Driver, contexto!,
@@ -471,9 +481,13 @@ public sealed class ExecutorDeTarefasDaFila(
                 LeituraIsolada = pedido.SemRepositorio
             },
             Observer: observador, Canal: alvo.Canal), cancellationToken);
+        // A recusa de credencial é desta sessão, e o motivo da espera diz qual (#511, AD-168). Também na abertura recusada:
+        // o registro devolve a sessão que recebeu o erro; só sem sessão alguma o motivo fica "em abertura".
+        limite.Sessao = iniciada.Session?.Id;
         if (!iniciada.Accepted || iniciada.Session is not { } sessao)
         {
             limite.Receber(iniciada.Error);
+            await EsperarCredencialSeRecusadaAsync(alvo, controle, limite, iniciada.Error, $"a demanda {pedido.CodigoDaDemanda}");
             var motivo = MotivoDaFalhaDaDemanda(FaseDaDemanda.Abertura, iniciada.Error, configuracao.Driver);
             await controle.ConcluirAsync(new ResultadoDaEtapaDto(EstadoDaEtapa.Falhou, Erro: motivo), CancellationToken.None);
             await AvisarAsync(alvo, controle.EstadoFinal == EstadoDaEtapa.Cancelada ? Cancelada(alvo.Codigo, null)
@@ -481,6 +495,8 @@ public sealed class ExecutorDeTarefasDaFila(
             return;
         }
         ResultadoDaEtapaDto resultado;
+        // O erro bruto do driver, só para reconhecer a recusa de credencial: o motivo gravado continua o texto fixo da fase.
+        string? erroDoDriver = null;
         try
         {
             if (await sessoes.LedgerNumberWrittenAsync(dono, sessao.Id, cancellationToken) is { } numero)
@@ -491,12 +507,14 @@ public sealed class ExecutorDeTarefasDaFila(
             if (envio.Outcome == SubmitOutcome.Rejected)
             {
                 limite.Receber(envio.Error);
+                erroDoDriver = envio.Error;
                 resultado = new(EstadoDaEtapa.Falhou,
                     Erro: MotivoDaFalhaDaDemanda(FaseDaDemanda.Envio, envio.Error, configuracao.Driver));
             }
             else
             {
                 var (desfecho, erro) = await observador.Turno.WaitAsync(cancellationToken);
+                erroDoDriver = erro;
                 resultado = desfecho == AgentTurnOutcome.Completed
                     ? new(EstadoDaEtapa.Concluida, Demanda: ConclusaoDaDemanda.Interpretar(observador.UltimaMensagem,
                         pedido.CriteriosDeAceite.Count))
@@ -507,6 +525,8 @@ public sealed class ExecutorDeTarefasDaFila(
         {
             await sessoes.CloseReservedAsync(dono, sessao.Id, CancellationToken.None);
         }
+        if (resultado.EstadoFinal == EstadoDaEtapa.Falhou)
+            await EsperarCredencialSeRecusadaAsync(alvo, controle, limite, erroDoDriver, $"a demanda {pedido.CodigoDaDemanda}");
         await controle.ConcluirAsync(resultado, CancellationToken.None);
         var texto = controle.EstadoFinal switch
         {
@@ -516,6 +536,36 @@ public sealed class ExecutorDeTarefasDaFila(
             _ => $"Demanda {pedido.CodigoDaDemanda} ({alvo.Codigo}) falhou: {resultado.Erro}"
         };
         await AvisarAsync(alvo, texto, CancellationToken.None);
+    }
+
+    // Recusa de credencial do provider na sessão desta etapa (#511, AD-168), na abertura, no envio ou no turno, mesmo com fim genérico:
+    // como na primeira etapa da /tarefa, a etapa não falha nem conta tentativa. A volta à fila em espera da conta é gravada antes do
+    // aviso ao dono, e sempre lança ContaIndisponivelException, mesmo que o aviso falhe ou expire. Sem recusa, não faz nada. O motivo só
+    // tem conta, sessão e instantes, nunca texto do provider; as delegações já gravadas não rodam de novo.
+    private async Task EsperarCredencialSeRecusadaAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, LimiteDaConta limite,
+        string? erroFinal, string etapa)
+    {
+        if (limite.EsperaPorCredencial(erroFinal) is not { } espera) return;
+        logger.LogWarning("Tarefa {Execucao}: credencial recusada pelo provider em {Etapa}; a tarefa espera a conta ({Recusas} recusa(s)).",
+            alvo.Codigo, etapa, espera.Recusas);
+        await controle.AguardarCredencialAsync(espera, CancellationToken.None, async () =>
+        {
+            foreach (var texto in new[] { $"Tarefa {alvo.Codigo} em espera ({etapa}). {espera.Motivo}. Nada falhou: ela retoma sozinha " +
+                         "quando a credencial voltar a valer.", espera.AvisoAoDono })
+            {
+                if (texto is null) continue;
+                try
+                {
+                    await AvisarAsync(alvo, texto, CancellationToken.None);
+                }
+                catch (Exception exception)
+                {
+                    // Timeout do HTTP chega como TaskCanceledException mesmo sem cancelamento pedido: a espera já está gravada.
+                    logger.LogWarning("Falha ao avisar a espera da tarefa {Execucao} ({ErrorType}).", alvo.Codigo,
+                        exception.GetType().Name);
+                }
+            }
+        });
     }
 
     internal enum FaseDaDemanda { Abertura, Envio, Turno }

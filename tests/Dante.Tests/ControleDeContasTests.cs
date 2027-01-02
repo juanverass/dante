@@ -663,6 +663,41 @@ public sealed class ControleDeContasTests
             Assert.Throws<ArgumentException>(() => WorkerComposition.OpcoesDasContas(Configuracao(("Orquestracao:Contas:" + chave, valor))));
     }
 
+    // #511 (AD-168): RecusasDeCredencialAteOAviso é lida por conta, com padrão 3, e aceita só de 1 a 100.
+    [Fact]
+    public void RecusasDeCredencialAteOAvisoELidaPorContaComPadraoEFaixa()
+    {
+        Assert.Equal(3, OpcoesDaConta.RecusasDeCredencialPadrao);
+        Assert.All(WorkerComposition.OpcoesDasContas(new ConfigurationBuilder().Build()).Values,
+            o => Assert.Equal(3, o.RecusasDeCredencialAteOAviso));
+        Assert.Equal(3, new OpcoesDaConta().RecusasDeCredencialAteOAviso);
+
+        var lidas = WorkerComposition.OpcoesDasContas(Configuracao(("Orquestracao:Contas:Claude:RecusasDeCredencialAteOAviso", "7")));
+        Assert.Equal((7, 3), (lidas[AgentKind.Claude].RecusasDeCredencialAteOAviso, lidas[AgentKind.Codex].RecusasDeCredencialAteOAviso));
+        Assert.Equal(new OpcoesDaConta(RecusasDeCredencialAteOAviso: 7), lidas[AgentKind.Claude]);
+        lidas = WorkerComposition.OpcoesDasContas(Configuracao(("Orquestracao:Contas:Codex:RecusasDeCredencialAteOAviso", "5"),
+            ("Orquestracao:Contas:Codex:SessoesSimultaneas", "2")));
+        Assert.Equal((3, new OpcoesDaConta(2, RecusasDeCredencialAteOAviso: 5)), (lidas[AgentKind.Claude].RecusasDeCredencialAteOAviso,
+            lidas[AgentKind.Codex]));
+
+        foreach (var extremo in new[] { 1, 100 })
+        foreach (var conta in new[] { "Claude", "Codex" })
+        {
+            var opcoes = WorkerComposition.OpcoesDasContas(Configuracao(
+                ($"Orquestracao:Contas:{conta}:RecusasDeCredencialAteOAviso", extremo.ToString())));
+            Assert.Equal(extremo, opcoes[Enum.Parse<AgentKind>(conta)].RecusasDeCredencialAteOAviso);
+            new OpcoesDaConta(RecusasDeCredencialAteOAviso: extremo).Validar();
+        }
+
+        foreach (var invalido in new[] { 0, 101, -1 })
+        {
+            foreach (var conta in new[] { "Claude", "Codex" })
+                Assert.Contains("RecusasDeCredencialAteOAviso", Assert.Throws<ArgumentException>(() => WorkerComposition.OpcoesDasContas(
+                    Configuracao(($"Orquestracao:Contas:{conta}:RecusasDeCredencialAteOAviso", invalido.ToString())))).Message);
+            Assert.Throws<ArgumentException>(() => new OpcoesDaConta(RecusasDeCredencialAteOAviso: invalido).Validar());
+        }
+    }
+
     private ControleDeContas Contas(int claude = 1, int codex = 1, ICredencialDoAgente? credencial = null) =>
         new(new Dictionary<AgentKind, OpcoesDaConta> { [AgentKind.Claude] = new(claude), [AgentKind.Codex] = new(codex) }, cotas,
             credencial, relogio);

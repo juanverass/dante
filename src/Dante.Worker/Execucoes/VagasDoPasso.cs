@@ -22,6 +22,9 @@ internal sealed class VagasDoPasso(SessoesPorProjeto sessoesPorProjeto, string? 
 
     public bool Ocupadas { get; private set; }
 
+    // A admissão em vigor na conta, de onde sai a marca da credencial do passo (#511, AD-168); nula sem vaga ou sem controle de contas.
+    public IDisposable? DaConta => daConta;
+
     public async Task OcuparAsync(CancellationToken cancellationToken)
     {
         if (Ocupadas) return;

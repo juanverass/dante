@@ -43,6 +43,33 @@ public sealed class ExecucaoSobPosse
         Iniciada = true;
     }
 
+    // Recusa de credencial do provider na sessão desta etapa (#511, AD-168): a etapa iniciada volta a pronta sob posse e o trabalho
+    // volta à fila em espera, sem falhar nem contar tentativa (ContaIndisponivelException, sempre lançada). A gravação vem antes de
+    // qualquer aviso: avisar (o Telegram do dono) roda depois dela e nenhuma falha dele, nem timeout nem cancelamento, muda a
+    // devolução. Posse perdida lança PosseDoTrabalhoPerdidaException, nada é gravado e ninguém é avisado.
+    public async Task AguardarCredencialAsync(EsperaPorCredencialDto espera, CancellationToken cancellationToken,
+        Func<Task>? avisar = null)
+    {
+        ArgumentNullException.ThrowIfNull(espera);
+        if (Iniciada)
+        {
+            await using var escopo = escopos.CreateAsyncScope();
+            await escopo.ServiceProvider.GetRequiredService<IFilaDeExecucoesAppService>()
+                .AguardarCredencialAsync(posse, Alvo.IdEtapa, espera.Motivo, cancellationToken);
+            Iniciada = false;
+        }
+        if (avisar is not null)
+            try
+            {
+                await avisar();
+            }
+            catch (Exception)
+            {
+                // O aviso é melhor esforço: a espera já está gravada e o trabalho volta à fila do mesmo jeito.
+            }
+        throw new ContaIndisponivelException(espera.Motivo, espera.DisponivelEm);
+    }
+
     // Sessão do ledger (S…) que executa a etapa (#305), gravada sob posse antes do turno. Posse perdida lança
     // PosseDoTrabalhoPerdidaException e nada é gravado.
     public async Task VincularSessaoAsync(long numeroDaSessao, CancellationToken cancellationToken)
