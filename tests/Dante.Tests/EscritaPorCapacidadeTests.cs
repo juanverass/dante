@@ -52,9 +52,12 @@ public sealed class EscritaPorCapacidadeTests : IDisposable
 
         Assert.Contains("AD-71", Assert.Throws<ArgumentException>(() => new ConfinamentoDeEscrita([AgentKind.Codex])).Message);
         Assert.Throws<ArgumentException>(() => new ConfinamentoDeEscrita([(AgentKind)99]));
-        // A revisão confinada não vem da autorização de escrita: só o sandbox somente leitura da própria CLI.
-        Assert.Null(ConfinamentoDeEscrita.RecusaDaRevisaoConfinada(AgentKind.Codex));
-        Assert.NotNull(ConfinamentoDeEscrita.RecusaDaRevisaoConfinada(AgentKind.Claude));
+        // A revisão confinada não vem da autorização de escrita: tem autorização própria do host (#518).
+        foreach (var semRevisao in new[] { padrao, autorizado })
+        {
+            Assert.Null(semRevisao.RecusaDaRevisaoConfinada(AgentKind.Codex));
+            Assert.NotNull(semRevisao.RecusaDaRevisaoConfinada(AgentKind.Claude));
+        }
     }
 
     // A mesma versão Claude: recusada na montagem, no plano e na criação da execução sem a capacidade; aceita com ela.

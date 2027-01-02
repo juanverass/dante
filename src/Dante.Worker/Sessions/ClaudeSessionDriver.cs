@@ -101,10 +101,23 @@ public sealed class ClaudeSessionDriver(
                 throw new AgentProtocolException(
                     "Um servidor de ferramentas concedido não tem processo confinado para a ponte do sandbox; nada foi iniciado.");
         }
-        // #308: the same holds for the confined review of a Roteiro: no OS read-only sandbox here.
+        // #518 (AD-173): the confined review of a Roteiro runs the whole CLI in the OS sandbox with the worktree read-only, and
+        // dante_coordenacao is the only server, through the per-session bridge. It needs its own host authorization (allowing
+        // writes does not allow reviews) and the sandbox; without either, or without the bridge, no process exists.
         if (options.LeituraConfinada)
-            throw new AgentProtocolException(
-                "Revisão confinada via Claude está desabilitada: o fluxo atual do Claude CLI não tem sandbox de SO.");
+        {
+            if (confinamento.OrigemDaRevisao(AgentKind.Claude) != Dante.Application.Agentes.OrigemDoConfinamento.SandboxDeSo ||
+                !launcher.SuportaSandboxDeSo(AgentKind.Claude))
+                throw new AgentProtocolException("Revisão confinada via Claude recusada: " +
+                    Dante.Application.Agentes.ConfinamentoDeEscrita.RecusaDaRevisao);
+            if (options.Profile != AgentPermissionProfile.Plan || options.IsGeneral || options.EscritaConfinada ||
+                options.AdditionalDirectories is { Count: > 0 })
+                throw new AgentProtocolException("Revisão confinada via Claude exige perfil plan e só a worktree revisada, sem escrita.");
+            if (options.ToolServers is not [{ Confinado: not null } unico] ||
+                unico.Name != Coordenacao.ServidorMcpDeCoordenacao.Nome)
+                throw new AgentProtocolException("Revisão confinada via Claude exige o dante_coordenacao, e só ele, pela ponte do " +
+                    "sandbox; nada foi iniciado.");
+        }
         // Build tools of the write step's project (#463, AD-146): the sandbox mounts them, and the prompt says where they are
         // and which command validates the delivery. Without a section for the alias, nothing changes.
         var projeto = options.EscritaConfinada ? options.Projeto : null;
@@ -122,8 +135,8 @@ public sealed class ClaudeSessionDriver(
             options.EnvironmentVariables,
             options.EscritaConfinada
                 ? new PedidoDeSandboxDeSo(ModoDoSandbox.Escrita, options.AdditionalDirectories ?? []) { Projeto = projeto }
-                : options.LeituraIsolada
-                    ? new PedidoDeSandboxDeSo(ModoDoSandbox.LeituraIsolada)
+                : options.LeituraIsolada || options.LeituraConfinada
+                    ? new PedidoDeSandboxDeSo(options.LeituraConfinada ? ModoDoSandbox.Leitura : ModoDoSandbox.LeituraIsolada)
                     {
                         // Mesma ordem dos servidores no --mcp-config: o índice liga cada um ao seu socket.
                         Ferramentas = (options.ToolServers ?? []).Select(server =>
@@ -134,7 +147,7 @@ public sealed class ClaudeSessionDriver(
         lock (gate)
         {
             process = agent;
-            confined = options.EscritaConfinada;
+            confined = options.EscritaConfinada || options.LeituraConfinada;
         }
 
         _ = ReadOutputAsync(agent);
@@ -153,10 +166,10 @@ public sealed class ClaudeSessionDriver(
 
     public async Task ChangeModeAsync(AgentPermissionProfile profile, CancellationToken cancellationToken = default)
     {
-        // The confined write session has no interactive approval; its mode is fixed for the whole session (#341).
+        // The confined write (#341) and review (#518) sessions have a fixed mode for the whole session.
         lock (gate)
         {
-            if (confined) throw new AgentModeRejectedException("A sessão de escrita confinada não troca de modo.");
+            if (confined) throw new AgentModeRejectedException("A sessão confinada não troca de modo.");
         }
         var result = await SendControlAsync(new JsonObject
         {
@@ -442,7 +455,10 @@ public sealed class ClaudeSessionDriver(
         }
         else
         {
-            arguments.AddRange(["--permission-mode", PermissionMode(options.Profile),
+            // The review is manual, not plan (#518): in plan the CLI asks for approval of entregar_resultado even when it is in
+            // --allowedTools, and nobody approves it. Read-only comes from the sandbox and from --tools, not from the mode.
+            arguments.AddRange(["--permission-mode",
+                PermissionMode(options.LeituraConfinada ? AgentPermissionProfile.Manual : options.Profile),
                 // Without it Claude denies escalations itself instead of asking the host.
                 "--permission-prompt-tool", "stdio"]);
         }
@@ -454,6 +470,12 @@ public sealed class ClaudeSessionDriver(
             // isolated read session (#401) has no repository either: same tools, inside the OS sandbox.
             arguments.AddRange(["--restricted", "--strict-mcp-config", "--tools", "Read,Write,Edit,AskUserQuestion"]);
         }
+        else if (options.LeituraConfinada)
+        {
+            // The reviewed worktree is untrusted (#518, AD-173): its hooks, settings, .mcp.json, skills, commands, agents and
+            // CLAUDE.md are ignored, and the only built-in tools read files. Proven against 2.1.357 with a hostile repository.
+            arguments.AddRange(["--restricted", "--strict-mcp-config", "--tools", "Read,Grep,Glob", "--disable-slash-commands"]);
+        }
 
         // Linked repositories (AD-58) get the same tool access as the working directory; never in General Mode.
         foreach (var directory in DiretoriosVinculados.Validar(options.AdditionalDirectories, options.IsGeneral))
@@ -464,7 +486,7 @@ public sealed class ClaudeSessionDriver(
         // can_use_tool. The config holds no secret (it is visible on the command line).
         if (options.ToolServers is { Count: > 0 } servers)
         {
-            arguments.AddRange(["--mcp-config", McpConfig(options.LeituraIsolada ? NoSandbox(servers) : servers)]);
+            arguments.AddRange(["--mcp-config", McpConfig(options.LeituraIsolada || options.LeituraConfinada ? NoSandbox(servers) : servers)]);
             var readOnly = servers.SelectMany(server => server.ReadOnlyTools.Concat(server.PreAuthorizedTools ?? [])
                 .Select(tool => $"mcp__{server.Name}__{tool}")).ToArray();
             if (readOnly.Length > 0) arguments.AddRange(["--allowedTools", string.Join(',', readOnly)]);
@@ -476,7 +498,7 @@ public sealed class ClaudeSessionDriver(
         return arguments;
     }
 
-    // Isolated read (#401): the CLI inside the sandbox starts the fixed relay to the session socket of each server, in list
+    // Isolated read (#401) and confined review (#518): the CLI inside the sandbox starts the fixed relay to the session socket of each server, in list
     // order, with an empty environment. The host command, its arguments (pipe name) and its environment (session token)
     // never reach the sandbox.
     private static IReadOnlyList<AgentToolServer> NoSandbox(IReadOnlyList<AgentToolServer> servers) => servers

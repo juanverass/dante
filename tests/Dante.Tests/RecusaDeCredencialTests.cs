@@ -584,7 +584,7 @@ public sealed class RecusaDeCredencialTests : IAsyncDisposable
         Assert.Contains("conta Claude na sessão S000901", espera.Message);
         Assert.Contains($"em {Inicio:u}", espera.Message);
         Assert.Contains($"próxima conferência em {efetivo:u}", espera.Message);
-        Assert.Contains(escritaEmAndamento ? "escrita em andamento" : "O access token do Claude vence em 3 min", espera.Message);
+        Assert.Contains(escritaEmAndamento ? "escrita ou revisão em andamento" : "O access token do Claude vence em 3 min", espera.Message);
         Assert.DoesNotContain(Token, espera.Message);
         Assert.Equal(escritaEmAndamento ? 0 : 1, credencial.Renovacoes);
 

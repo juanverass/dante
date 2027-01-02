@@ -5,6 +5,9 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 // da etapa (código do D.A.N.T.E.), nunca o agente.
 public sealed record PedidoDeSandboxDeSo(ModoDoSandbox Modo, IReadOnlyList<string>? RaizesAdicionais = null)
 {
+    // Único servidor de ferramentas que a revisão (Leitura) aceita (#518, AD-173).
+    public const string FerramentaDaRevisao = "dante_coordenacao";
+
     // Toolchain .NET offline: cache NuGet do host montado só leitura (exige OpcoesSandboxDeSo.CacheNuGet).
     public bool ComCacheNuGet { get; init; }
 
@@ -15,7 +18,7 @@ public sealed record PedidoDeSandboxDeSo(ModoDoSandbox Modo, IReadOnlyList<strin
     // PostgreSQL de teste descartável, alcançável só pelo socket Unix do diretório indicado (nenhuma rede TCP).
     public PostgreSqlDeTesteDoSandbox? PostgreSqlDeTeste { get; init; }
 
-    // Servidores de ferramentas do D.A.N.T.E. concedidos à sessão (#401, AD-105), só em LeituraIsolada. Cada um vira um
+    // Servidores de ferramentas do D.A.N.T.E. concedidos à sessão (#401, AD-105), em LeituraIsolada e, só a da revisão, em Leitura. Cada um vira um
     // socket exclusivo da sessão, montado só leitura no sandbox, e um processo servidor próprio num segundo sandbox.
     public IReadOnlyList<CanalDeFerramentaDoSandbox> Ferramentas { get; init; } = [];
 }

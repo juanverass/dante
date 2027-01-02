@@ -12,11 +12,18 @@ namespace Dante.Infrastructure.Agentes.Sandbox;
 // * bubblewrap executável e, se algum perfil tem egress, o Python da ponte;
 // * SandboxDeSo:EscritaAutorizada: a lista explícita de providers que o host autoriza a escrever pelo sandbox. Cada um
 //   precisa de perfil na seção. Vazia ou ausente: o sandbox é composto, mas nenhum provider escreve por ele.
+// * SandboxDeSo:RevisaoAutorizada (#518, AD-173): a lista explícita de providers que o host autoriza a revisar pelo sandbox em modo de
+//   leitura. É independente da escrita, também exige perfil, e exige o Python da ponte de ferramentas. Vazia ou ausente: ninguém.
 // O que o host autoriza vira o ConfinamentoDeEscrita do Worker; o lançador e o driver ainda conferem o sandbox efetivo a
 // cada sessão (bwrap, perfil, credencial, raízes), e a falta recusa a sessão antes do processo.
 public sealed record ComposicaoDoSandboxDeSo(OpcoesSandboxDeSo Opcoes, IReadOnlyList<AgentKind> EscritaAutorizada)
 {
     public const string Secao = "SandboxDeSo";
+
+    public IReadOnlyList<AgentKind> RevisaoAutorizada { get; init; } = [];
+
+    // A capacidade que o Worker, a CLI local e a CLI remota conferem: a mesma nos três.
+    public Dante.Application.Agentes.ConfinamentoDeEscrita Confinamento() => new(EscritaAutorizada, RevisaoAutorizada);
 
     // Nulo: sandbox não composto (o comportamento de sempre).
     public static ComposicaoDoSandboxDeSo? DaConfiguracao(IConfiguration configuracao, string homeDoHost,
@@ -43,17 +50,26 @@ public sealed record ComposicaoDoSandboxDeSo(OpcoesSandboxDeSo Opcoes, IReadOnly
         if (opcoes.Provedores.Values.Any(perfil => perfil.Egress.Count > 0) && !existe(opcoes.Python))
             throw new ArgumentException($"{Secao}: Python da ponte de rede indisponível ({opcoes.Python}).");
 
+        var revisores = Autorizados(secao, opcoes, "RevisaoAutorizada");
+        // A revisão recebe o dante_coordenacao pela ponte (AD-105), que roda no Python mesmo sem egress.
+        if (revisores.Count > 0 && !existe(opcoes.Python))
+            throw new ArgumentException($"{Secao}: Python da ponte de ferramentas indisponível ({opcoes.Python}).");
+        return new ComposicaoDoSandboxDeSo(opcoes, Autorizados(secao, opcoes, "EscritaAutorizada")) { RevisaoAutorizada = revisores };
+    }
+
+    private static List<AgentKind> Autorizados(IConfigurationSection secao, OpcoesSandboxDeSo opcoes, string chave)
+    {
         var autorizados = new List<AgentKind>();
-        foreach (var item in secao.GetSection("EscritaAutorizada").GetChildren())
+        foreach (var item in secao.GetSection(chave).GetChildren())
         {
             if (!Enum.TryParse<AgentKind>(item.Value, ignoreCase: false, out var agente) || !Enum.IsDefined(agente) ||
                 item.Value != agente.ToString())
-                throw new ArgumentException($"Provider desconhecido em {Secao}:EscritaAutorizada: {item.Value}.");
+                throw new ArgumentException($"Provider desconhecido em {Secao}:{chave}: {item.Value}.");
             if (!opcoes.Provedores.ContainsKey(agente))
-                throw new ArgumentException($"{Secao}:EscritaAutorizada inclui {agente}, sem perfil em {Secao}:Provedores.");
+                throw new ArgumentException($"{Secao}:{chave} inclui {agente}, sem perfil em {Secao}:Provedores.");
             if (!autorizados.Contains(agente)) autorizados.Add(agente);
         }
-        return new ComposicaoDoSandboxDeSo(opcoes, autorizados);
+        return autorizados;
     }
 
     private static bool Executavel(string caminho) =>

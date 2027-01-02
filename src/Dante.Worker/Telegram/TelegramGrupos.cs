@@ -12,7 +12,7 @@ public sealed class TelegramGrupos(IServiceScopeFactory escopos)
 {
     internal const string Uso =
         "Uso: /grupo criar <nome> roteiro=implementar:<papel>,revisar:<papel>[,corrigir:<papel>],aprovar [rodadas=N] " +
-        "[repos=@alias,…] [duracao=minutos] [continuidade=<papel>,<papel>[,…] [limiar=98]] (participantes nas linhas " +
+        "[repos=@alias,…] [duracao=minutos] [continuidade=<papel>,<papel>[,…] [limiar=98] [revisores=<papel>,<papel>]] (participantes nas linhas " +
         "seguintes: <papel>=<handle> [escrita] [: " +
         "responsabilidades]) | /grupo criar <nome> coordenador=<papel> [repos=@alias,…] [duracao=minutos] " +
         "(participantes nas linhas seguintes, sem escrita) | /grupo ver|desativar|reativar|arquivar <nome> | " +
@@ -156,6 +156,8 @@ public sealed class TelegramGrupos(IServiceScopeFactory escopos)
                 yield return $"Continuidade por cota: {string.Join(" → ", c.Implementadores)} (preferência nesta ordem); " +
                     $"troca em {c.LimiarPercentual}% de qualquer janela, retorno abaixo de {c.LimiarDeRetorno}%, até " +
                     $"{c.MaximoDeTrocas} troca(s), reconsulta a cada {c.ReconsultaEmMinutos} min";
+            if (configuracao.Continuidade?.Revisores is { } revisores)
+                yield return $"Revisores: {string.Join(" → ", revisores)} (preferência nesta ordem; reserva só na falta de cota do anterior)";
         }
         foreach (var participante in versao.Participantes)
             yield return $"- {participante.Papel}: {participante.Handle}" +
@@ -196,7 +198,7 @@ public sealed class TelegramGrupos(IServiceScopeFactory escopos)
             RodadasDeRevisaoMaximas = lidas.Rodadas ?? (temCorrecao ? 2 : 0),
             Repositorios = lidas.Repositorios ?? [],
             DuracaoMaximaEmMinutos = lidas.Duracao is 0 ? null : lidas.Duracao,
-            Continuidade = Continuidade(lidas.Continuidade, lidas.Limiar)
+            Continuidade = Continuidade(lidas.Continuidade, lidas.Limiar, lidas.Revisores)
         };
     }
 
@@ -211,25 +213,26 @@ public sealed class TelegramGrupos(IServiceScopeFactory escopos)
             RodadasDeRevisaoMaximas = lidas.Rodadas,
             Repositorios = lidas.Repositorios,
             DuracaoMaximaEmMinutos = lidas.Duracao,
-            Continuidade = lidas.Continuidade is ["nenhuma"] ? null : Continuidade(lidas.Continuidade, lidas.Limiar),
+            Continuidade = lidas.Continuidade is ["nenhuma"] ? null : Continuidade(lidas.Continuidade, lidas.Limiar, lidas.Revisores),
             SemContinuidade = lidas.Continuidade is ["nenhuma"]
         };
     }
 
     // Continuidade por cota (#344): papéis na ordem de preferência e, opcionalmente, o limiar; o domínio valida.
-    private static PoliticaDeContinuidade? Continuidade(IReadOnlyList<string>? papeis, int? limiar)
+    private static PoliticaDeContinuidade? Continuidade(IReadOnlyList<string>? papeis, int? limiar, IReadOnlyList<string>? revisores)
     {
         if (papeis is null)
-            return limiar is null ? null : throw new ArgumentException("limiar= acompanha continuidade=<papel>,<papel>.");
-        return new PoliticaDeContinuidade(papeis, limiar ?? PoliticaDeContinuidade.LimiarPadrao);
+            return limiar is null && revisores is null ? null
+                : throw new ArgumentException("limiar= e revisores= acompanham continuidade=<papel>,<papel>.");
+        return new PoliticaDeContinuidade(papeis, limiar ?? PoliticaDeContinuidade.LimiarPadrao, Revisores: revisores);
     }
 
     private static (IReadOnlyList<PassoDoRoteiro>? Roteiro, int? Rodadas, IReadOnlyList<string>? Repositorios, int? Duracao,
-        string? Coordenador, IReadOnlyList<string>? Continuidade, int? Limiar) Opcoes(string[] opcoes)
+        string? Coordenador, IReadOnlyList<string>? Continuidade, int? Limiar, IReadOnlyList<string>? Revisores) Opcoes(string[] opcoes)
     {
         IReadOnlyList<PassoDoRoteiro>? roteiro = null;
         int? rodadas = null, duracao = null, limiar = null;
-        IReadOnlyList<string>? continuidade = null;
+        IReadOnlyList<string>? continuidade = null, revisores = null;
         IReadOnlyList<string>? repositorios = null;
         string? coordenador = null;
         foreach (var opcao in opcoes)
@@ -256,6 +259,9 @@ public sealed class TelegramGrupos(IServiceScopeFactory escopos)
                     continuidade = valor.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         .Select(papel => papel.ToLowerInvariant()).ToArray();
                     break;
+                case "revisores":
+                    revisores = valor.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    break;
                 case "limiar":
                     limiar = Numero(valor, chave);
                     break;
@@ -266,7 +272,7 @@ public sealed class TelegramGrupos(IServiceScopeFactory escopos)
                     throw new ArgumentException($"Opção desconhecida: {chave}. {Uso}");
             }
         }
-        return (roteiro, rodadas, repositorios, duracao, coordenador, continuidade, limiar);
+        return (roteiro, rodadas, repositorios, duracao, coordenador, continuidade, limiar, revisores);
     }
 
     private static PassoDoRoteiro PassoInformado(string texto)

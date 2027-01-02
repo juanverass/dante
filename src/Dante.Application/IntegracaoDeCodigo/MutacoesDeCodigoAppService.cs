@@ -23,7 +23,9 @@ public sealed class MutacoesDeCodigoAppService(
     IDisparosDeCi? disparos = null,
     IIssueDaEsteiraRepository? issuesDaEsteira = null,
     IPoliticasDaEsteira? politicas = null,
-    IEventoDeOrquestracaoRepository? eventos = null) : IMutacoesDeCodigoAppService
+    IEventoDeOrquestracaoRepository? eventos = null,
+    IEtapaDaExecucaoRepository? etapas = null,
+    IParticipanteDaExecucaoRepository? participantes = null) : IMutacoesDeCodigoAppService
 {
     // O que cada ação faz no provedor, fixo no payload: mudar o alcance de uma ação é mudar o hash.
     public static IReadOnlyList<string> Capacidades(DefinicaoDeAcao acao) => acao.Nome switch
@@ -71,7 +73,7 @@ public sealed class MutacoesDeCodigoAppService(
         var nome = CodigoValidator.ExigirBranchDoDante(branch);
         if (titulo is not null && ProtecaoDeSegredos.ContemSegredo(titulo))
             throw new ArgumentException("O título parece conter uma credencial; reescreva sem ela.");
-        var (repositorio, parametros) = await FatosDoPullRequestAsync(alias, issue, nome, titulo?.Trim(), execucao.Codigo,
+        var (repositorio, parametros) = await FatosDoPullRequestAsync(alias, issue, nome, titulo?.Trim(), execucao, null,
             cancellationToken);
         return await PedirAsync(dono, execucao, CatalogoDeAcoes.AbrirPullRequest, repositorio, parametros, cancellationToken);
     }
@@ -92,7 +94,7 @@ public sealed class MutacoesDeCodigoAppService(
         string alias, int issue, int pullRequest, CancellationToken cancellationToken = default)
     {
         var execucao = await ExecucaoDoDonoAsync(dono, idExecucao, cancellationToken);
-        var (repositorio, parametros) = await FatosDoEncaminhamentoAsync(alias, issue, pullRequest, execucao, null,
+        var (repositorio, parametros) = await FatosDoEncaminhamentoAsync(alias, issue, pullRequest, execucao, null, null,
             cancellationToken);
         return await PedirAsync(dono, execucao, CatalogoDeAcoes.EncaminharParaRevisao, repositorio, parametros,
             cancellationToken);
@@ -462,14 +464,14 @@ public sealed class MutacoesDeCodigoAppService(
 
     // A branch publicada no provedor (o head esperado é o SHA dela agora) e a Issue aberta e reivindicada.
     private async Task<(RepositorioDeCodigo, string)> FatosDoPullRequestAsync(string alias, int issue, string branch,
-        string? titulo, string codigo, CancellationToken cancellationToken)
+        string? titulo, Execucao execucao, string? corpoDoPedido, CancellationToken cancellationToken)
     {
         var (repositorio, baseLida) = await RepositorioAsync(alias, cancellationToken);
         var lida = await IssueReivindicadaAsync(repositorio, issue, cancellationToken);
         var head = await provedor.ObterShaDaBranchAsync(repositorio, branch, cancellationToken) ??
             throw new InvalidOperationException($"A branch {branch} não existe no provedor; publique-a antes. Nada foi pedido.");
-        var corpo = $"Closes #{issue}\n\nPR aberta pelo D.A.N.T.E. a partir da execução {codigo}: branch `{branch}` em " +
-                    $"`{head[..12]}`. Revisão e merge são humanos.";
+        var corpo = $"Closes #{issue}\n\nPR aberta pelo D.A.N.T.E. a partir da execução {execucao.Codigo}: branch `{branch}` em " +
+                    $"`{head[..12]}`. Revisão e merge são humanos.{await RevisaoAutomaticaAsync(execucao, corpoDoPedido, cancellationToken)}";
         return (repositorio, Json(new Dictionary<string, string>
         {
             ["base_branch"] = baseLida.BranchPadrao,
@@ -510,7 +512,7 @@ public sealed class MutacoesDeCodigoAppService(
     // PR no GitHub não é prova (qualquer pessoa escreve "Closes #n"); o ledger é. O head lido agora prende o pedido.
     // headDoPedido: na remontagem, o head gravado no pedido; nulo ao pedir.
     private async Task<(RepositorioDeCodigo, string)> FatosDoEncaminhamentoAsync(string alias, int issue, int pullRequest,
-        Execucao execucao, string? headDoPedido, CancellationToken cancellationToken)
+        Execucao execucao, string? headDoPedido, string? comentarioDoPedido, CancellationToken cancellationToken)
     {
         var (repositorio, _) = await RepositorioAsync(alias, cancellationToken);
         var lida = await IssueReivindicadaAsync(repositorio, issue, cancellationToken);
@@ -548,7 +550,8 @@ public sealed class MutacoesDeCodigoAppService(
             (headDoPedido is null || string.Equals(headDoPedido, pr.ShaDoHead, StringComparison.OrdinalIgnoreCase)))
             throw new RemontagemRecusadaComAvisoException(IntervencaoNaPr(pullRequest, pr.BranchDoHead, pr.ShaDoHead, publicado));
         var comentario = $"Issue encaminhada para revisão pelo D.A.N.T.E. a partir da execução {execucao.Codigo}: " +
-                         $"PR #{pr.Numero} em `{pr.ShaDoHead[..12]}`. Revisão e merge são humanos.";
+                         $"PR #{pr.Numero} em `{pr.ShaDoHead[..12]}`. Revisão e merge são humanos." +
+                         await RevisaoAutomaticaAsync(execucao, comentarioDoPedido, cancellationToken);
         return (repositorio, Json(new Dictionary<string, string>
         {
             ["adicionar"] = TransicoesDeStatus.EmRevisao,
@@ -759,12 +762,12 @@ public sealed class MutacoesDeCodigoAppService(
         }
         else if (ReferenceEquals(acao, CatalogoDeAcoes.AbrirPullRequest))
             fatos = await FatosDoPullRequestAsync(alias, Inteiro("issue"), Parametro("branch"), Parametro("titulo"),
-                execucao.Codigo, cancellationToken);
+                execucao, Parametro("corpo"), cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.ComentarRevisao))
             fatos = await FatosDoComentarioAsync(alias, Inteiro("pull_request"), Parametro("corpo"), cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.EncaminharParaRevisao))
             fatos = await FatosDoEncaminhamentoAsync(alias, Inteiro("issue"), Inteiro("pull_request"), execucao,
-                PayloadDaAcao.Parametro(aprovacao.Payload, "head"), cancellationToken);
+                PayloadDaAcao.Parametro(aprovacao.Payload, "head"), Parametro("comentario"), cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.DispararCi))
             fatos = await FatosDoDisparoAsync(alias, Inteiro("pull_request"), execucao, aprovacao.Id, cancellationToken);
         else if (ReferenceEquals(acao, CatalogoDeAcoes.AtualizarBranch))
@@ -781,6 +784,26 @@ public sealed class MutacoesDeCodigoAppService(
     }
 
     // ---- apoio ----
+
+    private const string MarcaDaRevisaoAutomatica = "\n\nRevisão automática: ";
+
+    // Quem revisou o que foi entregue (#518, AD-173), lido do ledger: o agente e o provider da última revisão concluída desta execução, e
+    // se foi a reserva. O pedido gravado antes desta versão não tem a linha: na remontagem, ele continua sem ela, com o mesmo hash.
+    private async Task<string> RevisaoAutomaticaAsync(Execucao execucao, string? textoDoPedido, CancellationToken cancellationToken)
+    {
+        if (etapas is null || participantes is null ||
+            textoDoPedido is not null && !textoDoPedido.Contains(MarcaDaRevisaoAutomatica, StringComparison.Ordinal)) return "";
+        var revisao = (await etapas.ListarDaExecucaoAsync(execucao.Id, cancellationToken))
+            .Where(e => e is { Passo: Domain.Grupos.TipoDePassoDoRoteiro.Revisar, Estado: EstadoDaEtapa.Concluida, Agente: not null })
+            .MaxBy(e => e.Numero);
+        if (revisao is null) return "";
+        var agente = (await participantes.ListarDaExecucaoAsync(execucao.Id, cancellationToken)).SingleOrDefault(p => p.Papel == revisao.Papel);
+        var reserva = eventos is not null && (await eventos.ConsultarDoTipoAsync([execucao.Id], TipoDeEventoDeOrquestracao.RevisorTrocado,
+            cancellationToken)).Any(e => e.IdEtapa == revisao.Id);
+        return $"{MarcaDaRevisaoAutomatica}provider {revisao.Agente}, agente {agente?.HandleDoAgente ?? revisao.Papel}" +
+               $"{(reserva ? " (revisor reserva, por falta de cota do preferido)" : "")}, rodada {revisao.Rodada}, em sessão própria, " +
+               "confinada e somente leitura.";
+    }
 
     private async Task<PedidoDeAcaoDto> PedirAsync(ProprietarioDaExecucao dono, Execucao execucao, DefinicaoDeAcao acao,
         RepositorioDeCodigo repositorio, string parametros, CancellationToken cancellationToken) =>

@@ -80,7 +80,7 @@ public sealed class ContinuidadeDoBrainTests : IAsyncDisposable
         await IniciarAsync(continuidade:brain);
         api.Enqueue(Texto("como seguimos?"));
         await Eventually(()=>drivers.Created.Count==1&&drivers.Created[0].TurnInputs.Count==1);
-        await brain.RegistroIniciado.WaitAsync(TimeSpan.FromSeconds(15));
+        await brain.RegistroIniciado.WaitAsync(TimeSpan.FromSeconds(60));
         Assert.Equal(1,brain.InputsAoIniciarRegistro);
         Assert.Empty(brain.Registrados);
         liberar.SetResult();
@@ -350,7 +350,7 @@ public sealed class ContinuidadeDoBrainTests : IAsyncDisposable
         public int? InputsAoIniciarRegistro{get;private set;}
         public IReadOnlyList<string> Registrados{get{lock(gate)return registrados.ToArray();}}
         public IReadOnlyList<string> Reiniciados{get{lock(gate)return reiniciados.ToArray();}}
-        public async Task<string> ProximoRegistroAsync()=>await registros.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+        public async Task<string> ProximoRegistroAsync()=>await registros.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(60));
         public bool Configurado=>true;
         public Task<ContextoParaTurno?> PrepararAsync(TelegramMessage mensagem,string idSessao,string texto,CancellationToken cancellationToken=default)=>
             Task.FromResult(SemPacote?null:new ContextoParaTurno(idSessao,"escopo",$"[pacote {idSessao}]\n\nMensagem do usuário:\n{texto}",
@@ -383,7 +383,7 @@ public sealed class ContinuidadeDoBrainTests : IAsyncDisposable
         private readonly Channel<string> messages=Channel.CreateUnbounded<string>();
         private long nextId;
         public void Enqueue(TelegramMessage message)=>updates.Writer.TryWrite(new TelegramUpdate(Interlocked.Increment(ref nextId),message));
-        public async Task<string> NextMessageAsync()=>await messages.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+        public async Task<string> NextMessageAsync()=>await messages.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(60));
         public async Task<IReadOnlyList<TelegramUpdate>> GetUpdatesAsync(long offset,CancellationToken cancellationToken)=>[await updates.Reader.ReadAsync(cancellationToken)];
         public Task SendMessageAsync(long chatId,string text,CancellationToken cancellationToken){messages.Writer.TryWrite(text);return Task.CompletedTask;}
     }

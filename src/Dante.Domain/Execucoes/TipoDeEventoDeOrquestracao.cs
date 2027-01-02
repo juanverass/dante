@@ -84,5 +84,8 @@ public enum TipoDeEventoDeOrquestracao
     // A esteira decidiu interromper a correção de uma PR devolvida pela revisão humana (#240, AD-165). Dados: o motivo, já redigido. A
     // partir dele, a vez só devolve a Issue a status:review e termina: nada mais é escrito nem publicado, mesmo que a recusa que a parou
     // desapareça depois. Acrescentado no fim: o tipo é gravado como número.
-    CorrecaoInterrompida
+    CorrecaoInterrompida,
+    // A revisão passou a outro revisor da lista do grupo por cota (#518, AD-173), antes de abrir sessão; a etapa é a nova, com o papel e o
+    // agente que revisam. Dados: papéis e providers de quem saiu e de quem assumiu, a etapa substituída, o motivo e o reset conhecido.
+    RevisorTrocado
 }

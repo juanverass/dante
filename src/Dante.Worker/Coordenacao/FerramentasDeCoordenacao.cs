@@ -57,8 +57,10 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
         if (descartado || request.Observer is null || Perfil(request) is not { } perfil) return [];
         // Leitura isolada (#401, AD-105): a coordenação só é oferecida com o gateway, o caso de uso do perfil e o ledger
         // respondendo. Sem eles, nada é oferecido e o SessionRegistry recusa a sessão antes da CLI, em vez de a falha
-        // aparecer só na primeira chamada. As demais sessões (inclusive a revisão confinada do Codex) não mudam.
-        if (request.RegisteredAgent!.LeituraIsolada && !await DisponivelAsync(request.RegisteredAgent.Coordenacao, perfil, ct))
+        // aparecer só na primeira chamada. A revisão pelo sandbox de SO (#518, AD-173) segue a mesma regra; a do Codex e as demais
+        // sessões não mudam.
+        if ((request.RegisteredAgent!.LeituraIsolada || perfil == PerfilDeCoordenacao.Revisao && request.Agent != AgentKind.Codex) &&
+            !await DisponivelAsync(request.RegisteredAgent, perfil, ct))
             return [];
         return Abrir(sessionId, request, perfil);
     }
@@ -90,7 +92,10 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
             new(ServidorMcpDeCoordenacao.Nome, executavel,
                 [.. prefixo, ServidorMcpDeCoordenacao.Argumento, .. doPerfil, "--pipe", nome],
                 new Dictionary<string, string> { [ServidorMcpDeCoordenacao.VariavelDoToken] = token },
-                ServidorMcpDeCoordenacao.DeLeitura(perfil), ServidorMcpDeCoordenacao.PreAutorizadas(perfil))
+                // Na revisão pelo sandbox de SO (#518, AD-173), entregar o veredito não pede aprovação: ninguém a daria, e o caso de
+                // uso já o confere pelo escopo da sessão. O Codex continua com a autorização da própria CLI.
+                ServidorMcpDeCoordenacao.DeLeitura(perfil), perfil == PerfilDeCoordenacao.Revisao && request.Agent != AgentKind.Codex
+                    ? [ServidorMcpDeCoordenacao.EntregarResultado] : ServidorMcpDeCoordenacao.PreAutorizadas(perfil))
             {
                 // Leitura isolada (#401, AD-105): o mesmo processo stdio, num sandbox próprio, com o pipe, o token e o perfil
                 // deste canal. O token vai só ao ambiente desse processo, nunca ao sandbox do agente.
@@ -101,39 +106,43 @@ public sealed class FerramentasDeCoordenacao(IServiceScopeFactory escopos, ILogg
         ];
     }
 
-    // Disponibilidade da coordenação para a leitura isolada (#401, AD-105): o gateway, o caso de uso que o perfil usa e uma
+    // Disponibilidade da coordenação para as sessões do sandbox de SO (#401, AD-105; revisão, #518): o gateway, o caso de uso que o perfil usa e uma
     // leitura real do ledger pela execução do escopo, com prazo curto. Qualquer falha (sem banco, serviço não registrado,
     // conexão recusada, prazo) é indisponibilidade; nada é criado.
-    private async Task<bool> DisponivelAsync(EscopoDeCoordenacao? coordenacao, PerfilDeCoordenacao perfil, CancellationToken ct)
+    private async Task<bool> DisponivelAsync(AgenteDaSessao agente, PerfilDeCoordenacao perfil, CancellationToken ct)
     {
-        var controle = coordenacao switch
+        var execucao = agente.Coordenacao switch
         {
-            CoordenacaoDaOrigem origem => origem.Controle,
-            CoordenacaoDaDelegacao delegacao => delegacao.Entrega.Controle,
-            CoordenacaoDoCoordenador coordenador => coordenador.Entrega.Controle,
-            _ => null
+            CoordenacaoDaOrigem origem => origem.Controle.Alvo.IdExecucao,
+            CoordenacaoDaDelegacao delegacao => delegacao.Entrega.Controle.Alvo.IdExecucao,
+            CoordenacaoDoCoordenador coordenador => coordenador.Entrega.Controle.Alvo.IdExecucao,
+            _ => agente.EscopoDaRevisao?.IdExecucao
         };
-        if (controle is null) return false;
+        if (execucao is not { } idExecucao) return false;
         try
         {
             using var prazo = CancellationTokenSource.CreateLinkedTokenSource(ct);
             prazo.CancelAfter(TimeSpan.FromSeconds(5));
             await using var escopo = escopos.CreateAsyncScope();
             var servicos = escopo.ServiceProvider;
-            object? doPerfil = perfil is PerfilDeCoordenacao.Planejamento or PerfilDeCoordenacao.Sintese
-                ? servicos.GetService<ICoordenacoesAppService>() : servicos.GetService<IDelegacoesAppService>();
+            object? doPerfil = perfil switch
+            {
+                PerfilDeCoordenacao.Planejamento or PerfilDeCoordenacao.Sintese => servicos.GetService<ICoordenacoesAppService>(),
+                PerfilDeCoordenacao.Revisao => servicos.GetService<IRoteirosAppService>(),
+                _ => servicos.GetService<IDelegacoesAppService>()
+            };
             if (servicos.GetService<IGatewayDeFerramentas>() is null || doPerfil is null ||
                 servicos.GetService<IFilaDeExecucoesAppService>() is not { } fila)
             {
-                logger.LogWarning("dante_coordenacao indisponível para a sessão isolada: serviços da orquestração ausentes.");
+                logger.LogWarning("dante_coordenacao indisponível para a sessão no sandbox: serviços da orquestração ausentes.");
                 return false;
             }
-            await fila.CancelamentoSolicitadoAsync(controle.Alvo.IdExecucao, prazo.Token);
+            await fila.CancelamentoSolicitadoAsync(idExecucao, prazo.Token);
             return true;
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            logger.LogWarning("dante_coordenacao indisponível para a sessão isolada ({ErrorType}).", exception.GetType().Name);
+            logger.LogWarning("dante_coordenacao indisponível para a sessão no sandbox ({ErrorType}).", exception.GetType().Name);
             return false;
         }
     }

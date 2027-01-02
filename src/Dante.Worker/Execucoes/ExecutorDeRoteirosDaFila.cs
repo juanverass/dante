@@ -180,7 +180,12 @@ public sealed class ExecutorDeRoteirosDaFila(
         var participante = roteiro.Participantes.Single(p => p.Papel == passo.Papel);
         // O host antes da conta (#469, AD-148): sem disco nada começa, e o revisor só é chamado com o resultado da validação.
         if (espaco?.Falta() is { } falta) throw new AmbienteIndisponivelException(falta, DateTimeOffset.UtcNow + EsperaPorEspaco);
-        if (passo.Passo == TipoDePassoDoRoteiro.Revisar) await ExigirValidacaoAsync(alvo, controle, roteiro, cancellationToken);
+        if (passo.Passo == TipoDePassoDoRoteiro.Revisar)
+        {
+            await ExigirValidacaoAsync(alvo, controle, roteiro, cancellationToken);
+            // Depois da validação e antes da vaga: quem revisa é decidido pela cota, na ordem do grupo (#518, AD-173).
+            if (await RevisorTrocadoAsync(alvo, controle, roteiro, passo, cancellationToken)) return;
+        }
         // Conta do provider (#369, AD-96): a vaga fica ocupada até o fim da primeira sessão do passo; a validação no host e a
         // gravação correm sem ela, e a sessão de correção a ocupa de novo (#498, AD-164). Sem vaga, cota ou credencial,
         // ContaIndisponivelException, e o processador devolve o trabalho sem contar tentativa. Com continuidade, quem lê a
@@ -190,8 +195,10 @@ public sealed class ExecutorDeRoteirosDaFila(
         // Sob autorização com prazo não há limite, mas a sessão conta: se a operação a substituir no meio, o limite já a enxerga.
         // A readmissão da correção relê o limite vigente do projeto (AD-154): pausada ou revogada a autorização, o passo iniciado termina
         // com o último limite; assumido por outra operação, vale o dela.
+        // Credencial conferida e reservada em toda sessão pelo sandbox de SO, também a da revisão (#518, AD-173).
         using var vagas = new VagasDoPasso(sessoesPorProjeto, daEsteira?.Alias, daEsteira?.Sessoes ?? int.MaxValue, contas,
-            versao.Configuracao.Driver, escrita: passo.Passo != TipoDePassoDoRoteiro.Revisar,
+            versao.Configuracao.Driver, escrita: passo.Passo != TipoDePassoDoRoteiro.Revisar ||
+                confinamento.OrigemDaRevisao(versao.Configuracao.Driver) == OrigemDoConfinamento.SandboxDeSo,
             conferirCota: roteiro.Continuidade is null || passo.Passo == TipoDePassoDoRoteiro.Revisar,
             limiteVigente: daEsteira is null ? null : token => LimiteVigenteDoProjetoAsync(alvo.IdExecucao, token));
         await vagas.OcuparAsync(cancellationToken);
@@ -673,7 +680,37 @@ public sealed class ExecutorDeRoteirosDaFila(
                 DateTimeOffset.UtcNow + RoteirosAppService.EsperaDaValidacao(tentativas + 1));
     }
 
-    // Revisar: diff e hash da worktree, sessão Codex somente leitura com o dante_coordenacao no escopo, veredito.
+    // Revisores em ordem de preferência (#518, AD-173). Verdadeiro: outro revisor assumiu, com etapa e trabalho próprios, e este terminou.
+    // Todos sem cota: o passo volta à fila até o reset mais próximo, sem contar tentativa. Sem a lista no grupo, nada muda. A troca é antes
+    // de qualquer sessão: o revisor interrompido pelo limite não deixa nada a quem assume, que refaz a revisão inteira sobre o mesmo hash.
+    private async Task<bool> RevisorTrocadoAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, RoteiroDaExecucaoDto roteiro,
+        PassoExecutadoDto passo, CancellationToken cancellationToken)
+    {
+        if (contas is null || roteiro.Continuidade?.Politica.Revisores is null ||
+            await controle.DecidirRevisorAsync(confinamento, contas, cancellationToken) is not { } decisao) return false;
+        if (decisao.Papel is null)
+            throw new ContaIndisponivelException(decisao.Motivo, EsperaDoRevisor(decisao.AguardarAte, DateTimeOffset.UtcNow));
+        if (decisao.Papel == passo.Papel) return false;
+        var troca = await controle.TrocarRevisorAsync(decisao.Papel, decisao.Motivo, decisao.AguardarAte, CancellationToken.None);
+        sinal.Sinalizar();
+        logger.LogInformation("Roteiro {Execucao}: a revisão da rodada {Rodada} passa de {De} a {Para} por cota.", alvo.Codigo, passo.Rodada,
+            troca.De, troca.Para);
+        await AvisarSemFalharAsync(roteiro, $"Roteiro {roteiro.Codigo}: a revisão da rodada {passo.Rodada} passa de {troca.De} " +
+            $"({troca.ProviderDe}) a {troca.Para} ({troca.ProviderPara}), em sessão nova, confinada e somente leitura. Motivo: " +
+            $"{troca.Motivo}." + (troca.ResetEm is { } reset ? $" Reset em {reset.UtcDateTime:yyyy-MM-dd HH:mm} UTC." : "") +
+            " A próxima revisão volta ao preferido se ele tiver cota.");
+        return true;
+    }
+
+    // Reconsulta mesmo com reset distante: a janela pode mudar antes.
+    internal static DateTimeOffset EsperaDoRevisor(DateTimeOffset? reset, DateTimeOffset agora)
+    {
+        var ate = reset ?? agora + TimeSpan.FromMinutes(15);
+        return ate > agora + TimeSpan.FromHours(1) ? agora + TimeSpan.FromHours(1)
+            : ate < agora + TimeSpan.FromMinutes(1) ? agora + TimeSpan.FromMinutes(1) : ate;
+    }
+
+    // Revisar: diff e hash da worktree, sessão confinada somente leitura com o dante_coordenacao no escopo, veredito.
     private async Task RevisarAsync(AlvoDoTrabalhoDto alvo, ExecucaoSobPosse controle, RoteiroDaExecucaoDto roteiro,
         PassoExecutadoDto passo, ParticipanteDaExecucaoDto participante, VersaoDoAgenteDto versao, VagasDoPasso vagas, string objetivo,
         CancellationToken cancellationToken)
@@ -751,6 +788,8 @@ public sealed class ExecutorDeRoteirosDaFila(
             if (await VereditoAsync(alvo.IdEtapa, CancellationToken.None) is null)
             {
                 var ate = await registro;
+                // Com outro revisor na lista (#518, AD-173), o passo volta já à fila, e a próxima reivindicação decide quem revisa.
+                if (roteiro.Continuidade?.Politica.Revisores is not null) ate = DateTimeOffset.UtcNow;
                 throw new ContaIndisponivelException($"a conta {configuracao.Driver} atingiu o limite do provider na revisão", ate);
             }
             resultado = new ResultadoDaEtapaDto(EstadoDaEtapa.Concluida);

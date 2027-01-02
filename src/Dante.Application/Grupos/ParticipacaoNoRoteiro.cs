@@ -10,9 +10,9 @@ namespace Dante.Application.Grupos;
 // * Implementar e corrigir: capacidade implementar, escrita na versão do agente e driver com confinamento de escrita
 //   conferido pelo host (ConfinamentoDeEscrita do Worker, AD-79): qualquer provider que o host confine e autorize, sem
 //   provider fixo no papel. Sem a composição opt-in, só o sandbox da própria CLI (Codex).
-// * Revisar: capacidade revisar e revisão confinada (sandbox somente leitura da própria CLI, hoje só o Codex), porque a
-//   revisão precisa do dante_coordenacao, que roda fora do sandbox de SO (AD-78). O papel que revisa nunca escreve
-//   (domínio, ConfiguracaoDoGrupo).
+// * Revisar: capacidade revisar e revisão confinada conferida pelo host (a mesma instância de ConfinamentoDeEscrita): o Codex
+//   pela própria CLI, outro provider só com a revisão autorizada no sandbox de SO (#518, AD-173). O papel que revisa nunca
+//   escreve (domínio, ConfiguracaoDoGrupo).
 // * PodeEscrever do participante nunca passa do PodeEscrever da versão do agente.
 // * Implementador da continuidade por cota (#344): capacidade implementar e escrita, como quem implementa. O
 //   confinamento autorizado pelo host é exigido de quem o roteiro põe em implementar/corrigir (o grupo precisa poder
@@ -33,6 +33,14 @@ internal static class ParticipacaoNoRoteiro
             if (agente.PerfilPadrao == AgentPermissionProfile.Plan)
                 return $"O agente {handle} não tem modo padrão de escrita, exigido na continuidade (papel {participante.Papel}).";
         }
+        // Reserva da revisão (#518, AD-173): o mesmo que se exige do revisor do passo, que passa pela conferência do roteiro logo abaixo.
+        if (continuidade?.Revisa(participante.Papel) == true && roteiro.All(passo => passo.Papel != participante.Papel))
+        {
+            if (!agente.Capacidades.Contains(CapacidadeDoAgente.Revisar))
+                return $"O agente {handle} não declara a capacidade revisar, exigida na lista de revisores (papel {participante.Papel}).";
+            if (confinamento.RecusaDaRevisaoConfinada(agente.Driver) is { } recusaDaReserva)
+                return $"O papel {participante.Papel} ({handle}) revisa: {recusaDaReserva}";
+        }
         foreach (var passo in roteiro.Where(passo => passo.Papel == participante.Papel))
         {
             var (capacidade, acao) = passo.Tipo switch
@@ -47,7 +55,7 @@ internal static class ParticipacaoNoRoteiro
             if (passo.Escreve && confinamento.Recusa(agente.Driver) is { } recusa)
                 return $"O papel {participante.Papel} ({handle}) escreve: {recusa}";
             if (passo.Tipo == TipoDePassoDoRoteiro.Revisar &&
-                ConfinamentoDeEscrita.RecusaDaRevisaoConfinada(agente.Driver) is { } recusaDaRevisao)
+                confinamento.RecusaDaRevisaoConfinada(agente.Driver) is { } recusaDaRevisao)
                 return $"O papel {participante.Papel} ({handle}) revisa: {recusaDaRevisao}";
         }
         return null;

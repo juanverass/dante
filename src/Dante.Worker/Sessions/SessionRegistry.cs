@@ -116,6 +116,11 @@ public sealed class SessionRegistry(
                 throw new AgentProtocolException(
                     $"A ferramenta {unavailable} concedida a esta sessão isolada está indisponível (banco, escopo autorizado " +
                     "ou credencial); nada foi iniciado.");
+            // Revisão pelo sandbox de SO (#518, AD-173): sem o dante_coordenacao não há como registrar o veredito, então nada inicia.
+            if (request.RegisteredAgent is { LeituraConfinada: true } &&
+                confinamento.OrigemDaRevisao(request.Agent) == OrigemDoConfinamento.SandboxDeSo && granted is not { Count: 1 })
+                throw new AgentProtocolException($"A ferramenta {ServidorMcpDeCoordenacao.Nome} da revisão está indisponível (banco ou " +
+                    "serviços da orquestração); nada foi iniciado.");
             // Memória do projeto (#421, AD-123): fixada pelo orquestrador, precisa chegar como o dante_brain no modo da
             // memória, em qualquer sessão (com ou sem repositório). Canal que não abriu, provedor ausente ou servidor filtrado
             // recusam antes da CLI: a sessão nunca segue sem a memória que lhe foi resolvida.
@@ -1264,15 +1269,14 @@ public sealed class SessionRegistry(
             if (confinamento.Recusa(request.Agent) is { } recusa) return recusa;
         }
         // Revisão confinada de um Roteiro (#308): só sessão reservada, em plan, num repositório, com escopo e com o
-        // driver que confirma sandbox somente leitura (Codex). Nunca junto com a escrita.
+        // driver cuja revisão o host confina (Codex pela própria CLI; outro, pelo sandbox de SO autorizado, #518). Nunca com a escrita.
         if (registered.LeituraConfinada)
         {
             if (registered.EscritaConfinada || request.Observer is null || registered.EscopoDaRevisao is null)
                 return "Sessão de revisão confinada só existe para a etapa de revisão de um roteiro.";
             if (request.Profile != AgentPermissionProfile.Plan || request.Context.Mode != JobExecutionMode.Repository)
                 return "Sessão de revisão confinada exige perfil plan e repositório.";
-            if (request.Agent != AgentKind.Codex)
-                return "A revisão de um roteiro roda numa sessão Codex com sandbox somente leitura; use um agente Codex.";
+            if (confinamento.RecusaDaRevisaoConfinada(request.Agent) is { } recusaDaRevisao) return recusaDaRevisao;
         }
         // Leitura isolada (#401, AD-105): sem repositório nem vínculo, nunca junto com escrita ou revisão confinada. O driver
         // ainda confere o sandbox de SO efetivo e recusa sem ele.

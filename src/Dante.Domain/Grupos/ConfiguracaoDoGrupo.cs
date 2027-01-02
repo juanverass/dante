@@ -102,14 +102,20 @@ public sealed class ConfiguracaoDoGrupo
     {
         if (Modo != ModoDeCoordenacao.Roteiro) return null;
         foreach (var passo in Roteiro)
-        {
-            if (passo.Tipo != TipoDePassoDoRoteiro.Revisar || DoPapel(Participantes, passo.Papel) is not { } revisor)
-                continue;
-            foreach (var participante in Participantes)
-                if (participante.Papel != revisor.Papel && participante.IdAgente == revisor.IdAgente &&
-                    EscreveNoRoteiro(participante.Papel))
-                    return (revisor.Papel, participante.Papel);
-        }
+            if (passo.Tipo == TipoDePassoDoRoteiro.Revisar && ConflitoDoRevisor(passo.Papel) is { } conflito) return conflito;
+        // As reservas (#518, AD-173) seguem a mesma regra do revisor do passo.
+        if (Continuidade?.Revisores is { } revisores)
+            foreach (var papel in revisores)
+                if (ConflitoDoRevisor(papel) is { } conflito) return conflito;
+        return null;
+    }
+
+    private (string PapelQueRevisa, string PapelQueEscreve)? ConflitoDoRevisor(string? papel)
+    {
+        if (DoPapel(Participantes, papel) is not { } revisor) return null;
+        foreach (var participante in Participantes)
+            if (participante.Papel != revisor.Papel && participante.IdAgente == revisor.IdAgente && EscreveNoRoteiro(participante.Papel))
+                return (revisor.Papel, participante.Papel);
         return null;
     }
 
@@ -309,10 +315,10 @@ public sealed class ConfiguracaoDoGrupo
                     $"O papel {participante.Papel} revisa e não pode ter escrita no grupo.", nameof(Roteiro));
         }
         // Implementar exige escrita e revisar a recusa: os dois nunca caem no mesmo papel. Um implementador da
-        // continuidade executa os passos de escrita quando é o ativo.
+        // continuidade executa os passos de escrita quando é o ativo; um revisor reserva, a revisão sem cota do preferido (#518).
         foreach (var participante in Participantes)
         {
-            var executa = Continuidade?.Implementa(participante.Papel) ?? false;
+            var executa = Continuidade is { } politica && (politica.Implementa(participante.Papel) || politica.Revisa(participante.Papel));
             foreach (var passo in Roteiro) executa |= passo.Papel == participante.Papel;
             if (!executa)
                 throw new ArgumentException($"O papel {participante.Papel} não executa nenhum passo do roteiro.",
@@ -338,7 +344,29 @@ public sealed class ConfiguracaoDoGrupo
             if (passo.Escreve && !continuidade.Implementa(passo.Papel))
                 throw new ArgumentException(
                     $"O papel {passo.Papel} executa {Nome(passo.Tipo)} e precisa estar na continuidade.", nameof(continuidade));
+        if (continuidade.Revisores is { } revisores) ValidarRevisores(revisores);
         return continuidade;
+    }
+
+    // Revisores em ordem de preferência (#518, AD-173): o primeiro é o do passo revisar; todos estão no grupo e nenhum escreve.
+    private void ValidarRevisores(IReadOnlyList<string> revisores)
+    {
+        foreach (var papel in revisores)
+        {
+            var participante = DoPapel(Participantes, papel)
+                ?? throw new ArgumentException($"A lista de revisores usa o papel {papel}, que não está no grupo.", nameof(revisores));
+            if (participante.PodeEscrever)
+                throw new ArgumentException($"O papel {papel} revisa e não pode ter escrita no grupo.", nameof(revisores));
+        }
+        var revisa = false;
+        foreach (var passo in Roteiro)
+        {
+            if (passo.Tipo != TipoDePassoDoRoteiro.Revisar) continue;
+            revisa = true;
+            if (passo.Papel != revisores[0])
+                throw new ArgumentException($"O primeiro revisor da lista precisa ser o do passo revisar ({passo.Papel}).", nameof(revisores));
+        }
+        if (!revisa) throw new ArgumentException("O roteiro não tem o passo revisar; a lista de revisores não se aplica.", nameof(revisores));
     }
 
     private static string? NormalizarTexto(string? valor)

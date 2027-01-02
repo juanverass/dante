@@ -373,6 +373,46 @@ public sealed partial class MutacoesDeCodigoPostgreSqlTests : IDisposable
             });
         });
 
+    // #518 (AD-173): a PR diz o provider que revisou. O pedido gravado antes da linha existir continua valendo, sem ela, com o mesmo hash.
+    [PostgreSqlFact]
+    public async Task APrDizQuemRevisouSemInvalidarOPedidoGravadoSemALinha()
+    {
+        github.Issues[7] = new GitHubSimulado.IssueSimulada(7);
+        github.Issues[7].Labels.Remove("status:ready");
+        github.Issues[7].Labels.Add("status:in-progress");
+        github.Refs["dante/codex/e1"] = Head;
+        await using var banco = await FilaAsync();
+        await using var provider = Provider(banco);
+        var raiz = (await CriarAsync(provider, "raiz:" + Guid.NewGuid())).Execucao;
+        var roteiro = new Execucao(518, TipoDeExecucao.Roteiro, "telegram", 123, "@app", "Issue 7", Agora, idVersaoDoGrupo: Guid.NewGuid());
+        var revisao = EtapaDaExecucao.DoRoteiro(roteiro, 2, Dante.Domain.Grupos.TipoDePassoDoRoteiro.Revisar, 1, Agora, "reserva",
+            Guid.NewGuid(), Dante.Domain.Agentes.AgentKind.Claude);
+        revisao.TornarPronta([]);
+        revisao.Iniciar(Agora);
+        revisao.Concluir(null, Agora);
+        var etapas = Falso<IEtapaDaExecucaoRepository>.Criar((m, _) => m.Name == nameof(IEtapaDaExecucaoRepository.ListarDaExecucaoAsync)
+            ? Task.FromResult<IReadOnlyList<EtapaDaExecucao>>([revisao]) : throw new NotSupportedException(m.Name)).Servico;
+        async Task<T> ComRevisao<T>(Func<IMutacoesDeCodigoAppService, Task<T>> acao)
+        {
+            await using var escopo = provider.CreateAsyncScope();
+            return await acao(ActivatorUtilities.CreateInstance<MutacoesDeCodigoAppService>(escopo.ServiceProvider, etapas));
+        }
+
+        var antigo = (await Mutacoes(provider, m => m.SolicitarPullRequestAsync(DonoDaRaiz, raiz.Id, "@app", 7, "dante/codex/e1", null))).Aprovacao;
+        Assert.EndsWith("Revisão e merge são humanos.", Parametro(antigo, "corpo"));
+        await Aprovar(provider, antigo);
+        Assert.Equal(ResultadoDaExecucaoDeAcao.Executada, (await ComRevisao(m => m.ExecutarAprovadaAsync(DonoDaRaiz, antigo.Id)))!.Resultado);
+
+        github.Prs.Clear();
+        github.Refs["dante/codex/e2"] = Head;
+        var novo = (await ComRevisao(m => m.SolicitarPullRequestAsync(DonoDaRaiz, raiz.Id, "@app", 7, "dante/codex/e2", null))).Aprovacao;
+        Assert.Contains("Revisão automática: provider Claude, agente reserva, rodada 1, em sessão própria, confinada e somente leitura.",
+            Parametro(novo, "corpo"));
+        await Aprovar(provider, novo);
+        Assert.Equal(ResultadoDaExecucaoDeAcao.Executada, (await ComRevisao(m => m.ExecutarAprovadaAsync(DonoDaRaiz, novo.Id)))!.Resultado);
+        Assert.Contains("provider Claude", Assert.Single(github.Prs).Corpo);
+    }
+
     private static async Task<T> Mutacoes<T>(IServiceProvider provider, Func<IMutacoesDeCodigoAppService, Task<T>> acao)
     {
         await using var escopo = provider.CreateAsyncScope();

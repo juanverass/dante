@@ -35,7 +35,7 @@ internal static class ComposicaoLocal
         {
             sandbox = ComposicaoDoSandboxDeSo.DaConfiguracao(configuracao, homeDoHost);
             if (sandbox is not null)
-                services.Replace(ServiceDescriptor.Singleton(new ConfinamentoDeEscrita(sandbox.EscritaAutorizada)));
+                services.Replace(ServiceDescriptor.Singleton(sandbox.Confinamento()));
         }
         catch (Exception erro) when (erro is ArgumentException or InvalidOperationException or FormatException)
         {

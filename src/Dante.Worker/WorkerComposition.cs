@@ -125,7 +125,7 @@ internal static class WorkerComposition
 
     // Composição opt-in do sandbox de SO (#343). Habilitado, registra o SandboxDeSo (o InteractiveAgentProcessLauncher o
     // recebe e passa a atender pedidos com sandbox em contenção estrita), troca o ConfinamentoDeEscrita padrão pelo que
-    // o host autorizou em SandboxDeSo:EscritaAutorizada e reconcilia scopes órfãos na inicialização. Qualquer peça
+    // o host autorizou em SandboxDeSo:EscritaAutorizada e RevisaoAutorizada e reconcilia scopes órfãos na inicialização. Qualquer peça
     // inválida ou indisponível impede a inicialização com a causa; nunca há fallback sem sandbox.
     internal static IServiceCollection AddSandboxDeSo(this IServiceCollection services, IConfiguration configuration,
         string? homeDoHost = null)
@@ -133,8 +133,8 @@ internal static class WorkerComposition
         var composicao = Dante.Infrastructure.Agentes.Sandbox.ComposicaoDoSandboxDeSo.DaConfiguracao(configuration,
             homeDoHost ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         if (composicao is null) return services;
-        // O Codex na lista é recusado aqui (ele confina pela própria CLI, AD-71).
-        var confinamento = new Dante.Application.Agentes.ConfinamentoDeEscrita(composicao.EscritaAutorizada);
+        // O Codex em qualquer das listas é recusado aqui (ele confina pela própria CLI, AD-71).
+        var confinamento = composicao.Confinamento();
         if (!OperatingSystem.IsLinux()) throw new ArgumentException("SandboxDeSo:Habilitado exige Linux.");
         RegistrarSandboxDeSo(services, composicao, confinamento);
         return services;

@@ -60,7 +60,7 @@ public sealed partial class ControleDeContas
                 var detalhe = DetalheDaSaturacao(conta);
                 contas.Add(new ContaNoRetrato(conta, false, false,
                     $"{AguardandoVaga}: a conta {conta} atingiu o limite do provider até {ate:yyyy-MM-dd HH:mm} UTC" +
-                    (detalhe is null ? "" : $" ({detalhe})")));
+                    (detalhe is null ? "" : $" ({detalhe})"), Saturada: true));
                 if (abertura is null || ate < abertura) abertura = ate;
                 continue;
             }

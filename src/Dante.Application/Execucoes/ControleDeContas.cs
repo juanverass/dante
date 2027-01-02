@@ -86,6 +86,7 @@ public sealed partial class ControleDeContas(
 
     // Ocupa uma vaga até o descarte. conferirCota: falso quando a continuidade da execução lê a cota e decide por ela. O limite
     // real do provider (saturação registrada ou leitura do reset pendente) recusa sempre, decida quem decidir a cota (#403).
+    // escrita: a sessão usa a cópia do login do host no sandbox de SO; é toda escrita e também a revisão por esse sandbox (#518, AD-173).
     public async Task<IDisposable> OcuparAsync(AgentKind conta, bool escrita, bool conferirCota,
         CancellationToken cancellationToken)
     {
@@ -118,7 +119,7 @@ public sealed partial class ControleDeContas(
         {
             ConferirSaturacao(conta);
             if (conferirCota) await ConferirCotaAsync(conta, limites, cancellationToken);
-            // Só a escrita recebe credencial do host (sandbox de SO, AD-78).
+            // Só a sessão que recebe a credencial do host (sandbox de SO, AD-78) a confere e reserva.
             if (escrita) await ReservarEscritaAsync(conta, vaga, cancellationToken);
             // Credencial recusada pelo provider (#511, AD-168): depois da reserva da escrita, para a renovação da AD-141 seguir igual.
             vaga.MarcaDaCredencial = await ConferirCredencialRecusadaAsync(conta, cancellationToken);
@@ -204,6 +205,23 @@ public sealed partial class ControleDeContas(
         lock (gate) return devolvida.Task;
     }
 
+    // A cota da conta para escolher o revisor (#518, AD-173), sem ocupar vaga: o limite real do provider vale mais que a leitura.
+    public async Task<LeituraDeCota> LerCotaAsync(AgentKind conta, CancellationToken cancellationToken)
+    {
+        if (Limitada() is { } antes) return antes;
+        var leitura = await LerAsync(conta, cancellationToken);
+        return Limitada() ?? leitura;
+
+        LeituraDeCota? Limitada()
+        {
+            lock (gate)
+                return SaturadaAte(conta) is { } ate
+                    ? new LeituraDeCota(SituacaoDaCota.Saturada, null, null, ate, relogio.GetUtcNow(),
+                        $"a conta {conta} atingiu o limite do provider{(DetalheDaSaturacao(conta) is { } detalhe ? $": {detalhe}" : "")}")
+                    : null;
+        }
+    }
+
     public IReadOnlyList<SituacaoDaContaDto> Situacao()
     {
         // Fora do gate: o aviso pode ler arquivo do host.
@@ -277,7 +295,7 @@ public sealed partial class ControleDeContas(
         // A troca revogaria o access token das escritas em andamento. Novas escritas também esperam aqui, então as ativas
         // terminam dentro do prazo da sessão e a renovação acontece em seguida.
         if (emAndamento > 0)
-            return Espera($"{emAndamento} sessão(ões) de escrita em andamento usam o login atual; a renovação espera elas terminarem",
+            return Espera($"{emAndamento} sessão(ões) de escrita ou revisão em andamento usam o login atual; a renovação espera elas terminarem",
                 Limitada(agora + EsperaPorSessoesAtivas));
         switch (await credencial.RenovarAsync(conta, cancellationToken))
         {

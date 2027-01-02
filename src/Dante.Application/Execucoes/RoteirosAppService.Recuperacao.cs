@@ -141,8 +141,13 @@ public sealed partial class RoteirosAppService
     {
         var etapa = await etapas.ObterPorIdAsync(idEtapa, cancellationToken) ??
             throw new InvalidOperationException("Etapa não registrada no ledger.");
+        // A troca de revisor (#518, AD-173) abre outra etapa no lugar da autorizada: o conteúdo autorizado continua sendo o dela.
+        var autorizada = idEtapa;
+        var trocas = await eventos.ConsultarDoTipoAsync([etapa.IdExecucao], TipoDeEventoDeOrquestracao.RevisorTrocado, cancellationToken);
+        for (var i = 0; i < trocas.Count && trocas.SingleOrDefault(e => e.IdEtapa == autorizada) is { } troca; i++)
+            autorizada = Guid.Parse(Dado(troca, ContinuidadeDoRoteiroAppService.EtapaSubstituida)!);
         var evento = (await eventos.ConsultarDoTipoAsync([etapa.IdExecucao], TipoDeEventoDeOrquestracao.RevisaoReaberta,
-            cancellationToken)).SingleOrDefault(e => e.IdEtapa == idEtapa);
+            cancellationToken)).SingleOrDefault(e => e.IdEtapa == autorizada);
         if (evento is null) return null;
         var autorizado = Dado(evento, "artefato");
         if (!HashValido(autorizado) || autorizado != hashAtual)
