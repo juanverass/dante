@@ -349,9 +349,11 @@ health/503, 404/405, sanitização e ambientes. [Operação HTTP](../maintainer/
   cadastro administrativo local de agentes e grupos pela CLI (#373, AD-89) está em revisão. A credencial da App no host, a ativação do endpoint remoto e a
   exposição do host, a esteira como solicitante, CI de PR automático e merge automatizado seguem pendentes.
 
-- **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76) integrados; adapter GitHub Actions
-  somente leitura (#237) e correlação PR/commit com consulta pelo Telegram (#238, AD-77) integrados. Próximos: diagnóstico
-  (#239) e correção supervisionada (#240).
+- **Epic #234 — Integração de CI**: contratos neutros da porta de CI (#236, AD-76), adapter GitHub Actions somente leitura
+  (#237), correlação PR/commit com consulta pelo Telegram (#238, AD-77), diagnóstico (#239, AD-155), disparo do CI manual
+  (#417, AD-132) e devolução à correção pela revisão humana (#240, AD-165) integrados. Validação ponta a ponta contra a API
+  simulada, guia de uso e liberação por estágios (#242, AD-174) em revisão; o cenário com o GitHub real espera o ambiente de
+  teste.
 
 Para saber quem está trabalhando em qual Issue, consulte os comentários de turno na
 própria Issue.
@@ -1179,6 +1181,11 @@ novo não herda sucesso, execução do PR vizinho com o mesmo SHA não entra, e 
 informada (sem nenhuma associada, o resultado é indisponível, nunca sucesso). A
 resposta traz links do PR e das execuções, o que falhou e o que falta; sem permissão e indisponível nunca viram falha,
 e sucesso não é apresentado como liberação para merge. Guia: [ci](../development/ci.md).
+
+A validação da #242 (AD-174) passa cada cenário da Epic pela cadeia inteira de produção contra a API simulada
+(`ValidacaoDoCiPontaAPontaTests`) e corrigiu o runner offline: tentativa em fila com job esperando runner é `AguardandoRunner`,
+e o diagnóstico aponta runner indisponível depois de 15 min. Ativação, permissões, leitura dos estados, problemas, riscos
+residuais e estágios de liberação: [ci-operacao](../development/ci-operacao.md). O roteiro com o GitHub real está pendente.
 
 ## Planilhas genéricas (#224)
 

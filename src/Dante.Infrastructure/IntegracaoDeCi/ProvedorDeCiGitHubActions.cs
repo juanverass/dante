@@ -170,9 +170,15 @@ internal sealed class ProvedorDeCiGitHubActions(ConexoesDeCiAutorizadas conexoes
         var (jobs, completos) = await ListarAsync(
             $"{caminho}/actions/runs/{identidade.IdDaExecucao}/attempts/{identidade.Tentativa}/jobs", "jobs", credencial,
             cancellationToken);
+        var jobsDaTentativa = jobs.Select(j => MapeamentoDoGitHubActions.Job(identidade, j)).DistinctBy(j => j.IdDoJob).ToArray();
+        // O run em fila não diz por que espera; o job diz (#242). Com job esperando runner, a tentativa também espera, e é
+        // assim que o runner offline chega ao check e ao diagnóstico (AD-155). Fila sem job, ou à espera de aprovação, continua NaFila.
         var comJobs = execucao with
         {
-            Jobs = jobs.Select(j => MapeamentoDoGitHubActions.Job(identidade, j)).DistinctBy(j => j.IdDoJob).ToArray()
+            Estado = execucao.Estado == EstadoDaExecucao.NaFila && jobsDaTentativa.Any(j => j.Estado == EstadoDaExecucao.AguardandoRunner)
+                ? EstadoDaExecucao.AguardandoRunner
+                : execucao.Estado,
+            Jobs = jobsDaTentativa
         };
         if (completos) Guardar(comJobs);
         return (comJobs, completos);

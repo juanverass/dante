@@ -116,6 +116,22 @@ public sealed class DiagnosticoDeCiTests
     }
 
     [Fact]
+    public async Task SoJobQueEsperaRunnerNaTentativaAtualViraRunnerIndisponivel()
+    {
+        provedor.Estado = EstadoDaExecucao.AguardandoRunner;
+        provedor.CriadaEm = Agora.AddMinutes(-30);
+        provedor.Jobs = [Job(500, EstadoDaExecucao.AguardandoRunner, etapas: false), Job(501, EstadoDaExecucao.NaFila, etapas: false)];
+        var diagnostico = await DiagnosticarAsync();
+        Assert.Equal((500L, 0), (Assert.Single(diagnostico.Jobs).IdDoJob, diagnostico.JobsNaoLidos));
+
+        // Cada job pela própria espera: um entrou na fila agora, outro há 20 min.
+        provedor.Jobs = [Job(500, EstadoDaExecucao.AguardandoRunner, etapas: false) with { CriadoEm = Agora.AddMinutes(-1) },
+            Job(502, EstadoDaExecucao.AguardandoRunner, etapas: false) with { CriadoEm = Agora.AddMinutes(-20) }];
+        var preso = Assert.Single((await DiagnosticarAsync()).Jobs);
+        Assert.Equal((502L, "sem runner há 20 min"), (preso.IdDoJob, preso.Falha.Evidencias[0].Descricao));
+    }
+
+    [Fact]
     public async Task InstrucaoECredencialNoLogSaoSoDado()
     {
         var segredo = "ghp_" + new string('A', 36);

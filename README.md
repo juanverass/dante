@@ -979,6 +979,8 @@ tal, nunca como falha. Workflow verde não quer dizer que o PR pode ser mesclado
 obrigatórios e revisões não são avaliados. A consulta é sob demanda, somente leitura e não reexecuta nada; repositórios
 vinculados não herdam a conexão de CI do principal.
 
+Como ativar, permissões do token, o que cada resposta quer dizer e problemas comuns: [ci-operacao](docs/development/ci-operacao.md).
+
 ## Repositório ativo
 
 Cada usuário autorizado pode manter um repositório ativo para as próximas mensagens, sem

@@ -11,6 +11,7 @@ namespace Dante.Infrastructure.IntegracaoDeCi;
 //
 //   status                                   execução / etapa     job
 //   queued                                   NaFila               AguardandoRunner (o job espera um runner)
+//                                            (AguardandoRunner com job da tentativa esperando runner, #242; no provedor)
 //   requested, pending, waiting              NaFila               NaFila
 //   in_progress                              EmAndamento          EmAndamento
 //   completed + success                      Sucesso
@@ -68,6 +69,7 @@ internal static class MapeamentoDoGitHubActions
             Estado = EstadoDaExecucaoOuEtapa(TextoOpcional(run, "status"), TextoOpcional(run, "conclusion")),
             UrlOficial = UrlOficial(run, esperado.NomeCompleto),
             CriadaEm = Data(run, "created_at"),
+            TentativaIniciadaEm = DataOpcional(run, "run_started_at"),
             AtualizadaEm = Data(run, "updated_at"),
             NumerosDePr = run.TryGetProperty("pull_requests", out var prs) && prs.ValueKind == JsonValueKind.Array
                 ? prs.EnumerateArray().Select(pr => Int(pr, "number")).Distinct().Order().ToArray()
@@ -123,6 +125,7 @@ internal static class MapeamentoDoGitHubActions
             Nome = Nome(TextoOpcional(job, "name"), "job"),
             Estado = EstadoDoJob(TextoOpcional(job, "status"), TextoOpcional(job, "conclusion")),
             UrlOficial = UrlOficial(job, execucao.Repositorio.NomeCompleto),
+            CriadoEm = DataOpcional(job, "created_at"),
             IniciadoEm = DataOpcional(job, "started_at"),
             ConcluidoEm = DataOpcional(job, "completed_at"),
             Etapas = job.TryGetProperty("steps", out var etapas) && etapas.ValueKind == JsonValueKind.Array
