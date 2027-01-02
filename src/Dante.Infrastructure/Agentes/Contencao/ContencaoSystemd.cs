@@ -22,7 +22,7 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
     // saber se a sessão ainda existe). propriedades: limites do scope, só no formato fixo de PropriedadeValida.
     internal static async Task<ProcessoContido> IniciarAsync(ProcessStartInfo agente, CancellationToken cancellationToken,
         Func<DiagnosticoBootstrapLinux, CancellationToken, Task>? antesDeLiberar = null, string? identificador = null,
-        IReadOnlyList<string>? propriedades = null, Func<int, string[]>? lerCgroups = null)
+        IReadOnlyList<string>? propriedades = null, Func<int, string[]>? lerCgroups = null, EntregaPorDescritor? entrega = null)
     {
         if (access(agente.FileName, 1) != 0)
             throw new AgentProcessStartException("Executável do agente inexistente ou sem permissão de execução.");
@@ -42,8 +42,10 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
         // A barreira (#381) é um pipe deste lançamento: o bootstrap abre a ponta de leitura e espera a liberação explícita
         // depois de confirmados cgroup + identidade. Não depende de SIGSTOP/SIGCONT nem do estado do processo, que sob
         // ptrace aparece como "t (tracing stop)" e nunca como "T".
+        // Com entrega (#513, AD-170), o bootstrap abre também o pipe do conteúdo como fd 5, pelo mesmo caminho da barreira; o argv
+        // leva só o número do descritor no lançador, nunca o conteúdo.
         var script = ScriptDoBootstrap(!agente.Environment.ContainsKey("XDG_RUNTIME_DIR"),
-            !agente.Environment.ContainsKey("DBUS_SESSION_BUS_ADDRESS"));
+            !agente.Environment.ContainsKey("DBUS_SESSION_BUS_ADDRESS"), entrega is not null);
         var comando = new ProcessStartInfo("/usr/bin/systemd-run")
         {
             UseShellExecute = false, WorkingDirectory = agente.WorkingDirectory,
@@ -63,13 +65,16 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
         using var barreira = BarreiraDeLiberacao.Criar();
         foreach (var arg in new[] { "--", "/usr/bin/bash", "-pc", script, "dante-bootstrap", identificadorHandshake,
                      Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                     barreira.DescritorDeLeitura.ToString(System.Globalization.CultureInfo.InvariantCulture), ResumoDaLiberacao(tokenDeLiberacao),
-                     agente.FileName })
+                     barreira.DescritorDeLeitura.ToString(System.Globalization.CultureInfo.InvariantCulture), ResumoDaLiberacao(tokenDeLiberacao) })
             comando.ArgumentList.Add(arg);
+        if (entrega is not null)
+            comando.ArgumentList.Add(entrega.DescritorDeLeitura.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        comando.ArgumentList.Add(agente.FileName);
         foreach (var arg in agente.ArgumentList) comando.ArgumentList.Add(arg);
         var processo = new Process { StartInfo = comando };
         ContencaoSystemd? contencao = null;
         var iniciado = false;
+        var anunciado = false;
         var transferido = false;
         SafeFileHandle? pidfd = null;
         try
@@ -81,6 +86,7 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
             // A primeira linha é exclusiva do bootstrap, antes de qualquer código da CLI. Não chega ao protocolo.
             var linhaHandshake = await processo.StandardOutput.ReadLineAsync(prazo.Token);
             var pidBootstrap = LerPidDoHandshake(linhaHandshake, identificadorHandshake);
+            anunciado = true;
             // --scope usa exec. Igualdade é verificada por mensagem explícita, não presumida a partir de Start().
             // Outra implementação de systemd-run que crie PID distinto é recusada antes de liberar a CLI.
             if (pidBootstrap != processo.Id || processo.HasExited)
@@ -100,7 +106,8 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
                     .SingleOrDefault(l => l.StartsWith("0::", StringComparison.Ordinal))?[3..];
                 // Na barreira: o fd 3 do bootstrap é o pipe deste lançamento (mesmo inode). Antes disso, ou com outro
                 // alvo, segue esperando até o prazo; o bootstrap não tem como executar a CLI sem a liberação.
-                var naBarreira = barreira.AbertaPor(pidBootstrap);
+                // Com entrega, o fd 5 do bootstrap também precisa ser o pipe do conteúdo deste lançamento.
+                var naBarreira = barreira.AbertaPor(pidBootstrap) && entrega?.AbertaPor(pidBootstrap) != false;
                 if (naBarreira && cgroup is not null && cgroup.EndsWith("/" + unidade, StringComparison.Ordinal))
                 {
                     var caminho = Path.GetFullPath(Raiz + cgroup);
@@ -113,13 +120,15 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
                         barreira.DescritorDeEscrita);
                     if (antesDeLiberar is not null) await antesDeLiberar(diagnostico, prazo.Token);
                     ValidarIdentidadeBootstrap(processo, pidBootstrap, inicioBootstrap);
-                    if (!barreira.AbertaPor(pidBootstrap) ||
+                    if (!barreira.AbertaPor(pidBootstrap) || entrega?.AbertaPor(pidBootstrap) == false ||
                         !lerCgroups(pidBootstrap).Contains("0::" + cgroup))
                         throw new AgentProcessStartException("Barreira ou cgroup do bootstrap mudou antes da liberação.");
                     prazo.Token.ThrowIfCancellationRequested();
                     // Liberação explícita: só depois de todas as conferências. Fechar as duas pontas a seguir faz qualquer
                     // outra leitura ver EOF; a falha antes daqui fecha sem liberar (EOF no bootstrap, que sai sem exec).
                     barreira.Liberar(tokenDeLiberacao);
+                    // O bootstrap já tem o pipe do conteúdo: a ponta do lançador fecha, e o conteúdo só sai pelo fd do bootstrap.
+                    entrega?.Dispose();
                     var resultado = new ProcessoContido(processo, contencao, processo.StandardInput, processo.StandardOutput, processo.StandardError);
                     transferido = true;
                     return resultado;
@@ -130,6 +139,7 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
         catch (Exception falha)
         {
             barreira.Dispose();
+            entrega?.Dispose();
             var erroLimpeza = await LimpezaDaInicializacao.TentarAsync(falha,
                 async token =>
                 {
@@ -162,6 +172,10 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
                     erroLimpeza);
             if (falha is OperationCanceledException && cancellationToken.IsCancellationRequested)
                 throw new OperationCanceledException("Lançamento contido cancelado; raiz encerrada e contenção vazia confirmadas.", falha, cancellationToken);
+            // O próprio bootstrap anunciado saiu porque não abriu o descritor da entrega (#513, AD-170), com o scope já confirmado
+            // vazio: falha própria, que quem pediu a entrega trata. Qualquer outra saída ou falha segue como recusa da contenção.
+            if (EntregaNaoAberta(entrega is not null, anunciado && processo.HasExited ? processo.ExitCode : null))
+                throw new EntregaPorDescritorNaoAbertaException(falha);
             throw new AgentProcessStartException("Não foi possível estabelecer contenção systemd; lançamento recusado.", falha);
         }
         finally { barreira.Dispose(); pidfd?.Dispose(); if (!transferido) processo.Dispose(); }
@@ -174,17 +188,28 @@ internal sealed class ContencaoSystemd(string unidade, string caminhoCgroup) : I
 
     // Só o resumo é público no argv. A mensagem é revelada pelo lançador após validar o bootstrap.
     // Bash em modo privilegiado (-p) ignora BASH_ENV e funções exportadas, sem elevar privilégios.
+    // Saída do bootstrap que não abriu o pipe da entrega como fd 5 (ScriptDoBootstrap). Nenhuma outra saída do bootstrap a usa, e
+    // antes da liberação nenhum código do alvo roda.
+    internal const int SaidaDaEntregaNaoAberta = 96;
+
+    internal static bool EntregaNaoAberta(bool comEntrega, int? saidaDoBootstrap) =>
+        comEntrega && saidaDoBootstrap == SaidaDaEntregaNaoAberta;
+
     internal static string ResumoDaLiberacao(string token) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes("liberar:" + token + "\n")));
 
-    internal static string ScriptDoBootstrap(bool limparRuntime, bool limparBus) =>
+    // Com entrega (#513, AD-170): o quinto argumento é o descritor do pipe do conteúdo no lançador, aberto como fd 5 logo depois da
+    // barreira e mantido até o exec do alvo (o bwrap o lê com --file 5). A subshell do resumo não o herda.
+    internal static string ScriptDoBootstrap(bool limparRuntime, bool limparBus, bool comEntrega = false) =>
         "printf '%s:%s\\n' \"$1\" \"$$\"; exec 3<\"/proc/$2/fd/$3\" || exit 97; " +
+        (comEntrega ? "exec 5<\"/proc/$2/fd/$5\" || exit " + SaidaDaEntregaNaoAberta.ToString(System.Globalization.CultureInfo.InvariantCulture) + "; " : "") +
         "LC_ALL=C IFS= read -u 3 -r -d '' -n 73 -t 7 dante_liberacao || exit 98; " +
         "[ \"${#dante_liberacao}\" -eq 73 ] && [[ \"$dante_liberacao\" == $'liberar:'*$'\\n' ]] || exit 99; " +
-        "dante_resumo=$(exec 3<&-; exec /usr/bin/sha256sum /proc/self/fd/4 4<<<${dante_liberacao%$'\n'}) || exit 99; " +
+        (comEntrega ? "dante_resumo=$(exec 3<&- 5<&-; exec /usr/bin/sha256sum" : "dante_resumo=$(exec 3<&-; exec /usr/bin/sha256sum") +
+        " /proc/self/fd/4 4<<<${dante_liberacao%$'\n'}) || exit 99; " +
         "[ \"$dante_resumo\" = \"$4  /proc/self/fd/4\" ] || exit 99; " +
         "IFS= read -u 3 -r -d '' -n 1 -t 7 dante_extra; [ \"$?\" -eq 1 ] || exit 99; " +
-        "exec 3<&-; unset dante_liberacao dante_resumo dante_extra; shift 4; " +
+        "exec 3<&-; unset dante_liberacao dante_resumo dante_extra; " + (comEntrega ? "shift 5; " : "shift 4; ") +
         (limparRuntime ? "unset XDG_RUNTIME_DIR; " : "") + (limparBus ? "unset DBUS_SESSION_BUS_ADDRESS; " : "") +
         "exec \"$@\"";
 

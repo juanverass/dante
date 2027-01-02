@@ -29,7 +29,8 @@ internal static class ConectoresServiceCollectionExtensions
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5)
             }) { Timeout = Timeout.InfiniteTimeSpan },
             new LancamentoContidoDeConectores(diretorio,
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)).IniciarAsync,
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                referenciasProtegidas: Dante.Infrastructure.Agentes.Sandbox.OpcoesSandboxDeSo.ReferenciasConfiguradas(configuration)).IniciarAsync,
             logger: provider.GetService<ILogger<ClienteMcpDosConectores>>()));
     }
 }

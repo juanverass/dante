@@ -15,6 +15,9 @@ public sealed class ObservadorDaTarefa(SessionRegistry sessoes, long idDoDono, L
     // Falha vista pelo registro, que pode repetir a recusa já avisada pelo driver: só registra se o passo ainda não viu limite.
     public void ProviderError(string message) => limite?.Receber(message);
 
+    // O preparo da credencial da escrita falhou na abertura (#513, AD-170): o passo espera a conta, sem recusa do provider.
+    public void CredentialPreparationFailed(string reason) => limite?.PreparoDaCredencialFalhou(reason);
+
     public const string MotivoDaNegacao = "Tarefa somente leitura: nenhuma ação que exija aprovação é concedida.";
 
     private readonly object gate = new();

@@ -31,6 +31,7 @@ public sealed class LimiteDaConta(ControleDeContas? contas, AgentKind conta, IDi
     private string? texto;
     private bool credencialRecusada;
     private string? sessao;
+    private string? preparoFalhou;
     private long? marca = contas?.MarcaDaAdmissao(conta, admissao);
 
     // Recusa nova vista pelo driver: fecha a conta e relê o reset, mesmo depois de um limite anterior do passo.
@@ -75,10 +76,22 @@ public sealed class LimiteDaConta(ControleDeContas? contas, AgentKind conta, IDi
         lock (gate) marca = contas?.MarcaDaAdmissao(conta, admissao);
     }
 
-    // Uma sessão deste passo vai abrir agora: ainda sem identificador. A marca da credencial continua a da admissão.
+    // Uma sessão deste passo vai abrir agora: ainda sem identificador. A marca da credencial continua a da admissão, e o preparo
+    // da credencial é refeito do zero nesta abertura.
     public void AbrindoSessao()
     {
-        lock (gate) sessao = null;
+        lock (gate)
+        {
+            sessao = null;
+            preparoFalhou = null;
+        }
+    }
+
+    // O registro de sessões viu a abertura desta sessão falhar no preparo da credencial da escrita (#513, AD-170), pela exceção
+    // tipada do lançador; o motivo é o seguro, sem o token. Nunca vem de texto do agente ou do provider.
+    public void PreparoDaCredencialFalhou(string motivo)
+    {
+        lock (gate) preparoFalhou = motivo;
     }
 
     // O turno atual viu a credencial recusada pelo provider, ou o erro final é essa recusa.
@@ -96,8 +109,17 @@ public sealed class LimiteDaConta(ControleDeContas? contas, AgentKind conta, IDi
 
     // A espera do passo cuja sessão recebeu a recusa (#511, AD-168): registrada na conta, com a sessão, o instante e a próxima
     // conferência. Nulo quando a falha atual não é recusa de credencial. Sem sessão informada, a recusa veio na abertura.
+    //
+    // Preparo da credencial da escrita que falhou na abertura (#513, AD-170): o passo também espera, com o motivo seguro do preparo,
+    // mas isso não é recusa do provider: nada é registrado na conta (nem contagem, nem aviso de recusas seguidas). A próxima
+    // admissão confere a referência de novo e a sessão seguinte refaz o preparo do zero.
     public EsperaPorCredencialDto? EsperaPorCredencial(string? erroFinal = null)
     {
+        string? preparo;
+        lock (gate) preparo = preparoFalhou;
+        if (preparo is not null)
+            return new EsperaPorCredencialDto($"{ControleDeContas.AguardandoRenovacao} da conta {conta}: {preparo}",
+                DateTimeOffset.UtcNow + ControleDeContas.ReleituraDaReferencia, 0, null);
         if (!CredencialRecusada(erroFinal)) return null;
         var recebeu = Sessao ?? "em abertura";
         return contas?.RegistrarRecusaDeCredencial(conta, recebeu) ??

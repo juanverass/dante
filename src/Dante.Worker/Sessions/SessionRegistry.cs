@@ -158,7 +158,8 @@ public sealed class SessionRegistry(
             ReportProviderError(entry, exception);
             logger.LogWarning("Falha ao iniciar a sessão {SessionId} de {Agent} ({ErrorType}).", entry.Session.Id,
                 request.Agent, exception.GetType().Name);
-            await FailAsync(entry, exception is AgentProtocolException || IsProviderLimit(exception)
+            // The failed preparation of the write session's credential (#513, AD-170) keeps its safe reason in the session error.
+            await FailAsync(entry, exception is AgentProtocolException or PreparoDaCredencialDoSandboxException || IsProviderLimit(exception)
                 ? exception.Message
                 : $"Não foi possível iniciar a sessão do {request.Agent}.");
             await entry.DisposeDriverAsync();
@@ -1090,6 +1091,13 @@ public sealed class SessionRegistry(
         if (entry.Observer is not IAgentProviderErrorSink sink) return;
         try
         {
+            // The failed preparation of the write session's credential (#513, AD-170) reaches the step by type, with its safe
+            // reason: the step waits for the account instead of failing. It is not a provider error.
+            if (exception is PreparoDaCredencialDoSandboxException preparo)
+            {
+                sink.CredentialPreparationFailed(preparo.Motivo);
+                return;
+            }
             sink.ProviderError(AgentProviderRefusal.ProviderMessage(exception) ?? exception.Message);
         }
         catch (Exception error)

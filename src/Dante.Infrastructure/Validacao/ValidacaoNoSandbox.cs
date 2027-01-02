@@ -18,7 +18,7 @@ namespace Dante.Infrastructure.Validacao;
 // * quem decide é o código de saída de cada etapa, lido pelo host. A saída é só diagnóstico, cortada e redigida.
 internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciadorDeWorktrees worktrees, string raizDoEstado,
     string homeDoHost, int simultaneas = 1, ILogger<ValidacaoNoSandbox>? logger = null, string bubblewrap = "/usr/bin/bwrap",
-    IEspacoDoHost? espaco = null)
+    IEspacoDoHost? espaco = null, IReadOnlyList<string>? referenciasProtegidas = null)
     : IValidacaoDoArtefato
 {
     internal const int LimiteDaSaida = 12_000;
@@ -181,6 +181,10 @@ internal sealed class ValidacaoNoSandbox(ArquivosDaEsteira arquivos, IGerenciado
         foreach (var (nome, valor) in configuracao.Ambiente.Concat(Fixas)) inicio.Environment[nome] = valor;
         foreach (var argumento in Argumentos(estado.Caminho, raiz, git, montagens, etapa, preparo, comWorktree))
             inicio.ArgumentList.Add(argumento);
+        // Antes de cada etapa, sobre as montagens dela (#513, AD-170): worktree, Git, bases e estado nunca alcançam a referência do
+        // token de longa duração. Alcançável, a validação fica indisponível com o motivo e nada roda.
+        if (AlcanceDaReferencia.Conferir(referenciasProtegidas ?? [], inicio.ArgumentList.ToArray()) is { } alcance)
+            throw new AgentProcessStartException(alcance + "; validação recusada.");
         var limites = new LimitesDoSandbox(prazo < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : prazo,
             configuracao.MemoriaMiB * 1024L * 1024, configuracao.Tarefas);
         var contido = await ContencaoSystemd.IniciarAsync(inicio, cancellationToken, propriedades: limites.PropriedadesDoScope());

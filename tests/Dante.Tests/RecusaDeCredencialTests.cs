@@ -882,6 +882,45 @@ public sealed class RecusaDeCredencialTests : IAsyncDisposable
         Assert.False(controle.Concluida);
     }
 
+    // #513 (AD-170): a falha ao preparar a credencial por descritor chega ao passo pelo erro da abertura, que o registro mantém, e vira
+    // espera com o motivo seguro. Não é recusa do provider: a conta não conta recusa, não avisa o dono e não fecha para as outras
+    // admissões; a próxima sessão refaz o preparo do zero.
+    [Fact]
+    public async Task FalhaNoPreparoDaCredencialViraEsperaSemRegistrarRecusaNaConta()
+    {
+        var contas = Contas();
+        var drivers = new FakeSessionDriverFactory
+        {
+            Configure = driver => driver.StartFailure = new PreparoDaCredencialDoSandboxException(
+                "referência do token de longa duração recusada: arquivo ausente")
+        };
+        await using var registro = new SessionRegistry(drivers, NullLogger<SessionRegistry>.Instance);
+        var limite = new LimiteDaConta(contas, AgentKind.Claude);
+        var iniciada = await registro.StartAsync(new SessionStartRequest(123, AgentKind.Claude, JobExecutionContext.General("/g"),
+            Profile: AgentPermissionProfile.Plan, Observer: new ObservadorDoRoteiro(registro, 123, limite)));
+
+        Assert.False(iniciada.Accepted);
+        Assert.Equal(PreparoDaCredencialDoSandboxException.Prefixo + "referência do token de longa duração recusada: arquivo ausente",
+            iniciada.Error);
+        limite.Receber(iniciada.Error);
+        Assert.False(limite.CredencialRecusada(iniciada.Error));
+        var espera = Assert.IsType<EsperaPorCredencialDto>(limite.EsperaPorCredencial(iniciada.Error));
+        Assert.Equal($"{ControleDeContas.AguardandoRenovacao} da conta Claude: referência do token de longa duração recusada: " +
+            "arquivo ausente", espera.Motivo);
+        Assert.Equal(0, espera.Recusas);
+        Assert.Null(espera.AvisoAoDono);
+        Assert.InRange(espera.DisponivelEm - DateTimeOffset.UtcNow, TimeSpan.FromSeconds(30), ControleDeContas.ReleituraDaReferencia);
+        (await Ocupar(contas, escrita: true)).Dispose();
+        Assert.Equal(0, credencial.Renovacoes);
+
+        // Só a exceção tipada da abertura conta: um erro do turno que imita o texto, ou outra falha de abertura, não vira espera.
+        Assert.Null(new LimiteDaConta(contas, AgentKind.Claude).EsperaPorCredencial(iniciada.Error));
+        Assert.Null(new LimiteDaConta(contas, AgentKind.Claude).EsperaPorCredencial("Não foi possível iniciar a sessão do Claude."));
+        // A próxima abertura do passo refaz o preparo do zero: a falha anterior não decide o desfecho dela.
+        limite.AbrindoSessao();
+        Assert.Null(limite.EsperaPorCredencial("Turno falhou."));
+    }
+
     // ---- apoio ----
 
     private ControleDeContas Contas(int sessoes = 1, int recusasAteOAviso = OpcoesDaConta.RecusasDeCredencialPadrao,

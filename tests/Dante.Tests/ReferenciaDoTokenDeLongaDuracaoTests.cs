@@ -38,6 +38,21 @@ public sealed class ReferenciaDoTokenDeLongaDuracaoTests : IDisposable
         Assert.DoesNotContain(Token, lido.ToString());
     }
 
+    // #513 (AD-170): barra final ou repetida não muda o arquivo lido; a conferência das montagens usa o mesmo caminho canônico.
+    [Fact]
+    public void BarraFinalOuRepetidaLeOMesmoArquivoDoCaminhoCanonico()
+    {
+        var caminho = Referencia(Valida);
+        foreach (var forma in new[] { caminho + "/", caminho + "//", caminho.Replace("/", "//", StringComparison.Ordinal) })
+        {
+            Assert.Equal(caminho, ReferenciaDoTokenDeLongaDuracao.Canonico(forma));
+            Assert.Null(ReferenciaDoTokenDeLongaDuracao.Ler(forma, out var lido));
+            Assert.Equal(Token, lido!.Token);
+        }
+        Assert.Null(ReferenciaDoTokenDeLongaDuracao.Canonico("relativo/ref.json"));
+        Assert.Null(ReferenciaDoTokenDeLongaDuracao.Canonico("/a/../ref.json"));
+    }
+
     [Fact]
     public void CadaTipoDeArquivoQueNaoEhRegularEhRecusado()
     {

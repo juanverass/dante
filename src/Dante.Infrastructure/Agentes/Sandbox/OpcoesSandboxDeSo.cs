@@ -90,7 +90,8 @@ public sealed record PerfilDeSandboxDoProvedor
     public TimeSpan MargemDaCredencial { get; init; } = TimeSpan.FromMinutes(5);
 
     // Referência do token de longa duração do Claude no host, por caminho absoluto (#512, AD-169). Nula: a conta segue a AD-141.
-    // Configurada, a admissão da escrita também exige a referência válida; nesta entrega o token ainda não vai a nenhum sandbox.
+    // Configurada, a admissão da escrita também exige a referência válida, e a sessão de escrita recebe o token por descritor num
+    // tmpfs do próprio namespace (#513, AD-170); a leitura e a revisão continuam com o access token do host.
     public string? ReferenciaDoTokenDeLongaDuracao { get; init; }
 
     // Variáveis fixas e não secretas do processo dentro do sandbox (desligar atualização automática e telemetria).
@@ -111,6 +112,11 @@ public sealed record PerfilDeSandboxDoProvedor
                 Credencial != TipoDeCredencialDoProvedor.ClaudeOAuthSemRenovacao))
             throw new ArgumentException("A referência do token de longa duração exige caminho absoluto no host e a credencial " +
                 "ClaudeOAuthSemRenovacao.");
+        // A credencial por descritor fica no tmpfs de ~/.claude (#513, AD-170): outro diretório de configuração não a acharia.
+        if (ReferenciaDoTokenDeLongaDuracao is not null && Ambiente.TryGetValue("CLAUDE_CONFIG_DIR", out var configuracao) &&
+            configuracao != AmbienteDoSandbox.DiretorioDaCredencialDoClaude)
+            throw new ArgumentException("Com a referência do token de longa duração, CLAUDE_CONFIG_DIR do perfil precisa ser " +
+                AmbienteDoSandbox.DiretorioDaCredencialDoClaude + ".");
         foreach (var nome in Ambiente.Keys)
             if (!AmbienteDoSandbox.NomePermitidoNoPerfil(nome))
                 throw new ArgumentException($"Variável {nome} não pode vir do perfil de sandbox.");
@@ -235,6 +241,15 @@ public sealed class OpcoesSandboxDeSo
     // host:porta), Credencial, OrigemDaCredencial, ReferenciaDoTokenDeLongaDuracao, MargemDaCredencialMinutos, PrazoMaximoMinutos,
     // MemoriaMaximaMiB, TarefasMaximas} e Projetos:<alias sem @>:{Montagens (lista de Origem e Destino), Ambiente, Validacao}. O provider listado parte do perfil conhecido dele (Claude) e só o que estiver na seção muda; um
     // provider sem perfil conhecido precisa declarar NomeDoExecutavel. Valor inválido recusa a configuração inteira.
+    // Referências do token de longa duração declaradas na seção SandboxDeSo (#513, AD-170), lidas só pelo texto: a validação e os
+    // conectores, que não compõem o sandbox dos agentes, conferem que nenhuma montagem delas as alcança, mesmo com o sandbox desligado.
+    public static IReadOnlyList<string> ReferenciasConfiguradas(IConfiguration configuracao)
+    {
+        ArgumentNullException.ThrowIfNull(configuracao);
+        return configuracao.GetSection("SandboxDeSo:Provedores").GetChildren()
+            .Select(filho => filho["ReferenciaDoTokenDeLongaDuracao"]).OfType<string>().Where(r => r.Length > 0).ToArray();
+    }
+
     public static OpcoesSandboxDeSo DaConfiguracao(IConfiguration secao, string homeDoHost)
     {
         ArgumentNullException.ThrowIfNull(secao);

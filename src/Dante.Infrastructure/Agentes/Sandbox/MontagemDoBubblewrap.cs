@@ -14,7 +14,8 @@ internal sealed record PlanoDoSandbox(
     string? CacheNuGet,
     string? DiretorioDoPostgreSql,
     bool ComFerramentas = false,
-    IReadOnlyList<MontagemDoProjeto>? MontagensDoProjeto = null);
+    IReadOnlyList<MontagemDoProjeto>? MontagensDoProjeto = null,
+    bool ComCredencialPorDescritor = false);
 
 // Argumentos do bubblewrap (#341), na forma comprovada no spike #335:
 // - todos os namespaces (usuário, PID, rede, IPC, UTS, cgroup), sem namespace de usuário aninhado; sem rede além de lo;
@@ -26,7 +27,10 @@ internal sealed record PlanoDoSandbox(
 // - um init fixo (sem interpolação) sobe a ponte de rede quando há egress e faz exec do agente com "$@";
 // - em LeituraIsolada (#401, AD-105), nenhuma raiz nem Git: só o diretório vazio próprio da sessão em /trabalho e, quando
 //   há ferramentas concedidas, os sockets desta sessão só leitura em /run/dante-mcp com o repassador em /opt/dante/ponte;
-// - em Escrita, as ferramentas de build do projeto da sessão (#463, AD-146), só leitura sob /base; sem elas, nada muda.
+// - em Escrita, as ferramentas de build do projeto da sessão (#463, AD-146), só leitura sob /base; sem elas, nada muda;
+// - em Escrita com o token de longa duração (#513, AD-170), o diretório de configuração do Claude é um tmpfs 0700 deste namespace e
+//   a credencial é copiada pelo próprio bwrap do fd 5 (--file), 0600: o argv só tem o número do descritor, e nada vai ao HOME do
+//   estado. O init fecha o fd 5 antes do agente.
 internal static class MontagemDoBubblewrap
 {
     // Arquivos de /etc do host necessários para TLS, .NET e resolução local; montados só se existirem.
@@ -34,6 +38,9 @@ internal static class MontagemDoBubblewrap
         "/etc/ld.so.cache", "/etc/localtime"];
 
     internal const string InitSemRede = "exec \"$@\"";
+
+    // Com a credencial por descritor, o bwrap já copiou o conteúdo do fd 5 (e o pipe ficou vazio); o agente não o herda.
+    internal const string FechaADescritorDaCredencial = "exec 5<&-; ";
 
     // A ponte escuta em 127.0.0.1 do namespace isolado e repassa bytes ao socket do proxy do host. Sem ponte pronta em
     // 5 s o agente não começa (falha fechada).
@@ -82,6 +89,14 @@ internal static class MontagemDoBubblewrap
                 a.AddRange(["--ro-bind-try", raiz + "/.git", raiz + "/.git"]);
             foreach (var git in plano.DiretoriosGitComuns) a.AddRange(["--ro-bind", git, git]);
         }
+        if (plano.ComCredencialPorDescritor)
+        {
+            if (plano.Modo != ModoDoSandbox.Escrita)
+                throw new AgentProcessStartException("A credencial por descritor só vai à sessão de escrita; sessão recusada.");
+            a.AddRange(["--perms", "0700", "--tmpfs", AmbienteDoSandbox.DiretorioDaCredencialDoClaude,
+                "--perms", "0600", "--file", EntregaPorDescritor.DescritorNoBootstrap.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                AmbienteDoSandbox.DiretorioDaCredencialDoClaude + "/.credentials.json"]);
+        }
         if (plano.CacheNuGet is not null) a.AddRange(["--ro-bind", plano.CacheNuGet, AmbienteDoSandbox.Home + "/.nuget/packages"]);
         foreach (var montagem in plano.MontagensDoProjeto ?? [])
         {
@@ -100,7 +115,8 @@ internal static class MontagemDoBubblewrap
         // única área gravável fora das raízes tem de ser o HOME, o /tmp e o /dev/shm privados da sessão.
         a.AddRange(["--remount-ro", "/home", "--remount-ro", "/run", "--remount-ro", "/",
             "--chdir", plano.DiretorioDeTrabalho, "--hostname", "sandbox",
-            "--", "/usr/bin/bash", "-c", plano.ComRede ? InitComRede : InitSemRede, "dante-sandbox",
+            "--", "/usr/bin/bash", "-c", (plano.ComCredencialPorDescritor ? FechaADescritorDaCredencial : "") +
+                (plano.ComRede ? InitComRede : InitSemRede), "dante-sandbox",
             AmbienteDoSandbox.DiretorioDoAgente + "/" + plano.NomeDoExecutavel]);
         a.AddRange(argumentosDoAgente);
         return a;

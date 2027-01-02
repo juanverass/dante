@@ -7,7 +7,7 @@ using Microsoft.Win32.SafeHandles;
 namespace Dante.Infrastructure.Agentes.Sandbox;
 
 // Token de longa duração do Claude lido da referência do host (#512, AD-169). O texto nunca sai por ToString: o objeto pode
-// cair num log ou numa mensagem de teste sem levar o token. Esta parte só o lê e confere; nenhum sandbox o recebe ainda.
+// cair num log ou numa mensagem de teste sem levar o token. Só a sessão de escrita o recebe, por descritor (#513, AD-170).
 internal sealed class TokenDeLongaDuracao(string token, DateTimeOffset venceEm)
 {
     internal string Token { get; } = token;
@@ -36,15 +36,7 @@ internal static partial class ReferenciaDoTokenDeLongaDuracao
         try
         {
             if (NoFollow() is not { } noFollow) return "arquitetura do host sem suporte à abertura segura";
-            if (!caminho.StartsWith('/')) return "caminho não é absoluto";
-            // A libc recebe o caminho como UTF-8 terminado em NUL: um NUL no meio truncaria o componente depois das conferências
-            // feitas sobre a string .NET (/base/..\0x vira "..", ref.json\0x vira "ref.json"), e um UTF-16 malformado seria
-            // trocado por U+FFFD. O caminho inteiro precisa chegar ao kernel exatamente como foi conferido.
-            if (caminho.Contains('\0')) return "caminho com caractere nulo";
-            if (!TextoBemFormado(caminho)) return "caminho com texto inválido";
-            var componentes = caminho.Split('/', StringSplitOptions.RemoveEmptyEntries);
-            if (componentes.Length == 0) return "é um diretório";
-            if (componentes.Any(c => c is "." or "..")) return "caminho com . ou ..";
+            if (Componentes(caminho, out var componentes) is { } recusaDoCaminho) return recusaDoCaminho;
 
             // Cada diretório do caminho é aberto a partir do anterior com O_PATH | O_NOFOLLOW e conferido no descritor: um link
             // simbólico em qualquer componente, não só no último, recusa a referência, e o arquivo é aberto relativo ao diretório já
@@ -106,6 +98,28 @@ internal static partial class ReferenciaDoTokenDeLongaDuracao
             return "leitura falhou (" + exception.GetType().Name + ")";
         }
     }
+
+    // A única interpretação do caminho configurado (#513, AD-170): a leitura percorre estes componentes, e a conferência das montagens
+    // identifica a referência pelo mesmo caminho canônico. Barras repetidas ou finais somem aqui ("/w//ref.json/" é "/w/ref.json"),
+    // então o arquivo que a leitura abre é exatamente o que a conferência protege. Nulo quando o caminho serve; senão o motivo.
+    internal static string? Componentes(string caminho, out string[] componentes)
+    {
+        componentes = [];
+        if (!caminho.StartsWith('/')) return "caminho não é absoluto";
+        // A libc recebe o caminho como UTF-8 terminado em NUL: um NUL no meio truncaria o componente depois das conferências
+        // feitas sobre a string .NET (/base/..\0x vira "..", ref.json\0x vira "ref.json"), e um UTF-16 malformado seria
+        // trocado por U+FFFD. O caminho inteiro precisa chegar ao kernel exatamente como foi conferido.
+        if (caminho.Contains('\0')) return "caminho com caractere nulo";
+        if (!TextoBemFormado(caminho)) return "caminho com texto inválido";
+        componentes = caminho.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (componentes.Length == 0) return "é um diretório";
+        if (componentes.Any(c => c is "." or "..")) return "caminho com . ou ..";
+        return null;
+    }
+
+    // Caminho canônico que a leitura usaria, ou nulo quando ela recusaria o caminho antes de abrir qualquer coisa.
+    internal static string? Canonico(string caminho) =>
+        Componentes(caminho, out var componentes) is null ? "/" + string.Join('/', componentes) : null;
 
     // Tipo, dono, permissão e tamanho do statx (layout fixo do kernel, igual em toda arquitetura).
     private static string? Conferir(byte[] statx) => Conferir(BitConverter.ToUInt32(statx, 20), BitConverter.ToUInt16(statx, 28),
