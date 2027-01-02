@@ -122,6 +122,28 @@ internal static class MapeamentoDeCodigoDoGitHub
     // Número de um item de lista (PRs de uma branch, #350), antes do mapeamento completo.
     internal static int Numero(JsonElement item) => Traduzir(() => Int(item, "number"));
 
+    // Revisão de PR (#240, AD-165). O estado fora dos conhecidos, um corpo que não é texto ou maior que o limite tornam a resposta
+    // inconsistente. performed_via_github_app com objeto é uma App agindo em nome do autor; ausente ou nulo, não.
+    internal static RevisaoDePullRequestDto Revisao(JsonElement revisao) => Traduzir(() =>
+    {
+        var estado = Texto(revisao, "state") switch
+        {
+            "APPROVED" => EstadoDaRevisaoDePullRequest.Aprovada,
+            "CHANGES_REQUESTED" => EstadoDaRevisaoDePullRequest.PedeAlteracoes,
+            "COMMENTED" => EstadoDaRevisaoDePullRequest.Comentario,
+            "DISMISSED" => EstadoDaRevisaoDePullRequest.Descartada,
+            "PENDING" => EstadoDaRevisaoDePullRequest.Pendente,
+            _ => throw Inconsistente("O GitHub devolveu um estado de revisão desconhecido.")
+        };
+        var corpo = TextoOpcional(revisao, "body") ?? string.Empty;
+        if (corpo.Length > RevisaoDePullRequestDto.TamanhoMaximoDoCorpo)
+            throw Inconsistente("O GitHub devolveu o texto de uma revisão maior que o limite de leitura.");
+        var viaApp = Campo(revisao, "performed_via_github_app") is { ValueKind: JsonValueKind.Object };
+        var enviada = TextoOpcional(revisao, "submitted_at") is null ? (DateTimeOffset?)null : Data(revisao, "submitted_at");
+        return new RevisaoDePullRequestDto(Long(revisao, "id"), estado, Usuario(Campo(revisao, "user")), viaApp,
+            TextoOpcional(revisao, "commit_id")?.ToLowerInvariant(), enviada, corpo);
+    });
+
     // Comentário de Issue ou PR (#350): o corpo e a App que o criou (nula se foi uma pessoa). Só o comentário da própria
     // App conta como efeito de uma mutação; texto de terceiros com o marcador não engana a idempotência.
     internal static (string Corpo, long? IdDaApp) Comentario(JsonElement comentario) => Traduzir(() =>

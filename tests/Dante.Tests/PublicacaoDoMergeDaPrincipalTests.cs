@@ -224,6 +224,32 @@ public sealed class PublicacaoDoMergeDaPrincipalTests : IDisposable
             Pedido(git, [Publicacao(c1, git), Abertura(c1), Avanco(c1, merge, git), Entrega(merge, c3)], []).SolicitarAsync());
     }
 
+    // #423 com #240 (AD-134, AD-165): a PR que a primeira vez atualizou por merge volta da revisão humana e é corrigida por outra execução.
+    // O merge publicado está provado nos eventos da vez anterior, ligada a esta PR pelo vínculo, e a entrega sobre ele avança a branch.
+    // Uma vez de outra PR não prova nada, e um merge ainda não publicado da vez anterior não é o commit que esta execução pode avançar.
+    [Fact]
+    public async Task CorrecaoDevolvidaAvancaSobreOMergeProvadoNaVezAnterior()
+    {
+        var (git, c1) = Publicada();
+        var principal = git.Commitar("main", ("README.md", "mudado\n"));
+        var merge = MergeLimpo(git, c1, principal);
+        var passos = new[] { Integrada(git, c1, principal, merge), Validada(git, c1, principal, Hash, SituacaoDaValidacao.Aprovada, merge) };
+        var naoPublicado = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Pedido(git, [Publicacao(c1, git), Abertura(c1)], passos, daVezAnterior: 2).SolicitarAsync());
+        Assert.Contains("não é a entrega do artefato revisado", naoPublicado.Message);
+
+        git.Rodar(git.Checkout, "push", "-q", git.Remoto, $"{merge}:refs/heads/{Branch}");
+        github.Prs[0] = github.Prs[0] with { Head = merge };
+        var c3 = git.Commitar(Branch, ("src/c.txt", "c"));
+        Func<Execucao, AprovacaoDeAcao>[] ledger = [Publicacao(c1, git), Abertura(c1), Avanco(c1, merge, git), Entrega(merge, c3)];
+        var parametros = await Pedido(git, ledger, passos, daVezAnterior: 3).SolicitarAsync();
+        Assert.Equal((merge, c3, "1"), (parametros["head"], parametros["commit"], parametros["commits"]));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Pedido(git, ledger, [], daVezAnterior: 3).SolicitarAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Pedido(git, ledger, passos, daVezAnterior: 3, mesmaPr: false).SolicitarAsync());
+    }
+
     // Uma pessoa avança a branch da PR depois do merge gravado: nada é pedido; e, com o pedido já aprovado, a remontagem cancela
     // sem push, com o aviso ao dono.
     [Theory]
@@ -407,25 +433,50 @@ public sealed class PublicacaoDoMergeDaPrincipalTests : IDisposable
     }
 
     private PedidoDoMerge Pedido(RepositoriosGit git, IReadOnlyList<Func<Execucao, AprovacaoDeAcao>> ledger,
-        IReadOnlyList<PassoRegistradoDaAtualizacao> passos)
+        IReadOnlyList<PassoRegistradoDaAtualizacao> passos, int daVezAnterior = 0, bool mesmaPr = true)
     {
         var execucao = new Execucao(1, TipoDeExecucao.Avulsa, Canal, Dono, "{}", null, DateTimeOffset.UtcNow);
-        var aprovacoes = ledger.Select(f => f(execucao)).ToList();
-        var registrados = passos.Select(p => RegistroDaAtualizacaoDaPr.Evento(execucao, p, DateTimeOffset.UtcNow)).ToArray();
+        // Com vez anterior (#240, AD-165): esta execução corrige a PR que a anterior abriu, e os passos da atualização são da anterior.
+        var anterior = new Execucao(2, TipoDeExecucao.Avulsa, Canal, Dono, "{}", null, DateTimeOffset.UtcNow);
+        var aprovacoes = ledger.Select((f, i) => f(i < daVezAnterior ? anterior : execucao)).ToList();
+        var dona = daVezAnterior > 0 ? anterior : execucao;
+        var registrados = passos.Select(p => RegistroDaAtualizacaoDaPr.Evento(dona, p, DateTimeOffset.UtcNow)).ToArray();
+        IIssueDaEsteiraRepository? vinculos = null;
+        if (daVezAnterior > 0)
+        {
+            var agora = DateTimeOffset.UtcNow;
+            var autorizacao = AutorizacaoPreviaDominioTests.Nova(canal: Canal, dono: Dono, quando: agora.AddMinutes(-10));
+            autorizacao.Confirmar(Canal, Dono, autorizacao.Hash, agora.AddMinutes(-9));
+            IssueDaEsteira Vez(Execucao e, DateTimeOffset quando, int pr)
+            {
+                var vez = new IssueDaEsteira(autorizacao, e, 7, quando);
+                vez.RegistrarPullRequest(pr, quando);
+                return vez;
+            }
+            var vezes = new[] { Vez(anterior, agora.AddMinutes(-5), mesmaPr ? 500 : 501), Vez(execucao, agora, 500) };
+            vinculos = Falso<IIssueDaEsteiraRepository>.Criar((m, argumentos) => m.Name switch
+            {
+                nameof(IIssueDaEsteiraRepository.ObterDaExecucaoAsync) =>
+                    Task.FromResult(vezes.SingleOrDefault(v => v.IdExecucao == (Guid)argumentos[0]!)),
+                nameof(IIssueDaEsteiraRepository.ListarDoProjetoAsync) => Task.FromResult<IReadOnlyList<IssueDaEsteira>>(vezes),
+                _ => throw new NotSupportedException(m.Name)
+            }).Servico;
+        }
         var pedido = new PedidoDoMerge(execucao, aprovacoes);
         Func<MethodInfo, object?[], object?> naoUsado = (m, _) => throw new NotSupportedException(m.Name);
         var execucoes = Falso<IExecucaoRepository>.Criar((m, _) => m.Name == nameof(IExecucaoRepository.ObterPorIdAsync)
             ? Task.FromResult<Execucao?>(execucao) : throw new NotSupportedException(m.Name));
         var ledgerFalso = Falso<IAprovacaoDeAcaoRepository>.Criar((m, argumentos) => m.Name switch
         {
-            nameof(IAprovacaoDeAcaoRepository.ListarDaExecucaoAsync) => Task.FromResult<IReadOnlyList<AprovacaoDeAcao>>(aprovacoes.ToArray()),
+            nameof(IAprovacaoDeAcaoRepository.ListarDaExecucaoAsync) => 
+                Task.FromResult<IReadOnlyList<AprovacaoDeAcao>>(aprovacoes.Where(a => a.IdExecucao == (Guid)argumentos[0]!).ToArray()),
             nameof(IAprovacaoDeAcaoRepository.ObterPorIdAsync) =>
                 Task.FromResult(aprovacoes.FirstOrDefault(a => a.Id == (Guid)argumentos[0]!)),
             _ => throw new NotSupportedException(m.Name)
         });
-        var eventos = Falso<IEventoDeOrquestracaoRepository>.Criar((m, _) =>
+        var eventos = Falso<IEventoDeOrquestracaoRepository>.Criar((m, argumentos) =>
             m.Name == nameof(IEventoDeOrquestracaoRepository.ListarDaExecucaoAsync)
-                ? Task.FromResult<IReadOnlyList<EventoDeOrquestracao>>(registrados) : throw new NotSupportedException(m.Name));
+                ? Task.FromResult<IReadOnlyList<EventoDeOrquestracao>>(registrados.Where(r => r.IdExecucao == (Guid)argumentos[0]!).ToArray()) : throw new NotSupportedException(m.Name));
         var unidade = Falso<IUnitOfWorkDaOrquestracao>.Criar((m, _) => m.Name == nameof(IUnitOfWorkDaOrquestracao.SalvarAlteracoesAsync)
             ? Task.CompletedTask : throw new NotSupportedException(m.Name));
         var real = new AprovacoesDeAcaoAppService(ledgerFalso.Servico, execucoes.Servico, Falso<IEtapaDaExecucaoRepository>.Criar(naoUsado).Servico,
@@ -456,7 +507,7 @@ public sealed class PublicacaoDoMergeDaPrincipalTests : IDisposable
         });
         pedido.Servico = new MutacoesDeCodigoAppService(execucoes.Servico, ledgerFalso.Servico, gateway.Servico,
             Falso<ISelecaoDeCandidatasAppService>.Criar(naoUsado).Servico, repositorios.Servico, provedor, Publicacao(git),
-            adapter.Servico, null, eventos.Servico);
+            adapter.Servico, null, vinculos, null, eventos.Servico);
         return pedido;
     }
 

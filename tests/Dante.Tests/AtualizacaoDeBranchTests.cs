@@ -604,6 +604,30 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
         Assert.Null(pedido.Solicitacao);
     }
 
+    // A correção de uma PR devolvida pela revisão humana (#240, AD-165) é outra execução: a publicação e a abertura estão no ledger da vez
+    // anterior, e o vínculo dela, nascido na PR, liga as duas. Sem esse vínculo, ou com outra PR nele, a branch não é desta execução.
+    [Fact]
+    public async Task ACorrecaoDevolvidaAvancaABranchQueAVezAnteriorPublicou()
+    {
+        var (git, c1) = Publicada();
+        var c2 = git.Commitar(Branch, ("src/b.txt", "b"));
+        github.Issues[7].Labels.Remove("status:in-progress");
+        github.Issues[7].Labels.Add("status:review");
+        Func<Execucao, IReadOnlyList<AprovacaoDeAcao>> anterior = e => [Publicacao(c1, git)(e), Abertura(c1)(e)];
+
+        var correcao = Pedido(git, e => [Entrega(c1, c2)(e)], anterior);
+        var parametros = await correcao.SolicitarAsync();
+        Assert.Equal((c1, c2, git.Base, "500"), (parametros["head"], parametros["commit"], parametros["base"], parametros["pull_request"]));
+
+        // Sem o vínculo com a PR, só o ledger próprio conta, e ele não publicou a branch.
+        var sem = Pedido(git, e => [Entrega(c1, c2)(e)]);
+        Assert.Contains("não foi publicada pelo D.A.N.T.E.", (await Assert.ThrowsAsync<InvalidOperationException>(() => sem.SolicitarAsync())).Message);
+        // O vínculo é de outra PR: a vez anterior não é herdada.
+        var outra = Pedido(git, e => [Entrega(c1, c2)(e)], anterior, prDoVinculo: 501);
+        Assert.Contains("não foi publicada pelo D.A.N.T.E.", (await Assert.ThrowsAsync<InvalidOperationException>(() => outra.SolicitarAsync())).Message);
+        Assert.Null(outra.Solicitacao);
+    }
+
     [Fact]
     public async Task IssueEmRevisaoAindaAceitaACorrecao()
     {
@@ -888,18 +912,44 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
     private PedidoDeAtualizacao Pedido(RepositoriosGit git, IReadOnlyList<Func<Execucao, AprovacaoDeAcao>> ledger) =>
         Pedido(git, e => ledger.Select(f => f(e)).ToArray());
 
-    private PedidoDeAtualizacao Pedido(RepositoriosGit git, Func<Execucao, IReadOnlyList<AprovacaoDeAcao>> ledger)
+    // anterior: a vez da Issue que publicou e abriu a PR, quando esta execução é a correção dela devolvida pela revisão (#240, AD-165).
+    // prDoVinculo: a PR com que o vínculo da correção nasceu.
+    private PedidoDeAtualizacao Pedido(RepositoriosGit git, Func<Execucao, IReadOnlyList<AprovacaoDeAcao>> ledger,
+        Func<Execucao, IReadOnlyList<AprovacaoDeAcao>>? anterior = null, int prDoVinculo = 500)
     {
         var execucao = new Execucao(1, TipoDeExecucao.Avulsa, Canal, Dono, "{}", null, DateTimeOffset.UtcNow);
         var aprovacoes = ledger(execucao).ToList();
         var pedido = new PedidoDeAtualizacao(execucao, aprovacoes);
         var execucoes = Falso<IExecucaoRepository>.Criar((m, _) => m.Name == nameof(IExecucaoRepository.ObterPorIdAsync)
             ? Task.FromResult<Execucao?>(execucao) : throw new NotSupportedException(m.Name));
+        var ledgers = new Dictionary<Guid, List<AprovacaoDeAcao>> { [execucao.Id] = aprovacoes };
+        IIssueDaEsteiraRepository? vinculos = null;
+        if (anterior is not null)
+        {
+            var agora = DateTimeOffset.UtcNow;
+            var operacao = AutorizacaoPrevia.Permanente("@app", Canal, Dono, new string('a', 64), [new GrupoAutorizado("eng", new string('b', 64))],
+                AutorizacaoPrevia.AcoesAutorizaveis, 3, 3, agora.AddHours(-2));
+            operacao.Confirmar(Canal, Dono, operacao.Hash, agora.AddHours(-2));
+            var primeira = new Execucao(2, TipoDeExecucao.Avulsa, Canal, Dono, "{}", null, agora.AddHours(-2));
+            ledgers[primeira.Id] = anterior(primeira).ToList();
+            var original = new IssueDaEsteira(operacao, primeira, 7, agora.AddHours(-2));
+            original.RegistrarPullRequest(500, agora.AddHours(-2));
+            var correcao = new IssueDaEsteira(operacao, execucao, 7, agora.AddHours(-1), 2);
+            correcao.RegistrarPullRequest(prDoVinculo, agora.AddHours(-1));
+            vinculos = Falso<IIssueDaEsteiraRepository>.Criar((m, argumentos) => m.Name switch
+            {
+                nameof(IIssueDaEsteiraRepository.ObterDaExecucaoAsync) => Task.FromResult<IssueDaEsteira?>(
+                    new[] { original, correcao }.SingleOrDefault(i => i.IdExecucao == (Guid)argumentos[0]!)),
+                nameof(IIssueDaEsteiraRepository.ListarDoProjetoAsync) => Task.FromResult<IReadOnlyList<IssueDaEsteira>>([original, correcao]),
+                _ => throw new NotSupportedException(m.Name)
+            }).Servico;
+        }
         var ledgerFalso = Falso<IAprovacaoDeAcaoRepository>.Criar((m, argumentos) => m.Name switch
         {
-            nameof(IAprovacaoDeAcaoRepository.ListarDaExecucaoAsync) => Task.FromResult<IReadOnlyList<AprovacaoDeAcao>>(aprovacoes.ToArray()),
+            nameof(IAprovacaoDeAcaoRepository.ListarDaExecucaoAsync) => Task.FromResult<IReadOnlyList<AprovacaoDeAcao>>(
+                ledgers.GetValueOrDefault((Guid)argumentos[0]!)?.ToArray() ?? []),
             nameof(IAprovacaoDeAcaoRepository.ObterPorIdAsync) =>
-                Task.FromResult(aprovacoes.FirstOrDefault(a => a.Id == (Guid)argumentos[0]!)),
+                Task.FromResult(ledgers.Values.SelectMany(l => l).FirstOrDefault(a => a.Id == (Guid)argumentos[0]!)),
             _ => throw new NotSupportedException(m.Name)
         });
         // O gateway de verdade (AD-72) para executar; o pedido só é capturado, como faria o SolicitarAsync dele.
@@ -935,7 +985,7 @@ public sealed class AtualizacaoDeBranchTests : IDisposable
         });
         pedido.Servico = new MutacoesDeCodigoAppService(execucoes.Servico, ledgerFalso.Servico, gateway.Servico,
             Falso<ISelecaoDeCandidatasAppService>.Criar(naoUsado).Servico, repositorios.Servico, provedor, Publicacao(git),
-            adapter.Servico, new DisparosDeCiConfigurados([new DisparoDeCi("@app", "dante-ci.yml", "dante/")]));
+            adapter.Servico, new DisparosDeCiConfigurados([new DisparoDeCi("@app", "dante-ci.yml", "dante/")]), vinculos);
         return pedido;
     }
 

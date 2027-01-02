@@ -66,7 +66,16 @@ public interface IMutacoesDeCodigoAppService
     // por merge ou conclusão (#497, AD-163). Cada parte é lida de forma independente; nula quando não houve leitura conclusiva (ou, na
     // PR, quando não foi pedida). Nunca lança por falha do provedor. Só lê.
     Task<SituacaoDaEntregaDto> LerEntregaAsync(string alias, int issue, int? pullRequest, CancellationToken cancellationToken = default);
+
+    // O que decide se a PR entregue foi devolvida pela revisão humana (#240, AD-165): a PR, a Issue com as labels (a prioridade dela na
+    // fila) e as revisões enviadas, do provedor de código (nunca do CI). Cada parte é lida sozinha e fica nula (ou vazia) sem leitura
+    // conclusiva; com a PR ilegível, nada mais é lido. A PR mesclada, fechada ou de fork tem as três partes lidas, para o pedido que não
+    // vai ser atendido aparecer com o motivo. Nunca lança por falha do provedor. Só lê.
+    Task<LeituraDaDevolucaoDto> LerDevolucaoAsync(string alias, int issue, int pullRequest, CancellationToken cancellationToken = default);
 }
+
+public sealed record LeituraDaDevolucaoDto(PullRequestDaEntregaDto? PullRequest, EstadoDoItemDeCodigo? EstadoDaIssue,
+    IReadOnlyList<string> Labels, ListaDeRevisoesDto? Revisoes);
 
 public sealed record PullRequestDaEntregaDto(EstadoDoPullRequestDeCodigo Estado, string ShaDoHead, bool DeFork);
 

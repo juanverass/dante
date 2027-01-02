@@ -80,5 +80,9 @@ public enum TipoDeEventoDeOrquestracao
     // Atualização da PR atrasada em relação à branch principal (#423, AD-134): cada passo dela (integração, rodada, revisão,
     // validação, conclusão, parada). Dados: a fase, PR, head, principal, árvore, commit e hashes, situação, aprovação e motivo
     // curto do D.A.N.T.E.; nunca texto do agente nem conteúdo. É o registro durável que prova o merge a publicar e conta o limite.
-    AtualizacaoDaPr
+    AtualizacaoDaPr,
+    // A esteira decidiu interromper a correção de uma PR devolvida pela revisão humana (#240, AD-165). Dados: o motivo, já redigido. A
+    // partir dele, a vez só devolve a Issue a status:review e termina: nada mais é escrito nem publicado, mesmo que a recusa que a parou
+    // desapareça depois. Acrescentado no fim: o tipo é gravado como número.
+    CorrecaoInterrompida
 }

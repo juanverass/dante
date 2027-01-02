@@ -294,7 +294,11 @@ public sealed class EsteiraContinua(
         if (escolha.Reaberta) proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
         else if (escolha is { Issue: { } issue, Grupo: { } grupo, Objetivo: { } objetivo })
         {
-            motivo = $"{motivo}: {await CriarAsync(id, alias, dono, issue, escolha.Tentativa, escolha.Prioridade, grupo, objetivo, cancellationToken)}";
+            // A correção de uma PR devolvida (#240, AD-165) recebe, além do pedido da revisão, o diagnóstico do CI do head atual, quando
+            // houver: lido uma vez aqui, como entrada da correção. Nada depois da publicação consulta ou espera o CI.
+            if (escolha is { Devolucao: { } devolucao, HeadDevolvido: { } head })
+                objetivo = ObjetivoDaDevolucao.ComDiagnostico(objetivo, await DiagnosticoAsync(alias, dono, devolucao.PullRequest, cancellationToken), head);
+            motivo = $"{motivo}: {await CriarAsync(id, alias, dono, issue, escolha.Tentativa, escolha.Prioridade, grupo, objetivo, cancellationToken, escolha.Devolucao)}";
             // Criada ou recusada, a próxima Issue espera uma volta: a vaga e a cota já mudaram.
             proximas[id] = relogio.GetUtcNow() + TimeSpan.FromSeconds(opcoes.RitmoSegundos);
         }
@@ -303,16 +307,42 @@ public sealed class EsteiraContinua(
         selecoes[alias] = new(alias, motivo, relogio.GetUtcNow());
     }
 
+    // O diagnóstico do CI da PR (#239, AD-155), só leitura e com prazo curto. Sem diagnóstico (CI não declarado, falha, prazo), a
+    // correção segue só com o pedido da revisão.
+    private async Task<Dante.Application.IntegracaoDeCi.DiagnosticoDeCiDto?> DiagnosticoAsync(string alias, ProprietarioDaExecucao dono,
+        int pullRequest, CancellationToken cancellationToken)
+    {
+        using var prazo = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        prazo.CancelAfter(TimeSpan.FromSeconds(60));
+        try
+        {
+            return await EmEscopoAsync(async s => s.GetService<Dante.Application.IntegracaoDeCi.IDiagnosticoDeCiAppService>() is { } diagnostico
+                ? await diagnostico.DiagnosticarPullRequestAsync(new(dono.IdDoUsuario, pullRequest, alias), prazo.Token) : null);
+        }
+        catch (Exception falha) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogInformation("Diagnóstico do CI da PR #{Pr} ({Alias}) indisponível ({ErrorType}); a correção segue sem ele.",
+                pullRequest, alias, falha.GetType().Name);
+            return null;
+        }
+    }
+
     private async Task<string> CriarAsync(Guid idAutorizacao, string alias, ProprietarioDaExecucao dono, int issue, int tentativa,
-        int? prioridade, Dante.Application.Grupos.ResolucaoDeGrupoDto grupo, string objetivo, CancellationToken cancellationToken)
+        int? prioridade, Dante.Application.Grupos.ResolucaoDeGrupoDto grupo, string objetivo, CancellationToken cancellationToken,
+        DevolucaoDaPrDto? devolucao = null)
     {
         var contexto = await EmEscopoAsync(s => Task.FromResult(new AgentContextResolver(s.GetRequiredService<IWorkspaceGeral>(),
             s.GetRequiredService<ICatalogoDeRepositorios>()).ResolveContext(dono.IdDoUsuario, AgentKind.Codex, alias)));
         if (!contexto.Succeeded || contexto.Context is null) return $"o repositório {alias} não está disponível no Worker";
-        // Uma chave por autorização, Issue e vez dela: se o processo cair entre criar e ver o resultado, a volta seguinte acha a mesma execução.
+        // Uma chave por autorização, Issue e vez dela: se o processo cair entre criar e ver o resultado, a volta seguinte acha a mesma execução,
+        // e a mesma revisão nunca vira uma segunda correção. A correção devolvida também espera o claim: é a retomada que tira a Issue de
+        // status:review (#240, AD-165), e nada escreve antes dela.
         var criada = await executor.CriarAsync(grupo, objetivo, contexto.Context, dono,
-            ChaveDoRoteiroComClaim.De(dono, alias, issue, idAutorizacao, tentativa), jobs.LastNumber, aguardarClaim: true, cancellationToken,
-            new OrigemNaEsteira(idAutorizacao, issue, tentativa, prioridade));
+            ChaveDoRoteiroComClaim.De(dono, alias, issue, idAutorizacao, tentativa), jobs.LastNumber, aguardarClaim: true,
+            cancellationToken, new OrigemNaEsteira(idAutorizacao, issue, tentativa, prioridade, devolucao));
+        if (devolucao is not null)
+            return criada.Codigo is { } correcao ? $"PR #{devolucao.PullRequest} da Issue #{issue} em correção em {correcao} com {grupo.Nome}"
+                : $"PR #{devolucao.PullRequest} da Issue #{issue} não entrou em correção: {criada.Recusa}";
         return criada.Codigo is { } codigo ? $"Issue #{issue} assumida em {codigo} com {grupo.Nome}"
             : $"Issue #{issue} não assumida: {criada.Recusa}";
     }
