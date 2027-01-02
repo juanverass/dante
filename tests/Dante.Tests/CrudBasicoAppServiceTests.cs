@@ -185,7 +185,7 @@ public sealed class CrudBasicoAppServiceTests : IDisposable
                 typeof(IEspacoDeConhecimentoRepository), typeof(Application.Projetos.IProjetoAppService),
                 typeof(IProjetoAppService), typeof(Application.Projetos.IProjetoRepository), typeof(IProjetoRepository),
                 typeof(Application.RelacoesDeConhecimento.IRelacaoDeConhecimentoRepository), typeof(Application.CapturaDeConhecimento.IVinculoEntreCandidatosRepository),
-                typeof(Application.Execucoes.IAutorizacaoPreviaRepository), typeof(Application.Execucoes.IEventoDaAutorizacaoRepository), typeof(Application.Execucoes.IIssueDaEsteiraRepository),
+                typeof(Application.Execucoes.IAutorizacaoPreviaRepository), typeof(Application.Execucoes.IEventoDaAutorizacaoRepository), typeof(Application.Execucoes.IIssueDaEsteiraRepository), typeof(Application.Execucoes.IMarcoDaEsteiraRepository),
                 typeof(Application.Execucoes.IExecucaoRepository), typeof(Application.Execucoes.IEtapaDaExecucaoRepository),
                 typeof(Application.Execucoes.IDelegacaoRepository), typeof(Application.Execucoes.IDependenciaDeEtapaRepository), typeof(Application.Execucoes.ISessaoDeAgenteRepository),
                 typeof(Application.Execucoes.IEventoDeOrquestracaoRepository), typeof(Application.Execucoes.IReservaDeWorktreeRepository),

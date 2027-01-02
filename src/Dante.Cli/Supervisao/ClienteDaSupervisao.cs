@@ -40,6 +40,7 @@ internal static class ClienteDaSupervisao
         autorizacao-pausar | autorizacao-retomar | autorizacao-revogar <uuid>
         autorizacoes
         esteira
+        esteira-relatorio [desde] [até] [--json]
         esteira-retomar <E…>
         projetos
         ci-diagnostico <@repo> <pr>
@@ -52,6 +53,11 @@ internal static class ClienteDaSupervisao
         eventos mantém a conexão e escreve uma linha JSON por quadro, { cursor, eventos }, só das suas execuções; sem
         novidade, um quadro vazio a cada 10 s diz que a conexão vive. Para retomar sem perder nem repetir, passe o último
         cursor recebido.
+
+        esteira-relatorio lê só o ledger, sem alterar nada: Issues, PRs com CI verde, validações, vagas de cada provedor
+        (ocupadas e ociosas por motivo, com e sem trabalho elegível), recuperações automáticas e intervenções humanas. Sem
+        período, as últimas 24 h. Datas aaaa-mm-dd ou aaaa-mm-ddThh:mm, com fuso opcional (sem fuso, a hora do host). Sai
+        em texto; --json dá os mesmos dados em JSON.
 
         dante tui abre o painel interativo sobre os mesmos comandos.
 
@@ -89,6 +95,7 @@ internal static class ClienteDaSupervisao
                 await erros.WriteLineAsync(final.Erro ?? "O Worker encerrou o acompanhamento.");
                 return final.Codigo == 0 ? 6 : final.Codigo;
             }
+            if (args[0] == ComandoDoRelatorio) return await RelatorioAsync(args, saida, erros, cancellationToken);
             var resposta = await EnviarAoWorkerAsync(args, cancellationToken);
             if (resposta.Dados is { } dados) await saida.WriteLineAsync(dados.GetRawText());
             if (resposta.Erro is { } erro) await erros.WriteLineAsync(erro);
@@ -105,6 +112,21 @@ internal static class ClienteDaSupervisao
             await erros.WriteLineAsync("Canal local indisponível. Confira a conta e o Worker. Se enviou uma operação, consulte o seu estado.");
             return 6;
         }
+    }
+
+    internal const string ComandoDoRelatorio = "esteira-relatorio";
+
+    // O relatório da esteira (#478, AD-153) sai em texto; --json, em qualquer posição, dá os dados como o Worker os respondeu.
+    [SupportedOSPlatform("linux")]
+    private static async Task<int> RelatorioAsync(string[] args, TextWriter saida, TextWriter erros, CancellationToken cancellationToken)
+    {
+        var json = args.Contains("--json", StringComparer.Ordinal);
+        var resposta = await EnviarAoWorkerAsync(args.Where(a => a != "--json").ToArray(), cancellationToken);
+        if (resposta.Erro is { } erro) await erros.WriteLineAsync(erro);
+        if (resposta is not { Codigo: 0, Dados: { } dados }) return resposta.Codigo;
+        if (json) await saida.WriteLineAsync(dados.GetRawText());
+        else Saida.RelatorioDaEsteiraTexto.Escrever(Saida.RelatorioDaEsteiraTexto.Ler(dados), saida);
+        return 0;
     }
 
     [SupportedOSPlatform("linux")]

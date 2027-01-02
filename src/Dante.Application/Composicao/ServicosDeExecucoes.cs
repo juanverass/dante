@@ -53,6 +53,11 @@ internal static class ServicosDeExecucoes
         // Execução contínua (AD-99, #369): escolhe e avança; quem marca o ritmo é o host que a habilitar.
         services.TryAddScoped<Dante.Application.Esteira.IEsteiraAppService>(provider =>
             ActivatorUtilities.CreateInstance<Dante.Application.Esteira.EsteiraAppService>(provider));
+        // Relatório da operação (#478, AD-153): os marcos gravados pela esteira e a leitura do período, só do banco.
+        services.TryAddScoped<Dante.Application.Esteira.IRegistroDaEsteira>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Esteira.RegistroDaEsteira>(provider));
+        services.TryAddScoped<Dante.Application.Esteira.IRelatorioDaEsteiraAppService>(provider =>
+            ActivatorUtilities.CreateInstance<Dante.Application.Esteira.RelatorioDaEsteiraAppService>(provider));
         // O CI das PRs da esteira, só para mostrar (#497, AD-163): o último sinal fica na memória do host, e a leitura só lê.
         services.TryAddSingleton<Dante.Application.Esteira.SinaisDoCiDasPrs>();
         services.TryAddScoped<Dante.Application.Esteira.ILeituraDoCiDasPrs>(provider =>
