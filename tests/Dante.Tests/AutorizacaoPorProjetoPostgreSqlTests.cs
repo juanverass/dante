@@ -515,6 +515,54 @@ public sealed class AutorizacaoPorProjetoPostgreSqlTests
         }
     }
 
+    // #430 (AD-130): o limite de planilha proposto fica preso ao ID que o alias tem agora no cadastro visto pelo projeto. Planilha de
+    // outro projeto é recusada como a inexistente, e sem o cadastro de planilhas nenhum limite é proposto.
+    [PostgreSqlFact]
+    public async Task LimiteDePlanilhaPropostoFicaPresoAoIdDaPlanilhaDoProjeto()
+    {
+        await using var banco = await FilaAsync();
+        var diretorio = Directory.CreateTempSubdirectory("dante-430-cadastro-").FullName;
+        try
+        {
+            var cadastro = new Dante.Infrastructure.Planilhas.CadastroDePlanilhasEmArquivo(diretorio);
+            foreach (var (alias, id, projeto) in new[] { ("clientes", "id-clientes-a", "site"), ("folha", "id-folha", "outro") })
+                await cadastro.SalvarAsync(new Dante.Application.Planilhas.PlanilhaCadastradaDto
+                {
+                    Alias = alias, IdDaPlanilha = id, Titulo = alias, Projetos = [projeto], CadastradaEm = DateTimeOffset.UnixEpoch
+                });
+            await using var provider = Provider(banco.ConnectionString, new RelogioManual(Inicio), configurar: s =>
+            {
+                s.Replace(ServiceDescriptor.Singleton<IAgentModelCatalog>(new CatalogoDeModelosFixo()));
+                s.RemoveAll<Dante.Application.Planilhas.ICadastroDePlanilhas>();
+                s.AddSingleton<Dante.Application.Planilhas.ICadastroDePlanilhas>(cadastro);
+            });
+            await PrepararAsync(provider);
+            NovaAutorizacaoDoProjetoDto Nova(string planilha) => new("site", [], ["codex-dev"], [CatalogoDeAcoes.EscreverPlanilha.Nome], 5, 5,
+                TimeSpan.FromDays(7), Planilhas: [new LimiteDePlanilhaDto(planilha, "Contatos!B2:C10", 4)]);
+            var proposta = await Autorizacoes(provider, s => s.ProporNoProjetoAsync(Dono, Nova("clientes")));
+            var limite = Assert.Single(proposta.Planilhas);
+            Assert.Equal(("clientes", "id-clientes-a", "'Contatos'!B2:C10", 4),
+                (limite.Planilha, limite.IdDaPlanilha, limite.Intervalo, limite.MaximoDeCelulas));
+            var outra = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Autorizacoes(provider, s => s.ProporNoProjetoAsync(Dono, Nova("folha"))));
+            var inexistente = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Autorizacoes(provider, s => s.ProporNoProjetoAsync(Dono, Nova("nenhuma"))));
+            Assert.Equal(inexistente.Message.Replace("nenhuma", "folha"), outra.Message);
+
+            await using var semCadastro = Provider(banco.ConnectionString, new RelogioManual(Inicio), configurar: s =>
+            {
+                s.Replace(ServiceDescriptor.Singleton<IAgentModelCatalog>(new CatalogoDeModelosFixo()));
+                s.RemoveAll<Dante.Application.Planilhas.ICadastroDePlanilhas>();
+            });
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Autorizacoes(semCadastro, s => s.ProporNoProjetoAsync(Dono, Nova("clientes"))));
+        }
+        finally
+        {
+            Directory.Delete(diretorio, recursive: true);
+        }
+    }
+
     // ---- apoio ----
 
     private sealed record Cenario(Guid IdProjeto, Execucao Execucao, Guid Versao, string Hash, Guid VersaoDoRevisor, string HashDoRevisor,

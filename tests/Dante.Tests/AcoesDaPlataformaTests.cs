@@ -54,7 +54,8 @@ public sealed class AcoesDaPlataformaTests
             Assert.Same(acao, CatalogoDeAcoes.Obter(acao.Nome));
             Assert.Equal((ClasseDeRisco.EfeitoExterno, PoliticaDeAprovacao.Sempre, false), (acao.Risco, acao.Politica, acao.ExigeRepositorio));
             Assert.Contains(acao, CatalogoDeAcoes.Protegidas);
-            Assert.Contains(acao, CatalogoDeAcoes.SemConsumidor);
+            // A escrita em planilha ganhou consumidor com a #430 (AD-130); as outras duas continuam só com contrato.
+            Assert.Equal(!ReferenceEquals(acao, CatalogoDeAcoes.EscreverPlanilha), CatalogoDeAcoes.SemConsumidor.Contains(acao));
             Assert.DoesNotContain(acao, CatalogoDeAcoes.DoProvedorDeCodigo);
             Assert.DoesNotContain(acao.Nome, AutorizacaoPrevia.AcoesAutorizaveis);
             var quando = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
@@ -285,6 +286,18 @@ public sealed class AcoesDaPlataformaTests
             pedido.Aprovar(Canal, Dono, pedido.Hash, DateTimeOffset.UtcNow);
             await s.GetRequiredService<IUnitOfWorkDaOrquestracao>().SalvarAlteracoesAsync();
             var resultado = await s.GetRequiredService<IConsumidorDeAcoesAprovadas>().ExecutarAsync(new(Canal, Dono), pedido.Id);
+            if (ReferenceEquals(acao, CatalogoDeAcoes.EscreverPlanilha))
+            {
+                // Com consumidor desde a #430 (AD-130), composto pelo host: numa execução que não é de demanda de um projeto, o pedido é
+                // cancelado com o aviso ao dono, e nada começa.
+                Assert.NotNull(s.GetService<Dante.Application.Planilhas.IPlanilhasDaExecucaoAppService>());
+                Assert.NotNull(resultado);
+                Assert.Equal(ResultadoDaExecucaoDeAcao.Revogada, resultado.Resultado);
+                Assert.Equal(Dante.Application.Planilhas.PlanilhasDaExecucaoAppService.AvisoForaDoProjeto, resultado.Aprovacao!.Motivo);
+                Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE " +
+                    $"id = '{pedido.Id}' AND estado = {(int)EstadoDaAprovacaoDeAcao.Cancelada} AND iniciada_em IS NULL"));
+                continue;
+            }
             Assert.Equal(ResultadoDaExecucaoDeAcao.SemExecutor, resultado!.Resultado);
             Assert.Contains("não tem executor", Dante.Worker.Telegram.TelegramAprovacoesDeAcao.Execucao(resultado));
             Assert.Equal(1L, await Escalar(banco, "SELECT count(*) FROM orquestracao.aprovacoes_de_acao WHERE " +

@@ -490,7 +490,8 @@ public sealed class ExecutorDeTarefasDaFila(
             {
                 TetoDaExecucao = MontagemDaTarefa.PerfilEfetivo,
                 LeituraIsolada = pedido.SemRepositorio,
-                Memoria = memoria
+                Memoria = memoria,
+                PlanilhasDaExecucao = new Dante.Application.Planilhas.EscopoDePlanilhasDaExecucao(alvo.IdExecucao, alvo.IdEtapa)
             },
             Observer: observador, Canal: alvo.Canal), cancellationToken);
         // A recusa de credencial é desta sessão, e o motivo da espera diz qual (#511, AD-168). Também na abertura recusada:
